@@ -809,6 +809,49 @@ describe("SettingsPanel persona lifecycle and isolation", () => {
     vlm_api_key: "",
   };
 
+  it("releases the unsaved camera preview when switching tabs and resumes it on return", async () => {
+    const previewStop = vi.fn();
+    const media = vi.mocked(navigator.mediaDevices.getUserMedia)
+      .mockImplementation(async constraints => {
+        const stop = constraints?.video === true ? vi.fn() : previewStop;
+        return { getTracks: () => [{ stop }] } as unknown as MediaStream;
+      });
+    vi.mocked(navigator.mediaDevices.enumerateDevices).mockResolvedValue([
+      { kind: "videoinput", deviceId: "camera-1", label: "Camera" } as MediaDeviceInfo,
+    ]);
+    const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
+    try {
+      const renderTab = async (activeTab: SettingsTabId) => {
+        await act(async () => root.render(createElement(SettingsPanel, {
+          isOpen: true, activeTab, onClose: vi.fn(), visionConfig: baseVisionConfig,
+          backgroundControls: dummyBackgroundControls() as any,
+          displayMode: "full", onDisplayModeChange: vi.fn(),
+          customModelPath: null, onCustomModelChange: vi.fn(),
+          renderFps: 60, onRenderFpsChange: vi.fn(),
+          onActivateCharacter: vi.fn(), onCharacterRuntimeChange: vi.fn(),
+        })));
+      };
+      await renderTab("vision");
+      expect(media).not.toHaveBeenCalled();
+      await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="camera-enable-toggle"]')!.click());
+      const video = container.querySelector("video")!;
+      expect(play).toHaveBeenCalledTimes(1);
+      expect(video.srcObject).toBeTruthy();
+      expect(previewStop).not.toHaveBeenCalled();
+
+      await renderTab("about");
+      expect(previewStop).toHaveBeenCalledTimes(1);
+      expect(video.srcObject).toBeNull();
+
+      await renderTab("vision");
+      expect(play).toHaveBeenCalledTimes(2);
+      expect(video.srcObject).toBeTruthy();
+      expect(saveVisionConfig).not.toHaveBeenCalled();
+    } finally {
+      play.mockRestore();
+    }
+  });
+
   it("vision draft edits + toggle followed by Cancel does not write to backend or localStorage and restores baseline", async () => {
     const onClose = vi.fn();
     const onVisionConfigChange = vi.fn();
