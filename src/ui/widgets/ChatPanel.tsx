@@ -6,7 +6,7 @@ import { motion, AnimatePresence, useIsPresent } from "framer-motion";
 import { clsx } from "clsx";
 import { Send, Trash2, AlertCircle, MessageCircle, ChevronLeft, ChevronDown, ImagePlus, X, Mic, MicOff, History } from "lucide-react";
 import { onChatWarning, uploadVisionImage, setVisionTextInputFocused } from "../../lib/kokoro-bridge";
-import type { ChatTurnSnapshot, ToolTraceItem } from "../../lib/kokoro-bridge";
+import type { ChatTurnSnapshot, ChatViewSnapshot, ToolTraceItem } from "../../lib/kokoro-bridge";
 import { chatApplication, type ChatMessageTarget } from "../../lib/chat/application";
 import { projectMessages, isActiveTurn, chatEventMatchesView } from "../../lib/chat/projection";
 import { canSubmitApproval, getApprovalRequestId, type ChatPanelMessage } from "../../lib/chat/turn-state";
@@ -926,10 +926,23 @@ export default function ChatPanel({
     }, [voiceState, startVoice, stopVoice]);
 
     // ── Clear history ──────────────────────────────────────
-    const handleClearClick = () => setShowClearConfirm(true);
-    const executeClear = async () => {
+    // AnimatePresence can keep the old button mounted during its exit.
+    const clearTarget = useRef<ChatViewSnapshot | null>(null);
+    const dismissClear = useCallback(() => {
+        clearTarget.current = null;
         setShowClearConfirm(false);
-        try { await chatApplication.clear(); } catch (error) { reportError(error); }
+    }, []);
+    useLayoutEffect(dismissClear, [dismissClear, activeCharacterId, activeConversationId, view.generation,
+        view.conversation_history_revision, isBusy, isStreaming]);
+    const handleClearClick = () => {
+        clearTarget.current = view;
+        setShowClearConfirm(true);
+    };
+    const executeClear = async () => {
+        const target = clearTarget.current;
+        dismissClear();
+        if (!target) return;
+        try { await chatApplication.clear(target); } catch (error) { reportError(error); }
     };
     const onToggleTranslation = useCallback((index: number) => {
         setExpandedTranslations(previous => { const next = new Set(previous); if (next.has(index)) next.delete(index); else next.add(index); return next; });
@@ -1235,7 +1248,7 @@ export default function ChatPanel({
                         animate={{ opacity: 1 }}
                         exit={{ opacity: 0 }}
                         className="absolute inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center p-4"
-                        onClick={() => setShowClearConfirm(false)}
+                        onClick={dismissClear}
                     >
                         <motion.div
                             initial={{ scale: 0.9, opacity: 0 }}
@@ -1255,7 +1268,7 @@ export default function ChatPanel({
                             </p>
                             <div className="flex items-center justify-end gap-2 pt-1">
                                 <button
-                                    onClick={() => setShowClearConfirm(false)}
+                                    onClick={dismissClear}
                                     className="px-3 py-1.5 rounded-lg text-xs text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)] hover:bg-slate-700/50 transition-colors"
                                 >
                                     {t("chat.actions.cancel")}

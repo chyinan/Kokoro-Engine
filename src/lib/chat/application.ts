@@ -233,9 +233,22 @@ export class ChatApplication {
       await this.startRead(undefined, true);
     }
   }
-  async clear() {
+  async clear(confirmed?: ChatViewSnapshot) {
+    const matches = (target: ChatViewSnapshot) => target.character_id === this.view.character_id
+      && target.conversation_id === this.view.conversation_id && target.generation === this.view.generation
+      && target.conversation_history_revision === this.view.conversation_history_revision;
+    if (confirmed && (this.view.busy || !matches(confirmed))) return;
     return this.mutate(async () => {
-      await this.cancel(undefined, "clear_history");
+      if (confirmed) {
+        // A prompt opened on idle history must not stop a newer turn. Recheck
+        // after a fresh read; the mutation itself holds the projected busy flag.
+        const previous = this.readVersion;
+        await this.startRead(undefined, true);
+        if (previous === this.readVersion || this.readVersion?.busy !== false
+          || this.view.turns.some(isActiveTurn) || !matches(confirmed)) return;
+      } else {
+        await this.cancel(undefined, "clear_history");
+      }
       await bridge.clearHistory();
     });
   }
