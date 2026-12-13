@@ -4,14 +4,14 @@
  *
  * Extracted from SettingsPanel lines 502–798.
  */
-import { useState, useEffect, useCallback, useMemo } from "react";
+import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { clsx } from "clsx";
 import { Trash2, RefreshCw } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import { inputClasses, labelClasses, sectionHeadingClasses } from "../../styles/settings-primitives";
 import { Select } from "@/components/ui/select";
-import { getKokoroErrorMessage, synthesize, listGptSovitsModels, listOpenAITtsModels, onTtsPlaybackError } from "../../../lib/kokoro-bridge";
+import { createTtsRequestId, getKokoroErrorMessage, synthesize, listGptSovitsModels, listOpenAITtsModels, onTtsPlaybackError } from "../../../lib/kokoro-bridge";
 import { isOpenAITtsModelVoiceSupported, stripTtsProviderVoiceId as stripProviderVoiceId } from "./tts-voice";
 import type { GptSovitsModels } from "../../../lib/kokoro-bridge";
 import type { ProviderStatus, VoiceProfile, TtsSystemConfig } from "../../../lib/kokoro-bridge";
@@ -94,6 +94,7 @@ export default function TtsTab({
     const [loadingModelProviders, setLoadingModelProviders] = useState<Set<string>>(() => new Set());
     const [modelErrors, setModelErrors] = useState<Map<string, string>>(() => new Map());
     const [customVoiceProviderId, setCustomVoiceProviderId] = useState<string | null>(null);
+    const previewId = useRef<string | null>(null);
     const [testError, setTestError] = useState<string | null>(null);
     const { t } = useTranslation();
     const activeProvider = ttsConfig?.providers.find(p => p.id === ttsProviderId);
@@ -186,16 +187,23 @@ export default function TtsTab({
         let isMounted = true;
         let unlisten: (() => void) | null = null;
         void onTtsPlaybackError(event => {
-            if (isMounted) setTestError(event.error);
+            if (isMounted && event.request_id === previewId.current) setTestError(event.error);
         }).then(unlistenEvent => {
             if (isMounted) unlisten = unlistenEvent;
             else unlistenEvent();
         }).catch(() => {});
         return () => {
             isMounted = false;
+            previewId.current = null;
             unlisten?.();
         };
     }, []);
+
+    const stopPreview = () => {
+        previewId.current = null;
+        setTestError(null);
+        window.dispatchEvent(new Event("kokoro-tts-stop"));
+    };
 
     const addProvider = (type: string) => {
         if (!ttsConfig) return;
@@ -336,7 +344,7 @@ export default function TtsTab({
                         value={ttsProviderId}
                         onChange={providerId => {
                             if (providerId !== ttsProviderId) {
-                                window.dispatchEvent(new Event("kokoro-tts-stop"));
+                                stopPreview();
                             }
                             onTtsProviderIdChange(providerId);
                         }}
@@ -458,13 +466,17 @@ export default function TtsTab({
                     <div className="flex gap-2">
                         <button
                             onClick={() => {
+                                const requestId = createTtsRequestId();
+                                previewId.current = requestId;
                                 setTestError(null);
                                 void synthesize("Hello! This is a test of the TTS system.", {
+                                    request_id: requestId,
                                     provider_id: ttsProviderId || undefined,
                                     voice: ttsVoice || undefined,
                                     speed: parseFloat(ttsSpeed || "1.0"),
                                     pitch: parseFloat(ttsPitch || "1.0"),
                                 }).catch(err => {
+                                    if (previewId.current !== requestId) return;
                                     console.error("[TTS] Test failed:", err);
                                     setTestError(getKokoroErrorMessage(err));
                                 });
@@ -480,7 +492,7 @@ export default function TtsTab({
                         </button>
                         <button
                             type="button"
-                            onClick={() => { window.dispatchEvent(new Event("kokoro-tts-stop")); }}
+                            onClick={stopPreview}
                             className="px-4 py-2.5 rounded-lg text-xs font-heading font-semibold tracking-wider uppercase border border-[var(--color-border)] text-[var(--color-text-secondary)] hover:text-[var(--color-error)] hover:border-[var(--color-error)]/50"
                         >
                             {t("settings.tts.active_settings.stop_test")}
