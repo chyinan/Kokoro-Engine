@@ -182,10 +182,24 @@ describe("review_r09 TTS event lifecycle", () => {
     expect(speechQueue).toEqual([]);
     expect(fakes.player.queueAudio).not.toHaveBeenCalled();
 
+    expect(fakes.finishChatPlayback).toHaveBeenCalledExactlyOnceWith("preview-a");
     vi.mocked(getLatestTtsRequestId).mockReturnValue("preview-b");
     fakes.handlers.get("tts:start")?.({ payload: { request_id: "preview-b" } });
     await fakes.handlers.get("tts:browser-delegate")?.({ payload: { request_id: "preview-b", text: "New" } });
-    expect(speechQueue).toEqual(["New"]);
+    // A duplicate, rejected Start must not finish or clear a newer preview.
+    fakes.handlers.get("tts:start")?.({ payload: { request_id: "preview-a" } });
+    await fakes.handlers.get("tts:browser-delegate")?.({ payload: { request_id: "preview-b", text: "Still playing" } });
+    expect(speechQueue).toEqual(["New", "Still playing"]);
+    expect(fakes.finishChatPlayback).not.toHaveBeenCalledWith("preview-b");
+  });
+
+  it("finishes a superseded manual Start by its own ID, not a guessed legacy ID", async () => {
+    const { getLatestTtsRequestId } = await import("../../lib/kokoro-bridge");
+    vi.mocked(getLatestTtsRequestId).mockReturnValue("preview-b");
+    window.dispatchEvent(new Event("kokoro-tts-stop"));
+    fakes.handlers.get("tts:start")?.({ payload: { request_id: "preview-a" } });
+    fakes.handlers.get("tts:start")?.({ payload: { text: "Legacy event" } });
+    expect(fakes.finishChatPlayback).toHaveBeenCalledExactlyOnceWith("preview-a");
   });
 
   it("stops local playback and cancels the matching backend request", async () => {

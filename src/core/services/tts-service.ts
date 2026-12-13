@@ -141,8 +141,12 @@ export class TtsService {
             if (this.generation !== gen) return;
             const requestId = event.payload.request_id ?? getLatestTtsRequestId() ?? "legacy-tts-request";
             const latestRequestId = getLatestTtsRequestId();
-            if (requestId === this.stoppedManualRequestId) return;
-            if (!requestId.startsWith("chat_") && latestRequestId && requestId !== latestRequestId) return;
+            if (requestId === this.stoppedManualRequestId ||
+                (!requestId.startsWith("chat_") && latestRequestId && requestId !== latestRequestId)) {
+                // Rust records playback before emitting Start. Release only an explicit ID.
+                if (event.payload.request_id) void finishChatPlayback(requestId).catch(() => {});
+                return;
+            }
             if (this.pendingStart && this.pendingStart.requestId !== requestId) this.rejectStart(this.pendingStart.requestId);
             const sequence = ++this.startSequence;
             const scope = event.payload.chat_scope;
