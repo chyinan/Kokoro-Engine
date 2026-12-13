@@ -47,6 +47,8 @@ const Select = React.forwardRef<HTMLDivElement, SelectProps>(
         const [searchQuery, setSearchQuery] = React.useState("");
         const [coords, setCoords] = React.useState({ top: 0, left: 0, width: 0 });
         const containerRef = React.useRef<HTMLDivElement>(null);
+        const triggerRef = React.useRef<HTMLButtonElement>(null);
+        const portalRef = React.useRef<HTMLDivElement>(null);
         const searchInputRef = React.useRef<HTMLInputElement>(null);
 
         React.useImperativeHandle(ref, () => containerRef.current!);
@@ -85,12 +87,10 @@ const Select = React.forwardRef<HTMLDivElement, SelectProps>(
         React.useEffect(() => {
             if (!open) return;
 
-            const handler = (e: MouseEvent) => {
-                if (!containerRef.current?.contains(e.target as Node)) {
-                    const portal = document.getElementById("select-portal-root");
-                    if (!portal?.contains(e.target as Node)) {
-                        setOpen(false);
-                    }
+            const handler = (e: MouseEvent | FocusEvent) => {
+                const target = e.target as Node;
+                if (!containerRef.current?.contains(target) && !portalRef.current?.contains(target)) {
+                    setOpen(false);
                 }
             };
 
@@ -99,11 +99,13 @@ const Select = React.forwardRef<HTMLDivElement, SelectProps>(
             };
 
             document.addEventListener("mousedown", handler);
+            document.addEventListener("focusin", handler);
             window.addEventListener("scroll", scrollHandler, true);
             window.addEventListener("resize", scrollHandler);
 
             return () => {
                 document.removeEventListener("mousedown", handler);
+                document.removeEventListener("focusin", handler);
                 window.removeEventListener("scroll", scrollHandler, true);
                 window.removeEventListener("resize", scrollHandler);
             };
@@ -119,6 +121,8 @@ const Select = React.forwardRef<HTMLDivElement, SelectProps>(
             // GPU compositor renders that stale frame visibly; Windows/Linux
             // WebView2 tends to swallow it.
             if (!open && containerRef.current) {
+                // Some WebViews do not focus buttons on pointer activation.
+                triggerRef.current?.focus({ preventScroll: true });
                 const rect = containerRef.current.getBoundingClientRect();
                 const spaceBelow = window.innerHeight - rect.bottom;
                 const shouldDropUp = spaceBelow < 300;
@@ -177,6 +181,7 @@ const Select = React.forwardRef<HTMLDivElement, SelectProps>(
         const dropdownContent = (
             <div
                 id="select-portal-root"
+                ref={portalRef}
                 style={{
                     position: "fixed",
                     top: dropUp ? "auto" : `${coords.top + 8}px`,
@@ -284,10 +289,19 @@ const Select = React.forwardRef<HTMLDivElement, SelectProps>(
         return (
             <div
                 ref={containerRef}
+                // React also bubbles keys from this select's portalled search field.
+                onKeyDown={e => {
+                    if (!open || e.key !== "Escape" || e.defaultPrevented || e.nativeEvent.isComposing || e.repeat) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setOpen(false);
+                    triggerRef.current?.focus({ preventScroll: true });
+                }}
                 className={cn("relative w-full", className)}
             >
                 <button
                     type="button"
+                    ref={triggerRef}
                     disabled={disabled}
                     onClick={handleToggle}
                     className={cn(
