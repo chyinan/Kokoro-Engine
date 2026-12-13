@@ -1221,10 +1221,7 @@ export default function ChatPanel({
                 activeConversationId={activeConversationId}
                 isSwitchingConversation={isSwitchingConversation}
                 onStartEmptyConversation={handleStartEmptyConversation}
-                onSelectConversation={async (conversationId) => {
-                    await handleConversationSelection(conversationId);
-                    setSidebarOpen(false);
-                }}
+                onSelectConversation={handleConversationSelection}
             />
 
             {/* 清空会话二次确认模态窗 */}
