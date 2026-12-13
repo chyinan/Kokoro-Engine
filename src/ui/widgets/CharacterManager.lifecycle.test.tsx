@@ -2,7 +2,7 @@
 // pattern: Imperative Shell
 
 import { emptyCharacterDetails } from "@/features/characters/character-record";
-import { act, createElement, createRef } from "react";
+import { act, createElement, createRef, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -201,6 +201,120 @@ describe("CharacterManager lifecycle and draft management", () => {
       avatar_path: null,
     }));
     expect(removeAvatar()).toBeUndefined();
+  });
+
+  async function mountEditor(first = char1) {
+    const ref = createRef<CharacterManagerRef>();
+    const publish = vi.fn();
+    vi.mocked(listCharacters).mockResolvedValueOnce([first, char2]);
+    function Parent() {
+      const [active, setActive] = useState(first.id);
+      const [characters, setCharacters] = useState([first, char2]);
+      return createElement(CharacterManager, {
+        ref, characters, activeCharacterId: active,
+        onActivateCharacter: async id => setActive(id),
+        onCharactersChanged: next => { publish(next); setCharacters(Array.from(next)); },
+        onCharacterRuntimeChange: async () => {},
+        responseLanguage: "", onResponseLanguageChange: vi.fn(),
+        userLanguage: "", onUserLanguageChange: vi.fn(),
+      });
+    }
+    await act(async () => root.render(createElement(Parent)));
+    const name = () => container.querySelector<HTMLInputElement>(
+      'input[placeholder="settings.persona.edit.name_placeholder"]',
+    )!;
+    const typeName = (value: string) => act(async () => {
+      const input = name();
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const select = (index: number) => act(async () => {
+      container.querySelectorAll<HTMLButtonElement>(".group.relative > button")[index].click();
+    });
+    const save = () => ref.current!.saveDraft();
+    return { name, typeName, select, save, publish };
+  }
+
+  it("does not resurrect a reverted draft after two round trips or publish it as saved", async () => {
+    const { name, typeName, select, save, publish } = await mountEditor();
+    await typeName("Unsaved");
+    await select(1);
+    await select(0);
+    expect(name().value).toBe("Unsaved");
+    await typeName(char1.name);
+    await select(1);
+    await select(0);
+    expect(name().value).toBe(char1.name);
+    await act(async () => { expect((await save()).characterDirty).toBe(false); });
+    expect(mockUpdateCharacter).not.toHaveBeenCalled();
+    expect(publish.mock.calls.every(([list]) => list[0].name === char1.name)).toBe(true);
+  });
+
+  it.each(["Newer edit", char1.name])("keeps %s typed during save for the next save", async next => {
+    const { name, typeName, save, publish } = await mountEditor();
+    let finish!: () => void;
+    mockUpdateCharacter.mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve; }));
+    await typeName("Submitted");
+    let saving!: ReturnType<typeof save>;
+    await act(async () => { saving = save(); });
+    expect(mockUpdateCharacter).toHaveBeenCalledWith(expect.objectContaining({ name: "Submitted" }));
+    await typeName(next);
+    await act(async () => {
+      finish();
+      expect((await saving).changedCharacter?.name).toBe("Submitted");
+    });
+    expect(publish.mock.lastCall![0][0].name).toBe("Submitted");
+    expect(name().value).toBe(next);
+    await act(async () => { await save(); });
+    expect(mockUpdateCharacter).toHaveBeenNthCalledWith(2, expect.objectContaining({ id: char1.id, name: next }));
+  });
+
+  it("retains edits made during avatar removal without publishing the unsaved name", async () => {
+    const { name, typeName, save, publish } = await mountEditor({
+      ...char1, avatar_path: "character-instance-resource://char-1/avatar.png",
+    });
+    let finish!: () => void;
+    mockUpdateCharacter.mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve; }));
+    const remove = Array.from(container.querySelectorAll("button")).find(
+      button => button.textContent === "settings.persona.edit.avatar_remove",
+    )!;
+    await act(async () => remove.click());
+    await typeName("After remove");
+    await act(async () => finish());
+    expect(name().value).toBe("After remove");
+    expect(publish.mock.lastCall![0][0]).toMatchObject({ name: char1.name, avatar_path: null });
+    await act(async () => { await save(); });
+    expect(mockUpdateCharacter).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      id: char1.id, name: "After remove", avatar_path: null,
+    }));
+  });
+
+  it("serializes an immediate global save behind avatar removal on the original character", async () => {
+    const { name, typeName, select, save, publish } = await mountEditor({
+      ...char1, avatar_path: "character-instance-resource://char-1/avatar.png",
+    });
+    let finish!: () => void;
+    mockUpdateCharacter.mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve; }));
+    await typeName("Draft before remove");
+    const remove = Array.from(container.querySelectorAll("button")).find(
+      button => button.textContent === "settings.persona.edit.avatar_remove",
+    )!;
+    await act(async () => remove.click());
+    expect(mockUpdateCharacter).toHaveBeenCalledWith(expect.objectContaining({ name: char1.name, avatar_path: null }));
+    let saving!: ReturnType<typeof save>;
+    await act(async () => { saving = save(); });
+    expect(mockUpdateCharacter).toHaveBeenCalledTimes(1);
+    await select(1);
+    await typeName("B draft");
+    await act(async () => { finish(); await saving; });
+    expect(mockUpdateCharacter).toHaveBeenCalledTimes(2);
+    expect(mockUpdateCharacter).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      id: char1.id, name: "Draft before remove", avatar_path: null,
+    }));
+    expect(name().value).toBe("B draft");
+    expect(publish.mock.lastCall![0][1].name).toBe(char2.name);
+    await select(0);
+    expect(name().value).toBe("Draft before remove");
   });
 
   it("retains failed draft when one write fails in multi-character edits and allows retry", async () => {
