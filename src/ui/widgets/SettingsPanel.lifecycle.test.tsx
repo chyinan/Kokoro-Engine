@@ -1739,4 +1739,87 @@ describe("SettingsPanel persona lifecycle and isolation", () => {
     });
     container.remove();
   });
+
+  describe("desktop pet settings", () => {
+    const stored = {
+      enabled: false, shortcut: "CmdOrCtrl+Shift+K", position_x: 485, position_y: 230,
+      model_url: null, window_width: 350, window_height: 525, model_scale: 1.25, render_fps: 30,
+    };
+    const read = vi.fn(async () => stored);
+    const writes = () => vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === "save_pet_config");
+    const button = (label: string) => Array.from(container.querySelectorAll("button"))
+      .find(candidate => candidate.textContent === label)!;
+    const render = (activeTab: SettingsTabId = "pet", isOpen = true) =>
+      act(async () => root.render(createElement(SettingsPanel, {
+        isOpen, activeTab, onClose: vi.fn(),
+        backgroundControls: { ...dummyBackgroundControls(), config: DEFAULT_BACKGROUND_CONFIG },
+        displayMode: "full", onDisplayModeChange: vi.fn(), customModelPath: null,
+        onCustomModelChange: vi.fn(), renderFps: 60, onRenderFpsChange: vi.fn(),
+        onActivateCharacter: vi.fn(), onCharacterRuntimeChange: vi.fn(),
+      })));
+
+    beforeEach(() => {
+      vi.mocked(invoke).mockImplementation(async cmd => cmd === "get_pet_config" ? read() : {});
+    });
+
+    it("does not offer writes until it can preserve the saved configuration", async () => {
+      let finish!: (config: typeof stored) => void;
+      read.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+      await render();
+      expect(button("settings.pet.record")).toBeUndefined();
+      expect(button("settings.pet.reset_position")).toBeUndefined();
+      expect(container.querySelector('[role="switch"]')).toBeNull();
+      await act(async () => finish(stored));
+      await act(async () => container.querySelector<HTMLButtonElement>('[role="switch"]')!.click());
+      expect(writes().map(([, args]) => args)).toEqual([{ config: { ...stored, enabled: true } }]);
+      expect(vi.mocked(invoke).mock.calls.some(([cmd]) => cmd === "show_pet_window")).toBe(true);
+    });
+
+    it("offers a new read, not a default write, when loading fails", async () => {
+      read.mockRejectedValueOnce(new Error("Cannot read pet settings"));
+      await render();
+      expect(container.textContent).toContain("Cannot read pet settings");
+      await act(async () => button("common.actions.refresh").click());
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(button("settings.pet.record")).toBeDefined();
+      expect(writes()).toEqual([]);
+    });
+
+    it("keeps a newer config event when the initial read returns late", async () => {
+      let finish!: (config: typeof stored) => void;
+      read.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+      await render();
+      const event = "pet-config-updated";
+      const update = vi.mocked(listen).mock.calls.find(([name]) => name === event)![1];
+      const current = { ...stored, position_x: 911 };
+      await act(async () => { update({ event, id: 1, payload: current }); });
+      await act(async () => finish(stored));
+      await act(async () => button("settings.pet.record").click());
+      await act(async () => { pressShortcut(); });
+      expect(writes().map(([, args]) => args)).toEqual([{ config: { ...current, shortcut: "CmdOrCtrl+K" } }]);
+    });
+
+    function pressShortcut() {
+      const key = new KeyboardEvent("keydown", { key: "k", ctrlKey: true, bubbles: true, cancelable: true });
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Control", ctrlKey: true }));
+      document.dispatchEvent(key);
+      document.dispatchEvent(new KeyboardEvent("keyup", { key: "k", ctrlKey: true }));
+      document.dispatchEvent(new KeyboardEvent("keyup", { key: "Control" }));
+      return key.defaultPrevented;
+    }
+
+    it.each(["switch tabs", "close", "unmount"])("releases shortcut recording on %s", async action => {
+      await render();
+      await act(async () => button("settings.pet.record").click());
+      if (action === "switch tabs") await render("about");
+      else if (action === "close") await render("pet", false);
+      else await act(async () => root.render(null));
+      await act(async () => { expect(pressShortcut()).toBe(false); });
+      expect(writes()).toEqual([]);
+      if (action === "switch tabs") {
+        await render();
+        expect(button("settings.pet.record").disabled).toBe(false);
+      }
+    });
+  });
 });

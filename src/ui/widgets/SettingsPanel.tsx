@@ -1356,7 +1356,7 @@ export default function SettingsPanel({ isOpen, onClose, activeTab: activeTabPro
                             )}
                             {mountedTabs.has("pet") && (
                                 <div className={activeTab === "pet" ? "block" : "hidden"}>
-                                    <PetTab />
+                                    <PetTab isActive={activeTab === "pet"} />
                                 </div>
                             )}
                             {mountedTabs.has("about") && (
