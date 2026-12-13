@@ -52,6 +52,8 @@ export type ContentLibraryProps = {
   readonly dependencies?: Readonly<ContentLibraryDependencies>;
   readonly installedVersions?: Readonly<Record<string, string>>;
   readonly registryUrl?: string;
+  readonly modVersions?: ReadonlyMap<string, string>;
+  readonly onModCatalogChanged?: (id: string, version?: string) => void;
   readonly onCharacterCatalogChanged?: () => Promise<void> | void;
 };
 
@@ -92,7 +94,12 @@ export default function ContentLibrary(props: Readonly<ContentLibraryProps>) {
   const [lastAction, setLastAction] = useState<(() => Promise<void>) | null>(null);
   const [permissionTarget, setPermissionTarget] = useState<{ readonly entry: ContentLibraryEntry; readonly operation: "install" | "update" } | null>(null);
 
-  const dispatch = (event: ContentLibraryEvent) => setState((current) => reduceContentLibraryState(current, event));
+  const dispatch = (event: ContentLibraryEvent) => {
+    setState((current) => reduceContentLibraryState(current, event));
+    if (event.type === "operation-succeeded" && event.contentType === "mod") {
+      props.onModCatalogChanged?.(event.entryId, event.version);
+    }
+  };
 
   const reconcileCharacterCatalog = async (contentType: ContentLibraryTab): Promise<void> => {
     if (contentType !== "character" || props.onCharacterCatalogChanged === undefined) return;
@@ -252,7 +259,10 @@ export default function ContentLibrary(props: Readonly<ContentLibraryProps>) {
         {visibleEntries.map((entry) => {
           const trust = getContentTrustLabel(entry, props.registryUrl ?? undefined);
           const entryKey = contentKey(entry.content_type, entry.id);
-          const versionState = getContentVersionState(entry, state.installedVersions[entryKey]);
+          const installedVersion = entry.content_type === "mod" && props.modVersions
+            ? props.modVersions.get(entry.id)
+            : state.installedVersions[entryKey];
+          const versionState = getContentVersionState(entry, installedVersion);
           const pending = state.pending?.key === entryKey;
           const recommendations = recommendationLabels(entry, t);
           const action = versionState === "available" ? "install" : versionState === "update-available" ? "update" : "remove";

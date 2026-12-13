@@ -68,6 +68,8 @@ const char2: CharacterRecord = {
   updated_at: 200,
 };
 
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn(async () => "sample.zip") }));
+
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(async () => ({})),
 }));
@@ -166,6 +168,93 @@ describe("SettingsPanel persona lifecycle and isolation", () => {
     vi.mocked(saveBotConfig).mockReset();
     vi.clearAllMocks();
   });
+
+  async function openModCatalog(initiallyInstalled = false) {
+    const mod = {
+      id: "night-theme", name: "Night Theme", version: "1.0.0", theme: "theme.json",
+      content_type: "mod", author: "Example", description: "", preview: [],
+      permissions: [], trust: "community", download_url: "https://example.test/theme.zip",
+      recommendations: { mcp_servers: [], bot_platforms: [] },
+    };
+    const second = { ...mod, id: "day-theme", name: "Day Theme" };
+    const installed = new Map<string, typeof mod>();
+    if (initiallyInstalled) installed.set(mod.id, mod);
+    const snapshot = () => Array.from(installed.values());
+    const scan = vi.fn(async () => snapshot());
+    const remove = vi.fn(async (id: string) => { installed.delete(id); });
+    vi.mocked(invoke).mockImplementation(async (command, args) => {
+      switch (command) {
+        case "list_registry_entries": return { entries: [mod, second] };
+        case "list_character_templates": return [];
+        case "list_mods": return scan();
+        case "install_mod":
+        case "install_mod_from_registry": {
+          const entry = command === "install_mod" ? mod : (args as { entry: typeof mod }).entry;
+          installed.set(entry.id, entry);
+          return entry;
+        }
+        case "remove_mod": return remove((args as { modId: string }).modId);
+      }
+    });
+    await act(async () => root.render(createElement(SettingsPanel, {
+      isOpen: true, onClose: vi.fn(), activeTab: "mods",
+      backgroundControls: { ...dummyBackgroundControls(), config: DEFAULT_BACKGROUND_CONFIG },
+      displayMode: "full", onDisplayModeChange: vi.fn(), customModelPath: null,
+      onCustomModelChange: vi.fn(), renderFps: 60, onRenderFpsChange: vi.fn(),
+      onActivateCharacter: vi.fn(), onCharacterRuntimeChange: vi.fn(),
+    })));
+    const click = (selector: string) => act(async () => container.querySelector<HTMLButtonElement>(selector)!.click());
+    await click('[data-content-tab="mod"]');
+    const action = (name: string) => click(`[data-content-action="${name}"]`);
+    const loadAvailable = () => Array.from(container.querySelectorAll("button"))
+      .some(button => button.textContent === "mods.actions.load");
+    return { action, scan, remove, loadAvailable, click, snapshot };
+  }
+
+  it("shows a MOD installed from the registry in the local list, even after a late scan", async () => {
+    const { action, scan, loadAvailable, click } = await openModCatalog();
+    expect(loadAvailable()).toBe(false);
+    let release!: () => void;
+    scan.mockImplementationOnce(() => new Promise(resolve => { release = () => resolve([]); }));
+    await click('[aria-label="mods.actions.refresh"]');
+    await action("install:night-theme");
+    await action("confirm-permission");
+    expect(container.querySelector('[data-content-action="remove:night-theme"]')).not.toBeNull();
+    expect(loadAvailable()).toBe(true);
+    await act(async () => release());
+    expect(loadAvailable()).toBe(true);
+  });
+
+  it("keeps the local MOD after failed removal and drops it after a successful retry", async () => {
+    const { action, scan, remove, loadAvailable } = await openModCatalog(true);
+    expect(loadAvailable()).toBe(true);
+    scan.mockClear();
+    remove.mockRejectedValueOnce(new Error("In use"));
+    await action("remove:night-theme");
+    expect(scan).not.toHaveBeenCalled();
+    expect(loadAvailable()).toBe(true);
+    await action("retry");
+    expect(container.querySelector('[data-content-action="install:night-theme"]')).not.toBeNull();
+    expect(loadAvailable()).toBe(false);
+  });
+
+  it("keeps a local ZIP visible in the registry while another MOD is being scanned", async () => {
+    const { action, scan, snapshot, loadAvailable } = await openModCatalog();
+    const importButton = Array.from(container.querySelectorAll("button")).find(b => b.textContent === "mods.actions.import")!;
+    await act(async () => importButton.click());
+    expect(loadAvailable()).toBe(true);
+    expect(container.querySelector('[data-content-action="remove:night-theme"]')).not.toBeNull();
+    let release!: () => void;
+    scan.mockImplementationOnce(() => new Promise(resolve => { release = () => resolve(snapshot()); }));
+    await action("install:day-theme");
+    await action("confirm-permission");
+    expect(container.querySelector('[data-content-action="remove:day-theme"]')).not.toBeNull();
+    expect(container.querySelector('[data-content-action="remove:night-theme"]')).not.toBeNull();
+    await act(async () => release());
+    expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === "list_registry_entries")).toHaveLength(1);
+    expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === "list_character_templates")).toHaveLength(1);
+  });
+
 
   const botSnapshot: BotConfig = {
     revision: 1,

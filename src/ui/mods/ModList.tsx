@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useRef, useState, useCallback } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { clsx } from "clsx";
 import { RefreshCw, Play, Eye, EyeOff, Package, AlertCircle, Import, RotateCcw } from "lucide-react";
@@ -8,7 +8,12 @@ import { IframeSandbox } from "./IframeSandbox";
 import { modUrl } from "../../lib/utils";
 import { useTranslation, Trans } from "react-i18next";
 
-export function ModList() {
+interface ModListProps {
+    modCatalogRevision?: number;
+    onModsRefreshed?: (versions: ReadonlyMap<string, string>) => void;
+}
+
+export function ModList({ modCatalogRevision, onModsRefreshed }: ModListProps = {}) {
     const { t } = useTranslation();
     const [mods, setMods] = useState<ModManifest[]>([]);
     const [loading, setLoading] = useState(false);
@@ -21,23 +26,29 @@ export function ModList() {
         setTimeout(() => setStatus(null), 3000);
     }, []);
 
+    const latestScan = useRef(0);
     const refreshMods = async () => {
+        const scan = ++latestScan.current;
         setLoading(true);
         try {
             const list = await listMods();
+            if (scan !== latestScan.current) return;
             setMods(list);
+            onModsRefreshed?.(new Map(list.map(mod => [mod.id, mod.version])));
             setStatus(null);
         } catch (e) {
+            if (scan !== latestScan.current) return;
             console.error("Failed to list mods:", e);
             showStatus(t("mods.status.failed_list"), "error");
         } finally {
-            setLoading(false);
+            if (scan === latestScan.current) setLoading(false);
         }
     };
 
     useEffect(() => {
-        refreshMods();
-    }, []);
+        void refreshMods();
+        return () => { latestScan.current++; };
+    }, [modCatalogRevision]);
 
     const handleLoad = async (id: string) => {
         setLoadingMod(id);
@@ -77,7 +88,7 @@ export function ModList() {
                 // installMod returns the manifest of the installed mod
                 const manifest = await installMod(selected);
                 showStatus(t("mods.status.installed", { name: manifest.name }), "success");
-                refreshMods();
+                void refreshMods();
             }
         } catch (e) {
             console.error("Failed to import mod:", e);
