@@ -42,6 +42,7 @@ export function useVoiceInput(
     const captureTransport = useRef<CaptureTransport | null>(null);
 
     const snapshotTimer = useRef<number | null>(null);
+    const recordingGeneration = useRef(0);
     const lastFlushTime = useRef<number>(0);
     const isRunning = useRef(false);
     const starting = useRef(false);
@@ -209,8 +210,10 @@ export function useVoiceInput(
         if (!isRunning.current) return;
 
         try {
-            // Get partial result
+            // A new recording may already be running when this snapshot returns.
+            const generation = recordingGeneration.current;
             const result = await commands.snapshotAudioStream();
+            if (generation !== recordingGeneration.current) return;
 
             // Merge logic:
             // 1. We have existing `segmentsRef.current`.
@@ -258,7 +261,7 @@ export function useVoiceInput(
                 // We DON'T clear our local segmentsRef, because we need to accumulate text.
                 // We just tell backend to discard old raw audio to save RAM.
                 await commands.pruneAudioBuffer(OVERLAP_SECONDS);
-                lastFlushTime.current = now;
+                if (generation === recordingGeneration.current) lastFlushTime.current = now;
             }
 
         } catch (e) {
@@ -333,6 +336,7 @@ export function useVoiceInput(
     const stop = useCallback(async () => {
         if (!isRunning.current) return; // Guard against double-stop
         isRunning.current = false;
+        recordingGeneration.current++;
 
         // cleanup timers
         if (snapshotTimer.current) {
