@@ -11,6 +11,8 @@ import {
   type OnboardingDraft,
   type OnboardingFlowEvent,
 } from "../../features/onboarding/onboarding-flow";
+import { OnboardingChat } from "../../features/onboarding/onboarding-chat";
+import { chatReply } from "../../lib/chat/__tests__/wire-fixtures";
 import type { ProviderSetup } from "../../features/onboarding/provider-setup";
 import OnboardingOverlay, { type OnboardingCharacter, type OnboardingOverlayProps } from "./OnboardingOverlay";
 
@@ -228,6 +230,46 @@ describe("OnboardingOverlay workflow", () => {
     click(container, '[data-onboarding-action="resume"]');
     expect(onResume).toHaveBeenCalledTimes(1);
     expect(onEvent).toHaveBeenCalledWith({ type: "resume" });
+    unmount();
+  });
+
+  test("committing an IME candidate does not send the first chat or finish setup", async () => {
+    const send = vi.fn(async () => chatReply({ text: "Hello", conversation_id: "first" }));
+    const chat = new OnboardingChat({ send, cancel: vi.fn() });
+    const onFirstReplySucceeded = vi.fn();
+    const { container, unmount } = renderOverlay({
+      draft: createDraft("chat"),
+      onChatSubmit: message => chat.start(message, "kokoro"),
+      onFirstReplySucceeded,
+    });
+    const input = container.querySelector<HTMLInputElement>("[data-onboarding-chat-input]")!;
+    const type = (value: string) => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    const enter = (options: KeyboardEventInit = {}) =>
+      new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "Enter", ...options });
+
+    const commit = enter({ isComposing: true });
+    act(() => {
+      input.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+      type("nihao");
+    });
+    await act(async () => { input.dispatchEvent(commit); });
+    expect(commit.defaultPrevented).toBe(false);
+    expect.soft(send).not.toHaveBeenCalled();
+    expect.soft(onFirstReplySucceeded).not.toHaveBeenCalled();
+
+    act(() => {
+      input.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "你好" }));
+      type("你好");
+    });
+    await act(async () => { input.dispatchEvent(enter({ repeat: true })); });
+    expect.soft(send).not.toHaveBeenCalled();
+    await act(async () => { input.dispatchEvent(enter()); });
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({ message: "你好" }));
+    expect(onFirstReplySucceeded).toHaveBeenCalledExactlyOnceWith("Hello");
     unmount();
   });
 

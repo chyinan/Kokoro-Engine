@@ -318,7 +318,10 @@ export default function OnboardingOverlay(props: OnboardingOverlayProps) {
                     data-onboarding-chat-input
                     value={chatMessage}
                     onChange={(event) => setChatMessage(event.target.value)}
-                    onKeyDown={(event) => { if (event.key === "Enter") void submitChat(); }}
+                    onKeyDown={(event) => {
+                      if (event.key !== "Enter" || event.nativeEvent.isComposing || event.repeat) return;
+                      void submitChat();
+                    }}
                     placeholder={t("onboarding.workflow.chat_placeholder", { defaultValue: "Say hello…" })}
                     className="min-w-0 flex-1 rounded-xl border border-[var(--color-border)] bg-black/20 px-3 py-2.5 text-sm text-[var(--color-text-primary)] outline-none transition placeholder:text-[var(--color-text-muted)] focus:border-[var(--color-border-accent)]"
                   />
