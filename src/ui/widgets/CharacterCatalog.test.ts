@@ -149,6 +149,81 @@ describe("main character catalog actions", () => {
     root.unmount();
   });
 
+  function switchFixture() {
+    let resolve!: (outcome: null) => void;
+    let reject!: (error: Error) => void;
+    const activation = new Promise<null>((ok, fail) => { resolve = ok; reject = fail; });
+    const activateCharacter = vi.fn(async (_id: string) => null).mockReturnValueOnce(activation);
+    const alice: CharacterRecord = {
+      ...emptyCharacterDetails,
+      id: "alice", name: "Alice", persona: "A companion", user_nickname: "User",
+      source_format: "manual", created_at: 1, updated_at: 1, avatar_path: null,
+    };
+    const { container, root } = renderOpenCatalog(alice, {
+      characters: [alice, { ...alice, id: "bob", name: "Bob" }],
+      actions: dependencies({ activateCharacter }),
+    });
+    const toggle = container.querySelector<HTMLButtonElement>('[aria-haspopup="listbox"]')!;
+    const bob = () => container.querySelectorAll<HTMLButtonElement>('[role="option"]')[1]!;
+    act(() => bob().click());
+    expect(activateCharacter).toHaveBeenCalledWith("bob");
+    expect(bob().disabled).toBe(true);
+    return { container, root, toggle, bob, resolve, reject, activateCharacter };
+  }
+
+  it("shows a delayed switch failure outside the closed picker and clears it on retry", async () => {
+    const { container, root, toggle, bob, reject, activateCharacter } = switchFixture();
+    try {
+      act(() => { document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true })); });
+      expect(toggle.getAttribute("aria-expanded")).toBe("false");
+      await act(async () => reject(new Error("Switch failed")));
+      expect(toggle.getAttribute("aria-expanded")).toBe("false");
+      expect(toggle.textContent).toContain("Alice");
+      expect(toggle.parentElement?.querySelector(':scope > [role="alert"]')?.textContent ?? "").toContain("Switch failed");
+      act(() => toggle.click());
+      expect(bob().disabled).toBe(false);
+      await act(async () => bob().click());
+      expect(activateCharacter).toHaveBeenCalledTimes(2);
+      expect(container.querySelector('[role="alert"]')).toBeNull();
+      expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+    }
+  });
+
+  it("does not let a pending selection close a reopened picker", async () => {
+    const { container, root, toggle, bob, resolve, activateCharacter } = switchFixture();
+    try {
+      act(() => container.querySelector<HTMLButtonElement>('[aria-label="characterCatalog.close"]')!.click());
+      act(() => toggle.click());
+      expect(toggle.getAttribute("aria-expanded")).toBe("true");
+      expect(bob().disabled).toBe(true);
+      await act(async () => resolve(null));
+      expect(toggle.getAttribute("aria-expanded")).toBe("true");
+      expect(bob().disabled).toBe(false);
+      expect(activateCharacter).toHaveBeenCalledTimes(1);
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+    }
+  });
+
+  it("respects a deliberate dismissal after a switch error was already shown", async () => {
+    const { container, root, toggle, reject } = switchFixture();
+    try {
+      await act(async () => reject(new Error("Switch failed")));
+      expect(container.querySelector('[role="alert"]')?.textContent).toContain("Switch failed");
+      act(() => toggle.click());
+      expect(toggle.getAttribute("aria-expanded")).toBe("false");
+      // The outgoing animated section can remain mounted during its exit.
+      expect(toggle.parentElement?.querySelector(':scope > [role="alert"]')).toBeNull();
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+    }
+  });
+
   it("shows import failures even when the catalog starts empty", async () => {
     const { container, root } = renderOpenCatalog(null, {
       skipOpen: true,
