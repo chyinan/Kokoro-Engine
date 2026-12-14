@@ -12,6 +12,7 @@ import PetWindow from "./PetWindow";
 
 const win = vi.hoisted(() => ({
     outerPosition: vi.fn(async () => ({ x: 10, y: 10 })),
+    setPosition: vi.fn(async () => {}),
     setResizable: vi.fn(async () => {}),
     onResized: vi.fn<(handler: (event: { payload: PhysicalSize }) => void) => Promise<() => void>>(),
     scaleFactor: vi.fn(async () => 2),
@@ -176,4 +177,81 @@ it("handles a rejected subscription without waiting for resize mode exit", async
     } finally {
         log.mockRestore();
     }
+});
+
+function right(type: string, x: number) {
+    document.dispatchEvent(new MouseEvent(type, {
+        button: type === "mousemove" ? 0 : 2, buttons: type === "mouseup" ? 0 : 2,
+        screenX: x, screenY: 100, clientX: x, clientY: 60,
+    }));
+}
+
+// Release before the next animation frame so setPosition is the final drop.
+const dropAt = (x: number) => act(async () => {
+    right("mousemove", x);
+    right("mouseup", x);
+});
+
+it("does not re-enter drag mode when a right click ends before the position read", async () => {
+    const position = deferred<{ x: number; y: number }>();
+    win.outerPosition.mockReturnValueOnce(position.promise);
+    await act(async () => root.render(<PetWindow />));
+    await act(async () => right("mousedown", 100));
+    await act(async () => right("mouseup", 100));
+    expect(container.textContent).toContain("调整窗口大小");
+    await act(async () => position.resolve({ x: 10, y: 10 }));
+    expect(container.querySelector<HTMLElement>("[data-tauri-drag-region]")!.style.pointerEvents).toBe("none");
+    expect(container.textContent).not.toContain("拖动中");
+    expect(win.setPosition).not.toHaveBeenCalled();
+});
+
+it("uses the new drag origin when an earlier position read completes last", async () => {
+    const first = deferred<{ x: number; y: number }>();
+    win.outerPosition.mockReturnValueOnce(first.promise).mockResolvedValueOnce({ x: 400, y: 200 });
+    await act(async () => root.render(<PetWindow />));
+    await act(async () => right("mousedown", 100));
+    await act(async () => right("mouseup", 100));
+    await act(async () => right("mousedown", 120));
+    await act(async () => first.resolve({ x: 10, y: 10 }));
+    await dropAt(150);
+    expect(config).toMatchObject({ position_x: 430, position_y: 200 });
+});
+
+it("does not let the last drop end a newer drag", async () => {
+    const drop = deferred<void>();
+    win.setPosition.mockReturnValueOnce(drop.promise);
+    await act(async () => root.render(<PetWindow />));
+    await act(async () => right("mousedown", 100));
+    await dropAt(120);
+    win.outerPosition.mockResolvedValueOnce({ x: 30, y: 10 });
+    await act(async () => right("mousedown", 120));
+    await act(async () => drop.resolve());
+    expect(container.textContent).toContain("拖动中");
+    await dropAt(140);
+    expect(config).toMatchObject({ position_x: 50, position_y: 10 });
+});
+
+it("finishes a drag released before the position read without opening the menu", async () => {
+    const position = deferred<{ x: number; y: number }>();
+    win.outerPosition.mockReturnValueOnce(position.promise);
+    await act(async () => root.render(<PetWindow />));
+    await act(async () => right("mousedown", 100));
+    await dropAt(130);
+    await act(async () => position.resolve({ x: 10, y: 10 }));
+    expect(container.textContent).not.toContain("调整窗口大小");
+    expect(container.textContent).not.toContain("拖动中");
+    expect(config).toMatchObject({ position_x: 40, position_y: 10 });
+});
+
+it("does not save an older drop over a newer one", async () => {
+    const drop = deferred<void>();
+    win.setPosition.mockReturnValueOnce(drop.promise);
+    await act(async () => root.render(<PetWindow />));
+    await act(async () => right("mousedown", 100));
+    await dropAt(120);
+    win.outerPosition.mockResolvedValueOnce({ x: 30, y: 10 });
+    await act(async () => right("mousedown", 120));
+    await dropAt(140);
+    await act(async () => drop.resolve());
+    expect(config).toMatchObject({ position_x: 50, position_y: 10 });
 });
