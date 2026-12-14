@@ -277,6 +277,9 @@ export default function SettingsPanel({ isOpen, onClose, activeTab: activeTabPro
     const openRevisionRef = useRef(0);
     const activeCharacterIdRef = useRef(activeCharacterId);
     activeCharacterIdRef.current = activeCharacterId;
+    // Initial loads belong to the panel. Save and conflict-review callbacks
+    // also expire on a character change, even for an A → B → A switch.
+    const writeRevisionRef = useRef(0);
     const previousActiveCharacterIdRef = useRef(activeCharacterId);
     const ttsRefreshRevisionRef = useRef(0);
     const botRefreshRevisionRef = useRef(0);
@@ -316,6 +319,7 @@ export default function SettingsPanel({ isOpen, onClose, activeTab: activeTabPro
 
     // Sync local state only when the panel opens; while editing, keep local form state authoritative.
     useEffect(() => {
+        writeRevisionRef.current++;
         if (isOpen) {
             setLocalDisplayMode(displayMode);
             setLocalCustomModelPath(customModelPath);
@@ -407,6 +411,7 @@ export default function SettingsPanel({ isOpen, onClose, activeTab: activeTabPro
         }
         return () => {
             openRevisionRef.current++;
+            writeRevisionRef.current++;
         };
     }, [isOpen]);
 
@@ -461,7 +466,7 @@ export default function SettingsPanel({ isOpen, onClose, activeTab: activeTabPro
     useEffect(() => {
         if (previousActiveCharacterIdRef.current !== activeCharacterId) {
             previousActiveCharacterIdRef.current = activeCharacterId;
-            openRevisionRef.current += 1;
+            writeRevisionRef.current += 1;
             pendingRuntimePersonaRef.current = null;
         }
         if (
@@ -631,11 +636,11 @@ export default function SettingsPanel({ isOpen, onClose, activeTab: activeTabPro
     };
 
     const refreshBotDraft = async (review?: BotConfigConflictReview) => {
-        const sessionRevision = openRevisionRef.current;
+        const sessionRevision = writeRevisionRef.current;
         const refreshRevision = ++botRefreshRevisionRef.current;
         try {
             const latest = await getBotConfig();
-            if (openRevisionRef.current !== sessionRevision || botRefreshRevisionRef.current !== refreshRevision) return;
+            if (writeRevisionRef.current !== sessionRevision || botRefreshRevisionRef.current !== refreshRevision) return;
             setBotSettings(current => {
                 if (!current.conflict || !current.baseline || !current.draft || latest.revision < current.baseline.revision) {
                     return current;
@@ -652,7 +657,7 @@ export default function SettingsPanel({ isOpen, onClose, activeTab: activeTabPro
                 return { baseline: latest, draft: rebased.draft };
             });
         } catch (e) {
-            if (openRevisionRef.current === sessionRevision && botRefreshRevisionRef.current === refreshRevision) {
+            if (writeRevisionRef.current === sessionRevision && botRefreshRevisionRef.current === refreshRevision) {
                 setSaveError(getKokoroErrorMessage(e));
             }
         }
@@ -662,7 +667,7 @@ export default function SettingsPanel({ isOpen, onClose, activeTab: activeTabPro
         setSaved(false);
         try {
             const savedBot = await saveBotConfig(submitted);
-            if (openRevisionRef.current !== sessionRevision) return;
+            if (writeRevisionRef.current !== sessionRevision) return;
             setBotSettings(current => {
                 if (!current.draft || (current.baseline?.revision ?? -1) > savedBot.revision) return current;
                 const rebased = rebaseBotConfig(submitted, current.draft, savedBot);
@@ -671,7 +676,7 @@ export default function SettingsPanel({ isOpen, onClose, activeTab: activeTabPro
                     : { baseline: savedBot, draft: rebased.draft };
             });
         } catch (e) {
-            if (openRevisionRef.current === sessionRevision) {
+            if (writeRevisionRef.current === sessionRevision) {
                 if (isKokoroErrorCode(e, "BotConfigConflict")) {
                     setBotSettings(current => current.draft?.revision === submitted.revision
                         ? { ...current, conflict: current.conflict ?? { kind: "stale" } }
@@ -721,12 +726,12 @@ export default function SettingsPanel({ isOpen, onClose, activeTab: activeTabPro
     };
 
     const startBotWithSavedConfig = (start: () => Promise<void>) => runSettingsWrite(async () => {
-        const sessionRevision = openRevisionRef.current;
+        const sessionRevision = writeRevisionRef.current;
         if (localBotConfig && isBotConfigDirty(botSettings.baseline, localBotConfig)) {
             setSaveError(null);
             await saveBotDraft(localBotConfig, sessionRevision);
         }
-        if (openRevisionRef.current === sessionRevision) await start();
+        if (writeRevisionRef.current === sessionRevision) await start();
     });
 
     const saveSettings = async () => {
@@ -734,10 +739,10 @@ export default function SettingsPanel({ isOpen, onClose, activeTab: activeTabPro
         setSaved(false);
         const saveErrors: string[] = [];
         let botSaveFailed = false;
-        const saveRevision = openRevisionRef.current;
+        const saveRevision = writeRevisionRef.current;
         const saveCharacterId = activeCharacterIdRef.current;
         const isSaveSessionCurrent = () =>
-            openRevisionRef.current === saveRevision
+            writeRevisionRef.current === saveRevision
             && activeCharacterIdRef.current === saveCharacterId;
 
         // 1. Commit Persona Draft
@@ -989,7 +994,7 @@ export default function SettingsPanel({ isOpen, onClose, activeTab: activeTabPro
 
         // 11. Commit Bot Config
         const botDirty = isBotConfigDirty(botSettings.baseline, localBotConfig);
-        if (botDirty && localBotConfig && openRevisionRef.current === saveRevision) {
+        if (botDirty && localBotConfig && writeRevisionRef.current === saveRevision) {
             try {
                 await saveBotDraft(localBotConfig, saveRevision);
             } catch (e) {
@@ -1045,7 +1050,7 @@ export default function SettingsPanel({ isOpen, onClose, activeTab: activeTabPro
             }
         }
 
-        if (openRevisionRef.current !== saveRevision) return;
+        if (writeRevisionRef.current !== saveRevision) return;
         if (botSaveFailed || saveErrors.length > 0) {
             setSaveError(saveErrors.length > 0 ? saveErrors.join("; ") : null);
             return;
@@ -1057,6 +1062,7 @@ export default function SettingsPanel({ isOpen, onClose, activeTab: activeTabPro
 
     const handleCancel = () => {
         openRevisionRef.current++;
+        writeRevisionRef.current++;
         setSaveError(null);
         pendingRuntimePersonaRef.current = null;
         characterManagerRef.current?.resetDraft();

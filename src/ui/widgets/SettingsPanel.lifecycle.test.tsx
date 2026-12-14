@@ -690,7 +690,70 @@ describe("SettingsPanel persona lifecycle and isolation", () => {
     expect(container.textContent).not.toContain("Cannot persist Bot settings");
   });
 
-  it("does not forward character A runtime changes after switching to B while saving A", async () => {
+  it.each(["success", "failure"])("settles global provider loading after switching characters (%s)", async outcome => {
+    let finish!: () => void;
+    vi.mocked(getTtsConfig).mockImplementationOnce(() => new Promise((resolve, reject) => {
+      finish = () => outcome === "success"
+        ? resolve({ cache: { enabled: true, max_entries: 100, ttl_secs: 3600 }, queue: { max_concurrent: 2 }, providers: [] })
+        : reject(new Error("Temporary provider failure"));
+    }));
+    vi.mocked(getSttConfig).mockResolvedValueOnce({
+      active_provider: "local", providers: [{ id: "local", provider_type: "browser", enabled: true }],
+      auto_send: false, language: "en", continuous_listening: false,
+      wake_word_enabled: true, wake_word: "hello",
+    });
+
+    const render = await switchDuringLoad();
+    await render("tts");
+    const button = (name: string) => Array.from(container.querySelectorAll("button"))
+      .find(b => b.textContent === "settings.tts.manage_providers." + name);
+    expect(button("loading")?.disabled).toBe(true);
+    await act(async () => finish());
+    expect(button("refresh")?.disabled).toBe(false);
+    if (outcome === "success") {
+      await render("stt");
+      expect(container.textContent).toContain("settings.stt.continuous_listening");
+    } else {
+      await act(async () => button("refresh")!.click());
+      expect(getTtsConfig).toHaveBeenCalledTimes(2);
+    }
+  });
+
+  async function switchDuringLoad() {
+    let activeCharacterId = char1.id;
+    const onActivateCharacter = vi.fn(async (id: string) => { activeCharacterId = id; });
+    const render = async (activeTab: SettingsTabId) => {
+      await act(async () => root.render(createElement(SettingsPanel, {
+        isOpen: true, onClose: vi.fn(), activeTab, activeCharacterId, characters: [char1, char2],
+        backgroundControls: { ...dummyBackgroundControls(), config: DEFAULT_BACKGROUND_CONFIG },
+        displayMode: "full", onDisplayModeChange: vi.fn(), customModelPath: null,
+        onCustomModelChange: vi.fn(), renderFps: 60, onRenderFpsChange: vi.fn(),
+        onActivateCharacter, onCharacterRuntimeChange: vi.fn(),
+      })));
+    };
+    await render("persona");
+    const second = Array.from(container.querySelectorAll("button")).find(b => b.textContent === char2.name);
+    await act(async () => second!.click());
+    expect(onActivateCharacter).toHaveBeenCalledWith(char2.id);
+    await render("persona");
+    return render;
+  }
+
+  it("keeps global backup settings available when a character switch precedes the initial read", async () => {
+    const config = { enabled: true, interval_days: 2, backup_dir: "/synthetic", auto_cleanup: false, keep_days: 7 };
+    let finish!: () => void;
+    vi.mocked(getAutoBackupConfig).mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve(config);
+    }));
+    const render = await switchDuringLoad();
+    await act(async () => finish());
+    await render("backup");
+    expect(container.textContent).not.toContain("settings.backup.auto_loading");
+    expect(container.querySelector<HTMLInputElement>('[placeholder="settings.backup.auto_dir_placeholder"]')?.value)
+      .toBe(config.backup_dir);
+  });
+
+  it.each([false, true])("does not forward character A runtime changes after switching to B while saving A (return to A: %s)", async returnToA => {
     let finishUpdate!: () => void;
     vi.mocked(updateCharacter).mockImplementationOnce(() => new Promise<void>(resolve => { finishUpdate = resolve; }));
     const onCharacterRuntimeChange = vi.fn(async () => undefined);
@@ -712,6 +775,7 @@ describe("SettingsPanel persona lifecycle and isolation", () => {
     await act(async () => container.querySelector<HTMLButtonElement>('[data-onboarding-id="settings-save-button"]')?.click());
     expect(updateCharacter).toHaveBeenCalled();
     await act(async () => root.render(createElement(SettingsPanel, { ...props, activeCharacterId: "char-2" })));
+    if (returnToA) await act(async () => root.render(createElement(SettingsPanel, props)));
     await act(async () => finishUpdate());
     expect(onCharacterRuntimeChange).not.toHaveBeenCalledWith(expect.objectContaining({ persona: "A persona saved slowly" }));
   });
