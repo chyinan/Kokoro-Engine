@@ -1066,6 +1066,8 @@ function App() {
     });
 
     try {
+      // The command verifies the model. A later file-presence check must not
+      // turn a failed verification into a successful download.
       const status = await downloadMemoryEmbeddingModel();
       setMemoryModelStatus(status);
     } catch (error) {
@@ -1073,11 +1075,8 @@ function App() {
     } finally {
       memoryModelDownloadInFlightRef.current = false;
       setMemoryModelDownloading(false);
-      refreshMemoryModelStatus().catch((err) => {
-        console.error("[App] Failed to refresh memory model status:", err);
-      });
     }
-  }, [refreshMemoryModelStatus]);
+  }, []);
 
   const openMemoryModelDialog = useCallback(async () => {
     setMemoryModelDialogOpen(true);
@@ -1115,11 +1114,7 @@ function App() {
     let unlisten: (() => void) | undefined;
 
     onMemoryEmbeddingModelProgress((progress) => {
-      setMemoryModelProgress(progress);
-      if (progress.stage === "ready") {
-        setMemoryModelDownloading(false);
-        setMemoryModelError(null);
-      }
+      if (memoryModelDownloadInFlightRef.current) setMemoryModelProgress(progress);
     }).then((fn) => {
       unlisten = fn;
     }).catch((err) => {
