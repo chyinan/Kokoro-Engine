@@ -25,8 +25,11 @@ describe("useVoiceInput recovery", () => {
     let hookState: ReturnType<typeof useVoiceInput> | null;
     let getUserMedia: ReturnType<typeof vi.fn>;
 
+    const onFinal = vi.fn();
+    const onPartial = vi.fn();
+
     function TestHarness(): null {
-        hookState = useVoiceInput(vi.fn());
+        hookState = useVoiceInput(onFinal, onPartial);
         return null;
     }
 
@@ -45,9 +48,43 @@ describe("useVoiceInput recovery", () => {
     });
 
     afterEach(() => {
+        vi.useRealTimers();
         vi.unstubAllGlobals();
         act(() => root.unmount());
         document.body.replaceChildren();
+    });
+
+    it("ignores the previous recording's snapshot in a new silent recording", async () => {
+        vi.useFakeTimers();
+        vi.stubGlobal("__TAURI_INTERNALS__", {});
+        const snapshot = deferred<{ text: string; segments: { start: number; end: number; text: string }[] }>();
+        const speech = { text: "first", segments: [{ start: 0, end: 1, text: "first" }] };
+        let recording = 0;
+        vi.mocked(invoke).mockImplementation(async command => {
+            if (command === "start_native_mic") { recording++; return true; }
+            if (command === "snapshot_audio_stream") return snapshot.promise;
+            if (command === "complete_audio_stream") return recording === 1 ? speech : { text: "", segments: [] };
+        });
+
+        await act(async () => root.render(createElement(TestHarness)));
+        await act(async () => { await hookState?.start(); });
+        await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+        expect(invoke).toHaveBeenCalledWith("snapshot_audio_stream", undefined, undefined);
+        await act(async () => { await hookState?.stop(); });
+        expect(onFinal).toHaveBeenCalledExactlyOnceWith("first");
+
+        await act(async () => { await hookState?.start(); });
+        expect(recording).toBe(2);
+        // A late result must not prune the next recording's audio either.
+        vi.setSystemTime(Date.now() + 26_000);
+        await act(async () => { snapshot.resolve(speech); });
+        const partial = hookState?.partialText;
+        await act(async () => { await hookState?.stop(); });
+
+        expect(onFinal).toHaveBeenCalledExactlyOnceWith("first");
+        expect(partial).toBe("");
+        expect(onPartial).not.toHaveBeenCalled();
+        expect(invoke).not.toHaveBeenCalledWith("prune_audio_buffer", expect.anything(), undefined);
     });
 
     it("returns to idle after microphone startup fails so the user can retry", async () => {

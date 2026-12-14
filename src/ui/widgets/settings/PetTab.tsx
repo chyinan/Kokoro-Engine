@@ -1,5 +1,7 @@
 import { commands, events, type PetConfig } from "@/lib/generated/ipc";
-import { useState, useEffect, useCallback } from "react";
+import { getKokoroErrorMessage } from "@/lib/kokoro-bridge";
+import { useIsPresent } from "framer-motion";
+import { useState, useEffect, useCallback, useLayoutEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 
 const isMac = navigator.platform.toUpperCase().includes("MAC");
@@ -30,18 +32,11 @@ function keysToTauri(keys: Set<string>): string {
     return parts.join("+");
 }
 
-export default function PetTab() {
-    const [config, setConfig] = useState<PetConfig>({
-        enabled: false,
-        position_x: 100,
-        position_y: 100,
-        shortcut: "CmdOrCtrl+Shift+Space",
-        model_url: null,
-        window_width: 0,
-        window_height: 0,
-        model_scale: 0,
-        render_fps: 60,
-    });
+export default function PetTab({ isActive }: { isActive: boolean }) {
+    const isPresent = useIsPresent();
+    const [config, setConfig] = useState<PetConfig | null>(null);
+    const [loadError, setLoadError] = useState<string | null>(null);
+    const recordingKeys = useRef(new Set<string>());
     const [saved, setSaved] = useState(false);
     const [recording, setRecording] = useState(false);
     const [recordingDisplay, setRecordingDisplay] = useState("");
@@ -57,12 +52,21 @@ export default function PetTab() {
         }
     }, []);
 
-    const startRecording = useCallback(() => {
+    const startRecording = () => {
+        recordingKeys.current.clear();
+        setRecordingDisplay("");
         setRecording(true);
-        setRecordingDisplay(t("settings.pet.record_prompt"));
+    };
 
-        const pressedKeys = new Set<string>();
+    // Settings keeps hidden tabs mounted, and the overlay stays mounted during its exit.
+    useLayoutEffect(() => {
+        if (!recording) return;
+        if (!isActive || !isPresent || !config) {
+            setRecording(false);
+            return;
+        }
 
+        const pressedKeys = recordingKeys.current;
         const onKeyDown = (e: KeyboardEvent) => {
             e.preventDefault();
             pressedKeys.add(e.key);
@@ -76,7 +80,7 @@ export default function PetTab() {
             for (const k of pressedKeys) {
                 if (!modifiers.has(k)) parts.push(k.length === 1 ? k.toUpperCase() : k);
             }
-            setRecordingDisplay(parts.join(" + ") || t("settings.pet.record_prompt"));
+            setRecordingDisplay(parts.join(" + "));
         };
 
         const onKeyUp = () => {
@@ -84,21 +88,32 @@ export default function PetTab() {
             if (tauri) {
                 void persistConfig({ ...config, shortcut: tauri }, true);
             }
+            pressedKeys.clear();
             setRecording(false);
-            document.removeEventListener("keydown", onKeyDown);
-            document.removeEventListener("keyup", onKeyUp);
         };
 
         document.addEventListener("keydown", onKeyDown);
         document.addEventListener("keyup", onKeyUp);
-    }, [config, persistConfig, t]);
+        return () => {
+            document.removeEventListener("keydown", onKeyDown);
+            document.removeEventListener("keyup", onKeyUp);
+        };
+    }, [config, isActive, isPresent, persistConfig, recording]);
+
+    const loadConfig = useCallback(() => {
+        setLoadError(null);
+        // A full update from the pet window may arrive before this snapshot.
+        commands.getPetConfig()
+            .then(snapshot => setConfig(current => current ?? snapshot))
+            .catch(error => setLoadError(getKokoroErrorMessage(error)));
+    }, []);
 
     useEffect(() => {
-        commands.getPetConfig().then(setConfig).catch(console.error);
+        loadConfig();
 
         const unlistenClosed = events.petWindowClosed.listen(() => {
             console.log("[PetTab] Pet window closed, updating config");
-            setConfig(c => ({ ...c, enabled: false }));
+            setConfig(c => c && { ...c, enabled: false });
         });
 
         const unlistenConfig = events.petConfigUpdated.listen((event) => {
@@ -109,7 +124,19 @@ export default function PetTab() {
             unlistenClosed.then(fn => fn()).catch(console.error);
             unlistenConfig.then(fn => fn()).catch(console.error);
         };
-    }, []);
+    }, [loadConfig]);
+
+    // savePetConfig replaces the entire snapshot; never write guessed settings.
+    if (!config) {
+        return loadError === null ? (
+            <p role="status">{t("settings.pet.title")}…</p>
+        ) : (
+            <div role="alert">
+                <p>{t("settings.pet.title")}: {loadError}</p>
+                <button type="button" onClick={loadConfig}>{t("common.actions.refresh")}</button>
+            </div>
+        );
+    }
 
     const handleToggle = async (enabled: boolean) => {
         const newCfg = { ...config, enabled };
@@ -167,6 +194,9 @@ export default function PetTab() {
                     </div>
                 </div>
                 <button
+                    role="switch"
+                    aria-label={t("settings.pet.title")}
+                    aria-checked={config.enabled}
                     onClick={() => handleToggle(!config.enabled)}
                     style={{
                         width: "44px", height: "24px", borderRadius: "12px", border: "none",
@@ -197,7 +227,7 @@ export default function PetTab() {
                         letterSpacing: 0,
                         minHeight: "36px",
                     }}>
-                        {recording ? recordingDisplay : shortcutToDisplay(config.shortcut)}
+                        {recording ? recordingDisplay || t("settings.pet.record_prompt") : shortcutToDisplay(config.shortcut)}
                     </div>
                     <button
                         onClick={startRecording}

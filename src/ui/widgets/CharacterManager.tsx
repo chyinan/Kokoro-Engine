@@ -131,6 +131,8 @@ function saveUserProfile(profile: UserProfile) {
     localStorage.setItem(USER_PERSONA_KEY, profile.persona);
 }
 
+type CharacterDraft = Pick<CharacterRecord, "name" | "user_nickname" | "persona">;
+
 type ImportFeedback = {
     readonly kind: "success" | "error";
     readonly message: string;
@@ -198,32 +200,20 @@ const CharacterManager = forwardRef<CharacterManagerRef, CharacterManagerProps>(
         const { t } = useTranslation();
         const [characters, setCharacters] = useState<CharacterRecord[]>([]);
         const [activeId, setActiveId] = useState<string | null>(null);
-        const [editChar, setEditCharState] = useState<CharacterRecord | null>(null);
-        const editCharRef = useRef<CharacterRecord | null>(null);
-        editCharRef.current = editChar;
-        const setEditChar = useCallback(
-            (val: CharacterRecord | null | ((prev: CharacterRecord | null) => CharacterRecord | null)) => {
-                if (typeof val === "function") {
-                    setEditCharState((prev) => {
-                        const computed = val(prev);
-                        editCharRef.current = computed;
-                        return computed;
-                    });
-                } else {
-                    editCharRef.current = val;
-                    setEditCharState(val);
-                }
-            },
-            [],
-        );
+        // Only committed records belong in the catalog shared with the runtime.
+        const [editId, setEditId] = useState<string | null>(null);
+        const [drafts, setDrafts] = useState(new Map<string, CharacterDraft>());
+        const [savingIds, setSavingIds] = useState(new Set<string>());
+        const editingRecord = characters.find(c => c.id === editId);
+        const editChar = editingRecord && { ...editingRecord, ...drafts.get(editingRecord.id) };
         const [isLoading, setIsLoading] = useState(true);
         const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
         const [importFeedback, setImportFeedback] = useState<ImportFeedback | null>(null);
         const avatarInputRef = useRef<HTMLInputElement | null>(null);
-        const [isAvatarUpdating, setIsAvatarUpdating] = useState(false);
+        const [avatarWrite, setAvatarWrite] = useState<Promise<void> | null>(null);
+        const avatarBusy = avatarWrite !== null || (editId !== null && savingIds.has(editId));
         const [userProfile, setUserProfile] = useState<UserProfile>(loadUserProfile);
         const baselineUserProfileRef = useRef<UserProfile>(userProfile);
-        const baselineCharRef = useRef<CharacterRecord | null>(null);
         const [proactiveEnabled, setProactiveEnabledState] = useState(true);
 
     const onActivateCharacterRef = useRef(onActivateCharacter);
@@ -232,8 +222,6 @@ const CharacterManager = forwardRef<CharacterManagerRef, CharacterManagerProps>(
     onCharactersChangedRef.current = onCharactersChanged;
     const charactersRef = useRef<CharacterRecord[]>(characters);
     charactersRef.current = characters;
-    const initialCharactersRef = useRef<Map<string, CharacterRecord>>(new Map());
-    const characterDraftsRef = useRef<Map<string, CharacterRecord>>(new Map());
 
     function publishCharacters(nextCharacters: Array<CharacterRecord>): void {
         charactersRef.current = nextCharacters;
@@ -243,27 +231,9 @@ const CharacterManager = forwardRef<CharacterManagerRef, CharacterManagerProps>(
 
     useEffect(() => {
         if (charactersProp === undefined) return;
-        const next = charactersProp.map((c) => {
-            if (editChar && editChar.id === c.id) {
-                const initial = initialCharactersRef.current.get(c.id) ?? baselineCharRef.current;
-                if (isCharacterEditDirty(initial, editChar)) {
-                    return { ...editChar };
-                }
-            }
-            const draft = characterDraftsRef.current.get(c.id);
-            return draft ? { ...draft } : { ...c };
-        });
+        const next = Array.from(charactersProp);
         charactersRef.current = next;
         setCharacters(next);
-        charactersProp.forEach((c) => {
-            // Update initial snapshot for characters without active drafts in this panel
-            if (!characterDraftsRef.current.has(c.id) && editChar?.id !== c.id) {
-                initialCharactersRef.current.set(c.id, { ...c });
-            } else if (editChar?.id === c.id && !isCharacterEditDirty(initialCharactersRef.current.get(c.id), editChar)) {
-                initialCharactersRef.current.set(c.id, { ...c });
-                baselineCharRef.current = { ...c };
-            }
-        });
     }, [charactersProp]);
 
     useEffect(() => {
@@ -295,17 +265,11 @@ const CharacterManager = forwardRef<CharacterManagerRef, CharacterManagerProps>(
             }
 
             publishCharacters(all);
-            all.forEach((c) => {
-                if (!characterDraftsRef.current.has(c.id) && editChar?.id !== c.id) {
-                    initialCharactersRef.current.set(c.id, { ...c });
-                }
-            });
 
             const savedId = localStorage.getItem(ACTIVE_CHAR_KEY);
             const active = (savedId && all.find(c => c.id === savedId)) ? all.find(c => c.id === savedId)! : all[0];
             setActiveId(active.id);
-            setEditChar(active);
-            baselineCharRef.current = { ...active };
+            setEditId(active.id);
             if (normalizedCharacterIds.has(active.id)) {
                 await onActivateCharacterRef.current(active.id).catch((error) => {
                     console.error("[CharacterManager] Failed to refresh normalized character runtime:", error);
@@ -323,60 +287,11 @@ const CharacterManager = forwardRef<CharacterManagerRef, CharacterManagerProps>(
     }, [loadCharacters]);
 
     useEffect(() => {
-        if (characterToEditId === null || characterToEditId === undefined) return;
-        const selected = characters.find((character) => character.id === characterToEditId);
-        if (selected) {
-            setEditChar((current) => {
-                if (current && current.id === selected.id) {
-                    const initial = initialCharactersRef.current.get(selected.id) ?? baselineCharRef.current;
-                    if (isCharacterEditDirty(initial, current)) {
-                        return current;
-                    }
-                }
-                if (current && current.id !== selected.id && characters.some(c => c.id === current.id)) {
-                    const initialForCurrent = initialCharactersRef.current.get(current.id) ?? baselineCharRef.current;
-                    if (isCharacterEditDirty(initialForCurrent, current)) {
-                        const updated = {
-                            ...normalizeCharacterRecord(current, userProfile),
-                            updated_at: Date.now(),
-                        };
-                        characterDraftsRef.current.set(updated.id, updated);
-                    }
-                }
-                const draft = characterDraftsRef.current.get(selected.id);
-                return draft ? { ...draft } : { ...selected };
-            });
-            baselineCharRef.current = { ...selected };
-        }
-    }, [characterToEditId, characters, userProfile]);
-
-    useEffect(() => {
-        if (!activeCharacterIdProp || characterToEditId) return;
-        const active = characters.find((character) => character.id === activeCharacterIdProp);
-        if (!active) return;
-        setActiveId(active.id);
-        setEditChar((current) => {
-            if (current && current.id === active.id) {
-                const initial = initialCharactersRef.current.get(active.id) ?? baselineCharRef.current;
-                if (isCharacterEditDirty(initial, current)) {
-                    return current;
-                }
-            }
-            if (current && current.id !== active.id && characters.some(c => c.id === current.id)) {
-                const initialForCurrent = initialCharactersRef.current.get(current.id) ?? baselineCharRef.current;
-                if (isCharacterEditDirty(initialForCurrent, current)) {
-                    const updated = {
-                        ...normalizeCharacterRecord(current, userProfile),
-                        updated_at: Date.now(),
-                    };
-                    characterDraftsRef.current.set(updated.id, updated);
-                }
-            }
-            const draft = characterDraftsRef.current.get(active.id);
-            return draft ? { ...draft } : { ...active };
-        });
-        baselineCharRef.current = { ...active };
-    }, [activeCharacterIdProp, characterToEditId, characters, userProfile]);
+        const requestedId = characterToEditId ?? activeCharacterIdProp;
+        if (!requestedId || !characters.some(c => c.id === requestedId)) return;
+        if (!characterToEditId) setActiveId(requestedId);
+        setEditId(requestedId);
+    }, [activeCharacterIdProp, characterToEditId, characters]);
 
     useImperativeHandle(ref, () => ({
         saveDraft: async () => {
@@ -385,6 +300,8 @@ const CharacterManager = forwardRef<CharacterManagerRef, CharacterManagerProps>(
             const failedDraftIds: string[] = [];
             const errors: string[] = [];
 
+            // Snapshot at Save, including when persisting the profile takes time.
+            if (drafts.size > 0) setSavingIds(new Set(drafts.keys()));
             const userProfileDirty = isUserProfileDirty(baselineUserProfileRef.current, userProfile);
             if (userProfileDirty) {
                 try {
@@ -398,62 +315,40 @@ const CharacterManager = forwardRef<CharacterManagerRef, CharacterManagerProps>(
                 }
             }
 
-            const currentEdit = editCharRef.current ?? editChar;
-            if (currentEdit && charactersRef.current.some(c => c.id === currentEdit.id)) {
-                const initialForEdit = initialCharactersRef.current.get(currentEdit.id) ?? baselineCharRef.current;
-                if (isCharacterEditDirty(initialForEdit, currentEdit)) {
-                    const normalized = normalizeCharacterRecord(currentEdit, userProfile);
-                    const currentUpdated = {
-                        ...normalized,
-                        updated_at: Date.now(),
-                    };
-                    characterDraftsRef.current.set(currentUpdated.id, currentUpdated);
-                } else {
-                    characterDraftsRef.current.delete(currentEdit.id);
-                }
-            } else if (currentEdit) {
-                characterDraftsRef.current.delete(currentEdit.id);
-            }
-
-            // Purge any drafts in characterDraftsRef that are no longer dirty against initial snapshot or no longer in charactersRef
-            for (const [id, draft] of characterDraftsRef.current.entries()) {
-                if (!charactersRef.current.some(c => c.id === id)) {
-                    characterDraftsRef.current.delete(id);
-                    continue;
-                }
-                const initial = initialCharactersRef.current.get(id);
-                if (initial && !isCharacterEditDirty(initial, draft)) {
-                    characterDraftsRef.current.delete(id);
-                }
-            }
-
-            if (characterDraftsRef.current.size > 0) {
+            // Both commands write the entire character. Read the committed avatar
+            // after an earlier upload/removal finishes, not from the click-time row.
+            if (avatarWrite && drafts.size > 0) await avatarWrite;
+            const committed = new Map<string, CharacterRecord>();
+            for (const [id, fields] of drafts) {
+                const record = charactersRef.current.find(c => c.id === id);
+                if (!record) continue;
+                const normalized = normalizeCharacterRecord({ ...record, ...fields }, userProfile);
+                if (!isCharacterEditDirty(record, normalized)) continue;
                 characterDirty = true;
-                const committedMap = new Map<string, CharacterRecord>();
-                for (const [id, draft] of characterDraftsRef.current.entries()) {
-                    try {
-                        await updateCharacter(draft);
-                        committedMap.set(id, draft);
-                        initialCharactersRef.current.set(id, { ...draft });
-                        characterDraftsRef.current.delete(id);
-                    } catch (err) {
-                        console.error(`[CharacterManager] Failed to commit draft for ${id}:`, err);
-                        failedDraftIds.push(id);
-                        errors.push(getKokoroErrorMessage(err));
+                const submitted = { ...normalized, updated_at: Date.now() };
+                try {
+                    await updateCharacter(submitted);
+                    committed.set(id, submitted);
+                } catch (err) {
+                    console.error(`[CharacterManager] Failed to commit draft for ${id}:`, err);
+                    failedDraftIds.push(id);
+                    errors.push(getKokoroErrorMessage(err));
+                }
+            }
+            if (committed.size > 0) {
+                publishCharacters(charactersRef.current.map(c => committed.get(c.id) ?? c));
+                if (activeId) activeCommittedChar = committed.get(activeId);
+            }
+            if (drafts.size > 0) {
+                setSavingIds(new Set());
+                setDrafts(current => {
+                    const next = new Map(current);
+                    for (const [id, submitted] of drafts) {
+                        // Keep failed writes for retry and never retire a newer edit.
+                        if (current.get(id) === submitted && !failedDraftIds.includes(id)) next.delete(id);
                     }
-                }
-                const nextList = charactersRef.current.map(c => committedMap.get(c.id) ?? c);
-                publishCharacters(nextList);
-                const currentEdit = editCharRef.current ?? editChar;
-                if (currentEdit && committedMap.has(currentEdit.id)) {
-                    const updated = committedMap.get(currentEdit.id)!;
-                    setEditChar(updated);
-                    baselineCharRef.current = { ...updated };
-                }
-                // Only return changedCharacter if the active character was actually modified and committed
-                if (activeId && committedMap.has(activeId)) {
-                    activeCommittedChar = committedMap.get(activeId);
-                }
+                    return next;
+                });
             }
 
             return {
@@ -468,57 +363,15 @@ const CharacterManager = forwardRef<CharacterManagerRef, CharacterManagerProps>(
         },
         resetDraft: () => {
             setUserProfile({ ...baselineUserProfileRef.current });
-            const draftedIds = new Set(characterDraftsRef.current.keys());
-            const currentEdit = editCharRef.current ?? editChar;
-            if (currentEdit && charactersRef.current.some(c => c.id === currentEdit.id)) {
-                draftedIds.add(currentEdit.id);
-            }
-
-            const restoredList = charactersRef.current.map(c => {
-                if (draftedIds.has(c.id) && initialCharactersRef.current.has(c.id)) {
-                    return initialCharactersRef.current.get(c.id)!;
-                }
-                return c;
-            });
-            characterDraftsRef.current.clear();
-            publishCharacters(restoredList);
-            const initialForCurrent = currentEdit ? initialCharactersRef.current.get(currentEdit.id) : null;
-            setEditChar(initialForCurrent ? { ...initialForCurrent } : (baselineCharRef.current ? { ...baselineCharRef.current } : null));
+            setDrafts(new Map());
         },
-    }), [activeId, characters, editChar, userProfile]);
+    }), [activeId, avatarWrite, drafts, userProfile]);
 
-    const selectCharacter = async (
-        char: CharacterRecord,
-        explicitList?: CharacterRecord[],
-        options?: { skipSaveCurrentDraft?: boolean },
-    ) => {
-        const list = explicitList ?? charactersRef.current;
-        const currentEdit = editCharRef.current ?? editChar;
-        if (currentEdit && !options?.skipSaveCurrentDraft) {
-            const isExistingInList = list.some(c => c.id === currentEdit.id);
-            if (isExistingInList) {
-                const initialForEdit = initialCharactersRef.current.get(currentEdit.id) ?? baselineCharRef.current;
-                if (isCharacterEditDirty(initialForEdit, currentEdit)) {
-                    const updated = {
-                        ...normalizeCharacterRecord(currentEdit, userProfile),
-                        updated_at: Date.now(),
-                    };
-                    characterDraftsRef.current.set(updated.id, updated);
-                    const nextList = list.map(c => c.id === updated.id ? updated : c);
-                    publishCharacters(nextList);
-                } else {
-                    characterDraftsRef.current.delete(currentEdit.id);
-                }
-            } else {
-                characterDraftsRef.current.delete(currentEdit.id);
-            }
-        }
+    const selectCharacter = async (char: CharacterRecord) => {
         try {
             await onActivateCharacter(char.id);
             setActiveId(char.id);
-            const nextChar = characterDraftsRef.current.get(char.id) ?? (currentEdit?.id === char.id ? currentEdit : { ...char });
-            setEditChar(nextChar);
-            baselineCharRef.current = initialCharactersRef.current.get(char.id) ?? { ...char };
+            setEditId(char.id);
             setProactiveEnabledState(
                 readCharacterRuntimeProfile(char.runtime_profile_json).proactive_enabled ?? true,
             );
@@ -547,25 +400,10 @@ const CharacterManager = forwardRef<CharacterManagerRef, CharacterManagerProps>(
             created_at: now,
             updated_at: now,
         };
-        const currentEdit = editCharRef.current ?? editChar;
-        if (
-            currentEdit &&
-            charactersRef.current.some(c => c.id === currentEdit.id) &&
-            isCharacterEditDirty(baselineCharRef.current, currentEdit)
-        ) {
-            const updated = {
-                ...normalizeCharacterRecord(currentEdit, userProfile),
-                updated_at: Date.now(),
-            };
-            characterDraftsRef.current.set(updated.id, updated);
-        }
         try {
             await createCharacter(newChar);
-            initialCharactersRef.current.set(newChar.id, { ...newChar });
-            const currentList = charactersRef.current.map(c => characterDraftsRef.current.get(c.id) ?? c);
-            const nextList = [...currentList, newChar];
-            publishCharacters(nextList);
-            await selectCharacter(newChar, nextList);
+            publishCharacters([...charactersRef.current, newChar]);
+            await selectCharacter(newChar);
         } catch (err) {
             console.error("[CharacterManager] Failed to create character:", err);
             setImportFeedback({
@@ -578,128 +416,79 @@ const CharacterManager = forwardRef<CharacterManagerRef, CharacterManagerProps>(
         }
     };
 
-    const handleFieldChange = (field: keyof CharacterRecord, value: string) => {
-        if (!editChar) return;
-        setEditChar(prev => prev ? { ...prev, [field]: value } : null);
+    const handleFieldChange = (field: keyof CharacterDraft, value: string) => {
+        if (!editingRecord) return;
+        const { id } = editingRecord;
+        // Reverting to the prior baseline while a write is pending is itself an edit.
+        const saving = savingIds.has(id);
+        setDrafts(current => {
+            const { name, user_nickname, persona } = current.get(id) ?? editingRecord;
+            const draft = { name, user_nickname, persona, [field]: value };
+            const next = new Map(current);
+            if (saving || isCharacterEditDirty(editingRecord, { ...editingRecord, ...draft })) {
+                next.set(id, draft);
+            } else {
+                next.delete(id);
+            }
+            return next;
+        });
     };
 
-    const handleAvatarFileChange = async (event: ChangeEvent<HTMLInputElement>) => {
-        if (isAvatarUpdating) return;
+    const saveAvatar = async (record: CharacterRecord, file?: File) => {
+        try {
+            const avatar_path = file ? `character-instance-resource://${record.id}/avatar.png` : null;
+            const updated_at = Date.now();
+            const dbRecord = { ...record, avatar_path, updated_at };
+            if (file) {
+                await updateCharacterWithAvatar(dbRecord, new Uint8Array(await file.arrayBuffer()));
+            } else {
+                await updateCharacter(dbRecord);
+            }
+            publishCharacters(charactersRef.current.map(c => c.id === record.id ? { ...c, avatar_path, updated_at } : c));
+            setImportFeedback({
+                kind: "success",
+                message: file ? t("settings.persona.status.avatar_updated") : t("settings.persona.status.avatar_removed"),
+            });
+        } catch (error) {
+            setImportFeedback({
+                kind: "error",
+                message: t("settings.persona.status.avatar_update_failed", { error: getKokoroErrorMessage(error) }),
+            });
+        }
+    };
+
+    const changeAvatar = (file?: File) => {
+        if (!editingRecord || avatarBusy) return;
+        setAvatarWrite(saveAvatar(editingRecord, file).finally(() => setAvatarWrite(null)));
+    };
+
+    const handleAvatarFileChange = (event: ChangeEvent<HTMLInputElement>) => {
         const file = event.currentTarget.files?.[0];
         event.currentTarget.value = "";
-        if (!file || !editChar) return;
-        setIsAvatarUpdating(true);
-        try {
-            const avatarPath = `character-instance-resource://${editChar.id}/avatar.png`;
-            // Only commit the avatar change to SQLite based on committed initial record, NOT unsaved persona edits
-            const committedInitial = initialCharactersRef.current.get(editChar.id) ?? baselineCharRef.current ?? editChar;
-            const dbRecord: CharacterRecord = {
-                ...committedInitial,
-                avatar_path: avatarPath,
-                updated_at: Date.now(),
-            };
-            await updateCharacterWithAvatar(dbRecord, new Uint8Array(await file.arrayBuffer()));
-            initialCharactersRef.current.set(editChar.id, dbRecord);
-            if (baselineCharRef.current?.id === editChar.id) {
-                baselineCharRef.current = { ...baselineCharRef.current, avatar_path: avatarPath };
-            }
-
-            // In local editChar, retain ongoing persona/name edits and update only avatar_path
-            const nextEditChar: CharacterRecord = {
-                ...editChar,
-                avatar_path: avatarPath,
-            };
-            setEditChar(nextEditChar);
-
-            const existingDraft = characterDraftsRef.current.get(editChar.id);
-            if (existingDraft) {
-                characterDraftsRef.current.set(editChar.id, { ...existingDraft, avatar_path: avatarPath });
-            }
-
-            const nextList = charactersRef.current.map(c => c.id === editChar.id ? nextEditChar : c);
-            publishCharacters(nextList);
-
-            setImportFeedback({
-                kind: "success",
-                message: t("settings.persona.status.avatar_updated"),
-            });
-        } catch (error) {
-            setImportFeedback({
-                kind: "error",
-                message: t("settings.persona.status.avatar_update_failed", { error: getKokoroErrorMessage(error) }),
-            });
-        } finally {
-            setIsAvatarUpdating(false);
-        }
-    };
-
-    const handleRemoveAvatar = async () => {
-        if (!editChar?.avatar_path || isAvatarUpdating) return;
-        setIsAvatarUpdating(true);
-        try {
-            const committedInitial = initialCharactersRef.current.get(editChar.id) ?? baselineCharRef.current ?? editChar;
-            const dbRecord: CharacterRecord = {
-                ...committedInitial,
-                avatar_path: null,
-                updated_at: Date.now(),
-            };
-            await updateCharacter(dbRecord);
-            initialCharactersRef.current.set(editChar.id, dbRecord);
-            if (baselineCharRef.current?.id === editChar.id) {
-                baselineCharRef.current = { ...baselineCharRef.current, avatar_path: null };
-            }
-
-            const nextEditChar: CharacterRecord = {
-                ...editChar,
-                avatar_path: null,
-            };
-            setEditChar(nextEditChar);
-
-            const existingDraft = characterDraftsRef.current.get(editChar.id);
-            if (existingDraft) {
-                characterDraftsRef.current.set(editChar.id, { ...existingDraft, avatar_path: null });
-            }
-
-            const nextList = charactersRef.current.map(c => c.id === editChar.id ? nextEditChar : c);
-            publishCharacters(nextList);
-
-            setImportFeedback({
-                kind: "success",
-                message: t("settings.persona.status.avatar_removed"),
-            });
-        } catch (error) {
-            setImportFeedback({
-                kind: "error",
-                message: t("settings.persona.status.avatar_update_failed", { error: getKokoroErrorMessage(error) }),
-            });
-        } finally {
-            setIsAvatarUpdating(false);
-        }
+        if (file) changeAvatar(file);
     };
 
     const handleDelete = async (charId: string) => {
         try {
             await deleteCharacter(charId);
-            characterDraftsRef.current.delete(charId);
-            initialCharactersRef.current.delete(charId);
+            setDrafts(current => {
+                const next = new Map(current);
+                next.delete(charId);
+                return next;
+            });
             const remaining = charactersRef.current.filter(c => c.id !== charId);
             publishCharacters(remaining);
             setConfirmDeleteId(null);
 
-            const isDeletedCurrent = activeId === charId || editCharRef.current?.id === charId || editChar?.id === charId;
-            if (isDeletedCurrent) {
-                editCharRef.current = null;
-                baselineCharRef.current = null;
-                setEditChar(null);
-
+            if (activeId === charId || editId === charId) {
+                setEditId(null);
                 if (remaining.length > 0) {
-                    await selectCharacter(remaining[0], remaining, { skipSaveCurrentDraft: true });
+                    await selectCharacter(remaining[0]);
                 } else {
                     const defaultChar = makeDefaultCharacter();
                     await createCharacter(defaultChar);
-                    initialCharactersRef.current.set(defaultChar.id, { ...defaultChar });
                     publishCharacters([defaultChar]);
-                    await selectCharacter(defaultChar, [defaultChar], { skipSaveCurrentDraft: true });
+                    await selectCharacter(defaultChar);
                 }
             }
         } catch (err) {
@@ -715,18 +504,6 @@ const CharacterManager = forwardRef<CharacterManagerRef, CharacterManagerProps>(
     };
 
     const handleImport = async () => {
-        const currentEdit = editCharRef.current ?? editChar;
-        if (
-            currentEdit &&
-            charactersRef.current.some(c => c.id === currentEdit.id) &&
-            isCharacterEditDirty(baselineCharRef.current, currentEdit)
-        ) {
-            const updated = {
-                ...normalizeCharacterRecord(currentEdit, userProfile),
-                updated_at: Date.now(),
-            };
-            characterDraftsRef.current.set(updated.id, updated);
-        }
         const input = document.createElement("input");
         input.type = "file";
         input.accept = ".json,.png";
@@ -759,11 +536,8 @@ const CharacterManager = forwardRef<CharacterManagerRef, CharacterManagerProps>(
                 } else {
                     await createCharacter(newChar);
                 }
-                initialCharactersRef.current.set(newChar.id, { ...newChar });
-                const currentList = charactersRef.current.map(c => characterDraftsRef.current.get(c.id) ?? c);
-                const nextList = [...currentList, newChar];
-                publishCharacters(nextList);
-                await selectCharacter(newChar, nextList);
+                publishCharacters([...charactersRef.current, newChar]);
+                await selectCharacter(newChar);
                 setImportFeedback({
                     kind: "success",
                     message: t("settings.persona.status.imported", { name: profile.name }),
@@ -993,7 +767,7 @@ const CharacterManager = forwardRef<CharacterManagerRef, CharacterManagerProps>(
                         {confirmDeleteId === char.id ? (
                             <div className="space-y-2 bg-[var(--color-error)]/10 px-4 py-2.5">
                                 <p className="text-[11px] leading-snug text-[var(--color-error)]">
-                                    {t("settings.persona.list.delete_confirm", { name: char.name })}
+                                    {t("settings.persona.list.delete_confirm", { name: drafts.get(char.id)?.name ?? char.name })}
                                 </p>
                                 <div className="flex items-center gap-1.5">
                                     <motion.button
@@ -1024,12 +798,12 @@ const CharacterManager = forwardRef<CharacterManagerRef, CharacterManagerProps>(
                                 path={char.avatar_path ?? null}
                                 resolveAvatarUrl={resolveAvatarUrl}
                                 version={char.updated_at}
-                                alt={char.name}
+                                alt={drafts.get(char.id)?.name ?? char.name}
                                 className="h-9 w-9 shrink-0 rounded-full"
                             />
                             <div className="flex-1 min-w-0">
                                 <span className="text-sm font-heading font-semibold tracking-wide truncate block">
-                                    {char.name}
+                                    {drafts.get(char.id)?.name ?? char.name}
                                 </span>
                                 {char.source_format && char.source_format !== "manual" && (
                                     <span className="text-[10px] text-[var(--color-text-muted)] uppercase tracking-wider">
@@ -1083,14 +857,14 @@ const CharacterManager = forwardRef<CharacterManagerRef, CharacterManagerProps>(
                                     type="file"
                                     accept=".png,image/png"
                                     onChange={handleAvatarFileChange}
-                                    disabled={isAvatarUpdating}
+                                    disabled={avatarBusy}
                                     className="hidden"
                                 />
                                 <div className="flex flex-wrap gap-2">
                                     <button
                                         type="button"
                                         onClick={() => avatarInputRef.current?.click()}
-                                        disabled={isAvatarUpdating}
+                                        disabled={avatarBusy}
                                         className="rounded-md border border-[var(--color-border)] px-2.5 py-1.5 text-[10px] font-semibold text-[var(--color-text-secondary)] transition-colors hover:border-[var(--color-accent)] hover:text-[var(--color-accent)]"
                                     >
                                         {t("settings.persona.edit.avatar_choose")}
@@ -1098,8 +872,8 @@ const CharacterManager = forwardRef<CharacterManagerRef, CharacterManagerProps>(
                                     {editChar.avatar_path && (
                                         <button
                                             type="button"
-                                            onClick={() => void handleRemoveAvatar()}
-                                            disabled={isAvatarUpdating}
+                                            onClick={() => changeAvatar()}
+                                            disabled={avatarBusy}
                                             className="rounded-md border border-[var(--color-error)]/40 px-2.5 py-1.5 text-[10px] font-semibold text-[var(--color-error)] transition-colors hover:bg-[var(--color-error)]/10"
                                         >
                                             {t("settings.persona.edit.avatar_remove")}

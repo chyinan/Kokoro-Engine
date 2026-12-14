@@ -679,7 +679,7 @@ export function getLatestTtsRequestId(): string | null {
     return latestTtsRequestId;
 }
 
-function createTtsRequestId(): string {
+export function createTtsRequestId(): string {
     if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
         return crypto.randomUUID();
     }

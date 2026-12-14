@@ -89,7 +89,10 @@ export default function PetWindow() {
     const isResizeModeRef = useRef(false);
     const rightClickStartRef = useRef<{ x: number; y: number } | null>(null);
     const userScaleMultiplierRef = useRef(1);
-    const hasSavedSizeRef = useRef(false);
+    // Zero means this window still needs its first fit. Native resize events
+    // claim their revision before the asynchronous physical-to-logical conversion.
+    const sizeRevision = useRef(0);
+    const sizeWrite = useRef<Promise<unknown> | null>(null);
     const [configLoaded, setConfigLoaded] = useState(false);
     const [scaleMultiplier, setScaleMultiplier] = useState(1);
     const [renderFps, setRenderFps] = useState(60);
@@ -97,10 +100,12 @@ export default function PetWindow() {
 
     // On mount: restore saved window size from config
     useEffect(() => {
+        let disposed = false;
         commands.getPetConfig().then(cfg => {
-            if (typeof cfg.window_width === "number" && cfg.window_width >= 100
+            if (disposed) return;
+            if (sizeRevision.current === 0 && typeof cfg.window_width === "number" && cfg.window_width >= 100
                 && typeof cfg.window_height === "number" && cfg.window_height >= 100) {
-                hasSavedSizeRef.current = true;
+                sizeRevision.current++;
                 setCanvasSize({ width: cfg.window_width, height: cfg.window_height });
                 commands.resizePetWindow(cfg.window_width, cfg.window_height).catch(console.error);
             }
@@ -110,8 +115,9 @@ export default function PetWindow() {
             setRenderFps(typeof cfg.render_fps === "number" ? cfg.render_fps : 60);
             setConfigLoaded(true);
         }).catch(() => {
-            setConfigLoaded(true); // 即使失败也要允许渲染
+            if (!disposed) setConfigLoaded(true); // 即使失败也要允许渲染
         });
+        return () => { disposed = true; };
     }, []);
 
     useEffect(() => {
@@ -133,33 +139,34 @@ export default function PetWindow() {
         };
     }, []);
 
-    // Handle model loaded - auto-fit only on first launch (no saved size)
-    const handleModelLoaded = useCallback(async (bounds: { width: number; height: number }) => {
-        console.log("[PetWindow] Model loaded with natural bounds:", bounds);
-
-        // Skip auto-fit if user already has a saved size
-        if (hasSavedSizeRef.current) {
-            console.log("[PetWindow] Saved size exists, skipping auto-fit");
-            return;
-        }
-
-        const padding = 30;
-        const newWidth = Math.ceil(bounds.width + padding);
-        const newHeight = Math.ceil(bounds.height + padding);
-
-        console.log("[PetWindow] First launch, setting canvas size to:", newWidth, "x", newHeight);
-        setCanvasSize({ width: newWidth, height: newHeight });
-
+    const saveSize = useCallback(async (revision: number, width: number, height: number) => {
+        // Let an already dispatched write finish before reading the next config.
+        await sizeWrite.current;
+        if (revision !== sizeRevision.current) return;
         try {
-            await commands.resizePetWindow(newWidth, newHeight);
-            // Save initial size
-            commands.getPetConfig().then(cfg => {
-                commands.savePetConfig({ ...cfg, window_width: newWidth, window_height: newHeight }).catch(console.error);
-            }).catch(console.error);
-        } catch (e) {
-            console.error("[PetWindow] Failed to resize window:", e);
+            const cfg = await commands.getPetConfig();
+            if (revision !== sizeRevision.current) return;
+            sizeWrite.current = commands.savePetConfig({ ...cfg, window_width: width, window_height: height })
+                .catch(console.error);
+        } catch (error) {
+            console.error("[PetWindow] Failed to read config for resize:", error);
         }
     }, []);
+
+    const handleModelLoaded = useCallback(async (bounds: { width: number; height: number }) => {
+        if (sizeRevision.current !== 0) return;
+        const revision = ++sizeRevision.current;
+        const width = Math.ceil(bounds.width + 30);
+        const height = Math.ceil(bounds.height + 30);
+        setCanvasSize({ width, height });
+        try {
+            await commands.resizePetWindow(width, height);
+            void saveSize(revision, width, height);
+        } catch (error) {
+            if (revision === sizeRevision.current) sizeRevision.current = 0;
+            console.error("[PetWindow] Failed to resize window:", error);
+        }
+    }, [saveSize]);
 
     // Keep ref in sync for use in native event listeners
     useEffect(() => {
@@ -273,36 +280,44 @@ export default function PetWindow() {
     useEffect(() => {
         if (!isResizeMode) return;
 
-        let saveTimer: ReturnType<typeof setTimeout> | null = null;
+        let closed = false;
+        let saveTimer: ReturnType<typeof setTimeout> | undefined;
+        let pendingSave: (() => void) | undefined;
+        const flush = () => {
+            clearTimeout(saveTimer);
+            pendingSave?.();
+            pendingSave = undefined;
+        };
+
         let unlisten: (() => void) | undefined;
-
         currentWindow.onResized(({ payload: size }) => {
-            void currentWindow.scaleFactor().then((factor) => {
-                // Tauri resize events use physical pixels; Live2D layout must track
-                // the webview's logical/CSS size to avoid Retina clipping on macOS.
+            if (closed) return;
+            const revision = ++sizeRevision.current;
+            void currentWindow.scaleFactor().then(factor => {
+                if (revision !== sizeRevision.current) return;
                 const logicalSize = size.toLogical(factor);
-                const nextSize = {
-                    width: Math.round(logicalSize.width),
-                    height: Math.round(logicalSize.height),
-                };
-
-                setCanvasSize(nextSize);
-                if (saveTimer) clearTimeout(saveTimer);
-                saveTimer = setTimeout(() => {
-                    commands.getPetConfig().then(cfg => {
-                        commands.savePetConfig({ ...cfg, window_width: nextSize.width, window_height: nextSize.height }).catch(console.error);
-                    }).catch(console.error);
-                }, 150);
-            }).catch((error) => {
+                const width = Math.round(logicalSize.width);
+                const height = Math.round(logicalSize.height);
+                setCanvasSize({ width, height });
+                pendingSave = () => { void saveSize(revision, width, height); };
+                clearTimeout(saveTimer);
+                // The last native event may finish converting after mode exit.
+                if (closed) flush();
+                else saveTimer = setTimeout(flush, 150);
+            }).catch(error => {
                 console.error("[PetWindow] Failed to convert resized window size to logical pixels:", error);
             });
-        }).then(fn => { unlisten = fn; }).catch(console.error);
+        }).then(stop => {
+            if (closed) stop();
+            else unlisten = stop;
+        }).catch(console.error);
 
         return () => {
-            if (saveTimer) clearTimeout(saveTimer);
+            closed = true;
+            flush();
             unlisten?.();
         };
-    }, [currentWindow, isResizeMode]);
+    }, [currentWindow, isResizeMode, saveSize]);
 
     // Right-click: short click for menu, drag for window move
     useEffect(() => {

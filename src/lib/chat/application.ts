@@ -43,6 +43,7 @@ export class ChatApplication {
   private readSequence = 0;
   private readInFlight: { connection: number; conditional: boolean; promise: Promise<ChatViewSnapshot> } | undefined;
   private readVersion: ChatViewVersion | undefined;
+  private needsFullRead = false;
   private historyEventRevision = 0;
   private restoredRevision = 0;
   private pending = new Map<string, { fingerprint: string; promise: Promise<StreamChatResponse> }>();
@@ -99,7 +100,7 @@ export class ChatApplication {
       // Polling also recovers if the listener or the initial read failed.
     } finally {
       if (generation === this.connection) {
-        this.timer = setInterval(() => { void this.startRead(this.readVersion).catch(() => {}); }, 750);
+        this.timer = setInterval(() => { void this.startRead(this.needsFullRead ? undefined : this.readVersion).catch(() => {}); }, 750);
       }
     }
   }
@@ -160,6 +161,7 @@ export class ChatApplication {
     this.restoredRevision = Math.max(this.restoredRevision, view.revision);
     const { revision, history_revision, generation } = view;
     this.readVersion = { revision, history_revision, generation, busy: view.busy };
+    this.needsFullRead = false;
     const turns = [...this.turns.values()];
     const busy = view.busy || turns.some(isActiveTurn) || [...this.pending.keys()].some(id => !this.turns.has(id)) || this.mutation !== null;
     this.publish({ ...view, busy, turns });
@@ -229,13 +231,28 @@ export class ChatApplication {
     try { return await result; } finally {
       this.mutation = null;
       // History and selection changes do not advance the journal revision.
-      // Start a new read so an older response cannot publish after the mutation.
+      // Until a full read succeeds, the local busy projection cannot be reconciled
+      // by an unchanged-version (null) response. Let the next poll retry the read.
+      this.needsFullRead = true;
       await this.startRead(undefined, true);
     }
   }
-  async clear() {
+  async clear(confirmed?: ChatViewSnapshot) {
+    const matches = (target: ChatViewSnapshot) => target.character_id === this.view.character_id
+      && target.conversation_id === this.view.conversation_id && target.generation === this.view.generation
+      && target.conversation_history_revision === this.view.conversation_history_revision;
+    if (confirmed && (this.view.busy || !matches(confirmed))) return;
     return this.mutate(async () => {
-      await this.cancel(undefined, "clear_history");
+      if (confirmed) {
+        // A prompt opened on idle history must not stop a newer turn. Recheck
+        // after a fresh read; the mutation itself holds the projected busy flag.
+        const previous = this.readVersion;
+        await this.startRead(undefined, true);
+        if (previous === this.readVersion || this.readVersion?.busy !== false
+          || this.view.turns.some(isActiveTurn) || !matches(confirmed)) return;
+      } else {
+        await this.cancel(undefined, "clear_history");
+      }
       await bridge.clearHistory();
     });
   }

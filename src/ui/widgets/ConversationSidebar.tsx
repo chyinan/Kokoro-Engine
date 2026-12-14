@@ -1,6 +1,6 @@
 // pattern: Imperative Shell
 
-import { useState, useEffect, useCallback, useRef, useMemo } from "react";
+import { useState, useEffect, useLayoutEffect, useCallback, useRef, useMemo } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { clsx } from "clsx";
 import { Plus, Trash2, History, X, Check, Pencil, Pin } from "lucide-react";
@@ -83,14 +83,20 @@ export default function ConversationSidebar({
         };
     }, [open, onClose]);
 
+    // Reopening the same character is a new drawer, even during an exit animation.
+    const drawer = useMemo(() => Symbol(), [characterId, open]);
+    const activeDrawer = useRef<symbol | null>(null);
+    const latestRead = useRef(0);
     const refresh = useCallback(async () => {
+        if (activeDrawer.current !== drawer) return;
+        const read = ++latestRead.current;
         try {
             const list = await listConversations(characterId);
-            setConversations(list);
+            if (activeDrawer.current === drawer && read === latestRead.current) setConversations(list);
         } catch (err) {
             console.error("[ConversationSidebar] Failed to list conversations:", err);
         }
-    }, [characterId]);
+    }, [characterId, drawer]);
 
     // 置顶优先排序：已固定的会话始终排在最前面，同级别按更新时间倒序
     const sortedConversations = useMemo(() => {
@@ -106,6 +112,7 @@ export default function ConversationSidebar({
 
     const handleTogglePin = async (e: React.MouseEvent, conv: Conversation) => {
         e.stopPropagation();
+        if (activeDrawer.current !== drawer) return;
         const isCurrentlyPinned = hasPinnedConversationState(conv.pinned_state);
         const nextPinnedState = isCurrentlyPinned
             ? "{}"
@@ -125,10 +132,16 @@ export default function ConversationSidebar({
         }
     };
 
-    useEffect(() => {
+    useLayoutEffect(() => {
+        activeDrawer.current = open ? drawer : null;
         setConversations([]);
+        setDeletingConv(null);
+        setEditingId(null);
+        setEditTitle("");
+        setIsCreating(false);
         if (open) void refresh();
-    }, [open, refresh]);
+        return () => { activeDrawer.current = null; };
+    }, [open, drawer, refresh]);
 
     useEffect(() => {
         if (editingId && editInputRef.current) {
@@ -138,27 +151,28 @@ export default function ConversationSidebar({
     }, [editingId]);
 
     const handleCreate = async () => {
-        if (isActionBlocked) return;
+        if (isActionBlocked || activeDrawer.current !== drawer) return;
         setIsCreating(true);
         try {
             const result = await onStartEmptyConversation();
-            if (result !== false) {
+            if (result !== false && activeDrawer.current === drawer) {
                 onClose();
             }
         } catch (err) {
             console.error("[ConversationSidebar] Failed to start empty conversation:", err);
         } finally {
-            setIsCreating(false);
+            if (activeDrawer.current === drawer) setIsCreating(false);
         }
     };
 
     const handleDeleteClick = (e: React.MouseEvent, conv: Conversation) => {
         e.stopPropagation();
+        if (activeDrawer.current !== drawer) return;
         setDeletingConv(conv);
     };
 
     const executeDelete = async () => {
-        if (!deletingConv) return;
+        if (!deletingConv || activeDrawer.current !== drawer || deletingConvRef.current !== deletingConv) return;
         const id = deletingConv.id;
         setDeletingConv(null);
         try {
@@ -171,12 +185,13 @@ export default function ConversationSidebar({
 
     const handleRenameStart = (e: React.MouseEvent, conv: Conversation) => {
         e.stopPropagation();
+        if (activeDrawer.current !== drawer) return;
         setEditingId(conv.id);
         setEditTitle(conv.title);
     };
 
     const handleRenameConfirm = async (id: string) => {
-        if (!editingId) return;
+        if (!editingId || activeDrawer.current !== drawer) return;
         const trimmed = editTitle.trim();
         setEditingId(null);
         if (!trimmed) return;
@@ -197,13 +212,13 @@ export default function ConversationSidebar({
     };
 
     const handleLoad = async (id: string) => {
-        if (editingId || isActionBlocked) return;
+        if (editingId || isActionBlocked || activeDrawer.current !== drawer) return;
         if (id === activeConversationId) {
             onClose();
             return;
         }
         await onSelectConversation(id);
-        onClose();
+        if (activeDrawer.current === drawer) onClose();
     };
 
     const formatTime = (iso: string) => {

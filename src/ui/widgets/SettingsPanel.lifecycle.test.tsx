@@ -68,11 +68,14 @@ const char2: CharacterRecord = {
   updated_at: 200,
 };
 
+vi.mock("@tauri-apps/plugin-dialog", () => ({
+  open: vi.fn(async (options?: { directory?: boolean }) => options?.directory ? "/new" : "sample.zip"),
+  save: vi.fn(),
+}));
+
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(async () => ({})),
 }));
-
-vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn(async () => "/new"), save: vi.fn() }));
 
 vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn(async () => () => {}),
@@ -274,6 +277,93 @@ describe("SettingsPanel persona lifecycle and isolation", () => {
     });
   });
 
+  async function openModCatalog(initiallyInstalled = false) {
+    const mod = {
+      id: "night-theme", name: "Night Theme", version: "1.0.0", theme: "theme.json",
+      content_type: "mod", author: "Example", description: "", preview: [],
+      permissions: [], trust: "community", download_url: "https://example.test/theme.zip",
+      recommendations: { mcp_servers: [], bot_platforms: [] },
+    };
+    const second = { ...mod, id: "day-theme", name: "Day Theme" };
+    const installed = new Map<string, typeof mod>();
+    if (initiallyInstalled) installed.set(mod.id, mod);
+    const snapshot = () => Array.from(installed.values());
+    const scan = vi.fn(async () => snapshot());
+    const remove = vi.fn(async (id: string) => { installed.delete(id); });
+    vi.mocked(invoke).mockImplementation(async (command, args) => {
+      switch (command) {
+        case "list_registry_entries": return { entries: [mod, second] };
+        case "list_character_templates": return [];
+        case "list_mods": return scan();
+        case "install_mod":
+        case "install_mod_from_registry": {
+          const entry = command === "install_mod" ? mod : (args as { entry: typeof mod }).entry;
+          installed.set(entry.id, entry);
+          return entry;
+        }
+        case "remove_mod": return remove((args as { modId: string }).modId);
+      }
+    });
+    await act(async () => root.render(createElement(SettingsPanel, {
+      isOpen: true, onClose: vi.fn(), activeTab: "mods",
+      backgroundControls: { ...dummyBackgroundControls(), config: DEFAULT_BACKGROUND_CONFIG },
+      displayMode: "full", onDisplayModeChange: vi.fn(), customModelPath: null,
+      onCustomModelChange: vi.fn(), renderFps: 60, onRenderFpsChange: vi.fn(),
+      onActivateCharacter: vi.fn(), onCharacterRuntimeChange: vi.fn(),
+    })));
+    const click = (selector: string) => act(async () => container.querySelector<HTMLButtonElement>(selector)!.click());
+    await click('[data-content-tab="mod"]');
+    const action = (name: string) => click(`[data-content-action="${name}"]`);
+    const loadAvailable = () => Array.from(container.querySelectorAll("button"))
+      .some(button => button.textContent === "mods.actions.load");
+    return { action, scan, remove, loadAvailable, click, snapshot };
+  }
+
+  it("shows a MOD installed from the registry in the local list, even after a late scan", async () => {
+    const { action, scan, loadAvailable, click } = await openModCatalog();
+    expect(loadAvailable()).toBe(false);
+    let release!: () => void;
+    scan.mockImplementationOnce(() => new Promise(resolve => { release = () => resolve([]); }));
+    await click('[aria-label="mods.actions.refresh"]');
+    await action("install:night-theme");
+    await action("confirm-permission");
+    expect(container.querySelector('[data-content-action="remove:night-theme"]')).not.toBeNull();
+    expect(loadAvailable()).toBe(true);
+    await act(async () => release());
+    expect(loadAvailable()).toBe(true);
+  });
+
+  it("keeps the local MOD after failed removal and drops it after a successful retry", async () => {
+    const { action, scan, remove, loadAvailable } = await openModCatalog(true);
+    expect(loadAvailable()).toBe(true);
+    scan.mockClear();
+    remove.mockRejectedValueOnce(new Error("In use"));
+    await action("remove:night-theme");
+    expect(scan).not.toHaveBeenCalled();
+    expect(loadAvailable()).toBe(true);
+    await action("retry");
+    expect(container.querySelector('[data-content-action="install:night-theme"]')).not.toBeNull();
+    expect(loadAvailable()).toBe(false);
+  });
+
+  it("keeps a local ZIP visible in the registry while another MOD is being scanned", async () => {
+    const { action, scan, snapshot, loadAvailable } = await openModCatalog();
+    const importButton = Array.from(container.querySelectorAll("button")).find(b => b.textContent === "mods.actions.import")!;
+    await act(async () => importButton.click());
+    expect(loadAvailable()).toBe(true);
+    expect(container.querySelector('[data-content-action="remove:night-theme"]')).not.toBeNull();
+    let release!: () => void;
+    scan.mockImplementationOnce(() => new Promise(resolve => { release = () => resolve(snapshot()); }));
+    await action("install:day-theme");
+    await action("confirm-permission");
+    expect(container.querySelector('[data-content-action="remove:day-theme"]')).not.toBeNull();
+    expect(container.querySelector('[data-content-action="remove:night-theme"]')).not.toBeNull();
+    await act(async () => release());
+    expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === "list_registry_entries")).toHaveLength(1);
+    expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === "list_character_templates")).toHaveLength(1);
+  });
+
+
   const botSnapshot: BotConfig = {
     revision: 1,
     selected_platform: "telegram",
@@ -358,6 +448,87 @@ describe("SettingsPanel persona lifecycle and isolation", () => {
   function clickBotButton(label: string) {
     return act(async () => botButton(label).click());
   }
+
+  const anna = { name: "Anna", path: "Anna/Anna.model3.json" };
+  const beta = { name: "Beta", path: "Beta/Beta.model3.json" };
+  const renamed = { name: "New", path: "New/Anna.model3.json" };
+
+  async function openModels(initial: string, command: (name: string) => Promise<unknown>) {
+    const write = vi.fn(async () => undefined);
+    vi.mocked(invoke).mockImplementation(async (name, args) => {
+      if (name === "get_live2d_model_profile") return {
+        model_path: (args as { modelPath: string }).modelPath, version: 3, available_expressions: [],
+        available_motion_groups: {}, available_hit_areas: [], semantic_cue_map: {}, cue_map: {},
+      };
+      return command(name);
+    });
+    await act(async () => root.render(createElement(SettingsPanel, {
+      isOpen: true, onClose: vi.fn(), activeTab: "model",
+      backgroundControls: { ...dummyBackgroundControls(), config: DEFAULT_BACKGROUND_CONFIG },
+      displayMode: "full", onDisplayModeChange: vi.fn(), customModelPath: initial,
+      onCustomModelChange: vi.fn(), renderFps: 60, onRenderFpsChange: vi.fn(),
+      onActivateCharacter: vi.fn(), onCharacterRuntimeChange: write,
+    })));
+    return write;
+  }
+
+  it.each([
+    ["delete", anna, beta, beta.path],
+    ["rename", anna, beta, beta.path],
+    ["delete", beta, anna, null],
+    ["rename", beta, anna, renamed.path],
+  ] as const)("applies a delayed %s to the latest model selection (%o → %o)", async (action, initial, choice, expected) => {
+    let models = [anna, beta];
+    let finish!: () => void;
+    const pending = new Promise<void>(resolve => { finish = resolve; });
+    const write = await openModels(initial.path, async name => {
+      if (name === "list_live2d_models") return models;
+      if (name === action + "_live2d_model") {
+        await pending;
+        models = action === "rename" ? [beta, renamed] : [beta];
+        return action === "rename" ? renamed.path : null;
+      }
+    });
+    const prompt = vi.spyOn(window, "prompt").mockReturnValue("New");
+    try {
+      const title = action === "delete" ? "Delete Anna" : "common.actions.rename";
+      await act(async () => container.querySelector<HTMLButtonElement>(`button[title="${title}"]`)!.click());
+      expect(vi.mocked(invoke).mock.calls.some(([name]) => name === action + "_live2d_model")).toBe(true);
+      const button = [...container.querySelectorAll("button")].find(el => el.textContent?.startsWith(choice.name))!;
+      expect(button.disabled).toBe(false);
+      await act(async () => button.click());
+      await act(async () => finish());
+      await saveSettings();
+      expect(write).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ live2dModel: expected }));
+    } finally {
+      prompt.mockRestore();
+    }
+  });
+
+  it("does not let an older refresh restore a deleted model", async () => {
+    let release!: () => void;
+    const original = new Promise<void>(resolve => { release = resolve; });
+    let scans = 0;
+    await openModels(beta.path, async name => {
+      if (name === "list_live2d_models") {
+        const scan = ++scans;
+        if (scan === 2) await original;
+        return scan === 3 ? [beta] : [anna, beta];
+      }
+    });
+    const remove = () => container.querySelector<HTMLButtonElement>('button[title="Delete Anna"]');
+    await act(async () => container.querySelector<HTMLButtonElement>('button[title="Refresh model list"]')!.click());
+    await act(async () => remove()!.click());
+    expect(scans).toBe(3);
+    // Wait for the old card's exit animation, not just the scan's completion.
+    for (let i = 0; i < 60 && remove(); i++) {
+      await act(async () => { await new Promise(requestAnimationFrame); });
+    }
+    expect(remove()).toBeNull();
+    await act(async () => release());
+    expect(remove()).toBeNull();
+    expect(container.textContent).toContain("Beta");
+  });
 
   async function beginBotConflictConfirmation() {
     let finishRead!: (config: BotConfig) => void;
@@ -865,6 +1036,42 @@ describe("SettingsPanel persona lifecycle and isolation", () => {
     expect(onCharacterRuntimeChange).toHaveBeenCalledTimes(2);
   });
 
+  it("dismisses the language menu on Escape before cancelling unsaved settings", async () => {
+    const onClose = vi.fn();
+    const baseline = { enabled: false, backup_dir: "", interval_days: 1, auto_cleanup: false, keep_days: 30 };
+    vi.mocked(getAutoBackupConfig).mockResolvedValueOnce(baseline).mockResolvedValueOnce(baseline);
+    await act(async () => root.render(createElement(SettingsPanel, {
+      isOpen: true, onClose, activeTab: "backup",
+      backgroundControls: { ...dummyBackgroundControls(), config: DEFAULT_BACKGROUND_CONFIG },
+      displayMode: "full", onDisplayModeChange: vi.fn(), customModelPath: null,
+      onCustomModelChange: vi.fn(), renderFps: 60, onRenderFpsChange: vi.fn(),
+      onActivateCharacter: vi.fn(), onCharacterRuntimeChange: vi.fn(),
+    })));
+    const enabled = container.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+    await act(async () => enabled.click());
+    expect(enabled.checked).toBe(true);
+    const language = Array.from(container.querySelectorAll("button")).find(b => b.textContent === "English")!;
+    language.focus();
+    await act(async () => language.click());
+    expect(document.getElementById("select-portal-root")).not.toBeNull();
+    const escape = (init: KeyboardEventInit = {}) => act(async () => {
+      language.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true, ...init }));
+    });
+    await escape({ isComposing: true });
+    expect(document.getElementById("select-portal-root")).not.toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
+    await escape();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(enabled.checked).toBe(true);
+    expect(document.getElementById("select-portal-root")).toBeNull();
+    expect(document.activeElement).toBe(language);
+    await escape({ repeat: true });
+    expect(onClose).not.toHaveBeenCalled();
+    await escape();
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(enabled.checked).toBe(false);
+  });
+
   it("header close button calls cancel and cleans up state", async () => {
     const onClose = vi.fn();
     await act(async () => {
@@ -915,6 +1122,49 @@ describe("SettingsPanel persona lifecycle and isolation", () => {
     vlm_model: "llava",
     vlm_api_key: "",
   };
+
+  it("releases the unsaved camera preview when switching tabs and resumes it on return", async () => {
+    const previewStop = vi.fn();
+    const media = vi.mocked(navigator.mediaDevices.getUserMedia)
+      .mockImplementation(async constraints => {
+        const stop = constraints?.video === true ? vi.fn() : previewStop;
+        return { getTracks: () => [{ stop }] } as unknown as MediaStream;
+      });
+    vi.mocked(navigator.mediaDevices.enumerateDevices).mockResolvedValue([
+      { kind: "videoinput", deviceId: "camera-1", label: "Camera" } as MediaDeviceInfo,
+    ]);
+    const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
+    try {
+      const renderTab = async (activeTab: SettingsTabId) => {
+        await act(async () => root.render(createElement(SettingsPanel, {
+          isOpen: true, activeTab, onClose: vi.fn(), visionConfig: baseVisionConfig,
+          backgroundControls: dummyBackgroundControls() as any,
+          displayMode: "full", onDisplayModeChange: vi.fn(),
+          customModelPath: null, onCustomModelChange: vi.fn(),
+          renderFps: 60, onRenderFpsChange: vi.fn(),
+          onActivateCharacter: vi.fn(), onCharacterRuntimeChange: vi.fn(),
+        })));
+      };
+      await renderTab("vision");
+      expect(media).not.toHaveBeenCalled();
+      await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="camera-enable-toggle"]')!.click());
+      const video = container.querySelector("video")!;
+      expect(play).toHaveBeenCalledTimes(1);
+      expect(video.srcObject).toBeTruthy();
+      expect(previewStop).not.toHaveBeenCalled();
+
+      await renderTab("about");
+      expect(previewStop).toHaveBeenCalledTimes(1);
+      expect(video.srcObject).toBeNull();
+
+      await renderTab("vision");
+      expect(play).toHaveBeenCalledTimes(2);
+      expect(video.srcObject).toBeTruthy();
+      expect(saveVisionConfig).not.toHaveBeenCalled();
+    } finally {
+      play.mockRestore();
+    }
+  });
 
   it("vision draft edits + toggle followed by Cancel does not write to backend or localStorage and restores baseline", async () => {
     const onClose = vi.fn();
@@ -1845,5 +2095,88 @@ describe("SettingsPanel persona lifecycle and isolation", () => {
       root.unmount();
     });
     container.remove();
+  });
+
+  describe("desktop pet settings", () => {
+    const stored = {
+      enabled: false, shortcut: "CmdOrCtrl+Shift+K", position_x: 485, position_y: 230,
+      model_url: null, window_width: 350, window_height: 525, model_scale: 1.25, render_fps: 30,
+    };
+    const read = vi.fn(async () => stored);
+    const writes = () => vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === "save_pet_config");
+    const button = (label: string) => Array.from(container.querySelectorAll("button"))
+      .find(candidate => candidate.textContent === label)!;
+    const render = (activeTab: SettingsTabId = "pet", isOpen = true) =>
+      act(async () => root.render(createElement(SettingsPanel, {
+        isOpen, activeTab, onClose: vi.fn(),
+        backgroundControls: { ...dummyBackgroundControls(), config: DEFAULT_BACKGROUND_CONFIG },
+        displayMode: "full", onDisplayModeChange: vi.fn(), customModelPath: null,
+        onCustomModelChange: vi.fn(), renderFps: 60, onRenderFpsChange: vi.fn(),
+        onActivateCharacter: vi.fn(), onCharacterRuntimeChange: vi.fn(),
+      })));
+
+    beforeEach(() => {
+      vi.mocked(invoke).mockImplementation(async cmd => cmd === "get_pet_config" ? read() : {});
+    });
+
+    it("does not offer writes until it can preserve the saved configuration", async () => {
+      let finish!: (config: typeof stored) => void;
+      read.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+      await render();
+      expect(button("settings.pet.record")).toBeUndefined();
+      expect(button("settings.pet.reset_position")).toBeUndefined();
+      expect(container.querySelector('[role="switch"]')).toBeNull();
+      await act(async () => finish(stored));
+      await act(async () => container.querySelector<HTMLButtonElement>('[role="switch"]')!.click());
+      expect(writes().map(([, args]) => args)).toEqual([{ config: { ...stored, enabled: true } }]);
+      expect(vi.mocked(invoke).mock.calls.some(([cmd]) => cmd === "show_pet_window")).toBe(true);
+    });
+
+    it("offers a new read, not a default write, when loading fails", async () => {
+      read.mockRejectedValueOnce(new Error("Cannot read pet settings"));
+      await render();
+      expect(container.textContent).toContain("Cannot read pet settings");
+      await act(async () => button("common.actions.refresh").click());
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(button("settings.pet.record")).toBeDefined();
+      expect(writes()).toEqual([]);
+    });
+
+    it("keeps a newer config event when the initial read returns late", async () => {
+      let finish!: (config: typeof stored) => void;
+      read.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+      await render();
+      const event = "pet-config-updated";
+      const update = vi.mocked(listen).mock.calls.find(([name]) => name === event)![1];
+      const current = { ...stored, position_x: 911 };
+      await act(async () => { update({ event, id: 1, payload: current }); });
+      await act(async () => finish(stored));
+      await act(async () => button("settings.pet.record").click());
+      await act(async () => { pressShortcut(); });
+      expect(writes().map(([, args]) => args)).toEqual([{ config: { ...current, shortcut: "CmdOrCtrl+K" } }]);
+    });
+
+    function pressShortcut() {
+      const key = new KeyboardEvent("keydown", { key: "k", ctrlKey: true, bubbles: true, cancelable: true });
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Control", ctrlKey: true }));
+      document.dispatchEvent(key);
+      document.dispatchEvent(new KeyboardEvent("keyup", { key: "k", ctrlKey: true }));
+      document.dispatchEvent(new KeyboardEvent("keyup", { key: "Control" }));
+      return key.defaultPrevented;
+    }
+
+    it.each(["switch tabs", "close", "unmount"])("releases shortcut recording on %s", async action => {
+      await render();
+      await act(async () => button("settings.pet.record").click());
+      if (action === "switch tabs") await render("about");
+      else if (action === "close") await render("pet", false);
+      else await act(async () => root.render(null));
+      await act(async () => { expect(pressShortcut()).toBe(false); });
+      expect(writes()).toEqual([]);
+      if (action === "switch tabs") {
+        await render();
+        expect(button("settings.pet.record").disabled).toBe(false);
+      }
+    });
   });
 });

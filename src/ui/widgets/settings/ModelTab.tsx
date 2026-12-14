@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useLayoutEffect, useRef } from "react";
 import { clsx } from "clsx";
 import { useTranslation } from "react-i18next";
 import { FolderOpen, RefreshCw, Trash2, Check, Download, Pencil } from "lucide-react";
@@ -90,6 +90,12 @@ export default function ModelTab({
     const [isExporting, setIsExporting] = useState(false);
     const [models, setModels] = useState<Live2dModelInfo[]>([]);
     const [isLoadingModels, setIsLoadingModels] = useState(false);
+    const listRevision = useRef(0);
+    const selectedPath = useRef(customModelPath);
+    useLayoutEffect(() => {
+        selectedPath.current = customModelPath;
+        return () => { selectedPath.current = null; };
+    }, [customModelPath]);
     const [showBuiltin, setShowBuiltin] = useState(
         () => localStorage.getItem("modelTab.showBuiltin") !== "false"
     );
@@ -105,48 +111,51 @@ export default function ModelTab({
     const [interactionCue, setInteractionCue] = useState("");
     const [editingInteractionKey, setEditingInteractionKey] = useState<string | null>(null);
     const effectiveModelPath = customModelPath ?? BUILTIN_LIVE2D_MODEL_PATH;
+    const profileRevision = useRef(0);
 
     // Fetch available models on mount
     useEffect(() => {
         fetchModels();
     }, []);
 
-    useEffect(() => {
+    // Clear the editor before paint. A path check alone cannot distinguish A → B → A.
+    useLayoutEffect(() => {
+        const revision = profileRevision.current;
+        setModelProfile(null);
+        resetCueDraft();
+        resetInteractionDraft();
+        setExcludedPromptCue("");
         setIsProfileLoading(true);
         getLive2dModelProfile(effectiveModelPath)
             .then(async (profile) => {
-                const originalSemanticMap = profile.semantic_cue_map ?? {};
-                const sanitizedSemanticMap = sanitizeSemanticCueMap(originalSemanticMap);
-
-                if (Object.keys(sanitizedSemanticMap).length !== Object.keys(originalSemanticMap).length) {
-                    const saved = await saveLive2dModelProfile({
-                        ...profile,
-                        semantic_cue_map: sanitizedSemanticMap,
-                    });
-                    setModelProfile(saved);
-                    return;
-                }
-
-                setModelProfile(profile);
+                if (revision !== profileRevision.current) return;
+                const original = profile.semantic_cue_map ?? {};
+                const sanitized = sanitizeSemanticCueMap(original);
+                const result = Object.keys(sanitized).length === Object.keys(original).length
+                    ? profile
+                    : await saveLive2dModelProfile({ ...profile, semantic_cue_map: sanitized });
+                if (revision === profileRevision.current) setModelProfile(result);
             })
             .catch((error) => {
                 console.error("Failed to load Live2D profile:", error);
-                setModelProfile(null);
             })
             .finally(() => {
-                setIsProfileLoading(false);
+                if (revision === profileRevision.current) setIsProfileLoading(false);
             });
+        return () => { profileRevision.current++; };
     }, [effectiveModelPath]);
 
     const fetchModels = async () => {
+        // Imports and edits may start a new scan while a manual refresh is pending.
+        const revision = ++listRevision.current;
         setIsLoadingModels(true);
         try {
             const list = await listLive2dModels();
-            setModels(list);
+            if (revision === listRevision.current) setModels(list);
         } catch (e) {
             console.error("Failed to list Live2D models:", e);
         } finally {
-            setIsLoadingModels(false);
+            if (revision === listRevision.current) setIsLoadingModels(false);
         }
     };
 
@@ -196,7 +205,7 @@ export default function ModelTab({
         try {
             await deleteLive2dModel(modelName);
             // If we deleted the currently active model, switch to default
-            if (customModelPath === modelPath) {
+            if (selectedPath.current === modelPath) {
                 onCustomModelPathChange(null);
             }
             // Refresh list
@@ -211,7 +220,7 @@ export default function ModelTab({
         if (!nextName || nextName.trim() === model.name) return;
         try {
             const nextPath = await renameLive2dModel(model.path, nextName);
-            if (customModelPath === model.path) {
+            if (selectedPath.current === model.path) {
                 onCustomModelPathChange(nextPath);
             }
             await fetchModels();
@@ -259,17 +268,15 @@ export default function ModelTab({
     };
 
 
-    const persistCueMap = async (cueMap: Record<string, Live2dCueBinding>) => {
-        if (!modelProfile) return;
+    const persistProfile = async (profile: Live2dModelProfile, finishEdit?: () => void) => {
+        const revision = profileRevision.current;
         try {
-            const saved = await saveLive2dModelProfile({
-                ...modelProfile,
-                cue_map: cueMap,
-            });
-            setModelProfile(saved);
+            const saved = await saveLive2dModelProfile(profile);
+            if (revision === profileRevision.current) setModelProfile(saved);
         } catch (error) {
-            console.error("Failed to save cue map:", error);
+            console.error("Failed to save Live2D profile:", error);
         }
+        if (revision === profileRevision.current) finishEdit?.();
     };
 
     const handleSaveCue = async () => {
@@ -282,7 +289,7 @@ export default function ModelTab({
             [cue]: {
                 expression: draftExpression || null,
                 motion_group: draftMotionGroup || null,
-                exclude_from_prompt: false,
+                exclude_from_prompt: modelProfile.cue_map[editingCueKey ?? cue]?.exclude_from_prompt ?? false,
             },
         };
 
@@ -290,8 +297,7 @@ export default function ModelTab({
             delete nextCueMap[editingCueKey];
         }
 
-        await persistCueMap(nextCueMap);
-        resetCueDraft();
+        await persistProfile({ ...modelProfile, cue_map: nextCueMap }, resetCueDraft);
     };
 
     const handleEditCue = (cue: string, binding: Live2dCueBinding) => {
@@ -305,22 +311,19 @@ export default function ModelTab({
         if (!modelProfile) return;
         const nextCueMap = { ...modelProfile.cue_map };
         delete nextCueMap[cue];
-        await persistCueMap(nextCueMap);
-        if (draftCue.trim() === cue) {
-            resetCueDraft();
-        }
+        await persistProfile({ ...modelProfile, cue_map: nextCueMap }, draftCue.trim() === cue ? resetCueDraft : undefined);
     };
 
     const handleToggleCuePrompt = async (cue: string, excluded: boolean) => {
         if (!modelProfile) return;
         const binding = modelProfile.cue_map[cue];
         if (!binding) return;
-        await persistCueMap({
+        const cueMap = {
             ...modelProfile.cue_map,
-            [cue]: {
-                ...binding,
-                exclude_from_prompt: excluded,
-            },
+            [cue]: { ...binding, exclude_from_prompt: excluded },
+        };
+        await persistProfile({ ...modelProfile, cue_map: cueMap }, () => {
+            if (excluded) setExcludedPromptCue("");
         });
     };
 
@@ -344,8 +347,7 @@ export default function ModelTab({
         if (editingInteractionKey && editingInteractionKey !== key) {
             delete nextMap[editingInteractionKey];
         }
-        await persistSemanticMap(nextMap);
-        resetInteractionDraft();
+        await persistProfile({ ...modelProfile, semantic_cue_map: nextMap }, resetInteractionDraft);
     };
 
     const handleEditInteractionMapping = (key: string, cue: string) => {
@@ -360,22 +362,8 @@ export default function ModelTab({
         if (!modelProfile) return;
         const nextMap = { ...modelProfile.semantic_cue_map };
         delete nextMap[key];
-        await persistSemanticMap(nextMap);
+        await persistProfile({ ...modelProfile, semantic_cue_map: nextMap });
     };
-
-    const persistSemanticMap = async (semanticMap: Record<string, string>) => {
-        if (!modelProfile) return;
-        try {
-            const saved = await saveLive2dModelProfile({
-                ...modelProfile,
-                semantic_cue_map: semanticMap,
-            });
-            setModelProfile(saved);
-        } catch (error) {
-            console.error("Failed to save semantic cue map:", error);
-        }
-    };
-
 
     const displayModes = [
         { mode: "full" as Live2DDisplayMode, label: t("settings.model.display_mode.full"), desc: t("settings.model.display_mode.full_desc") },
@@ -865,7 +853,6 @@ export default function ModelTab({
                                         const cue = excludedPromptCue.trim();
                                         if (!cue) return;
                                         await handleToggleCuePrompt(cue, true);
-                                        setExcludedPromptCue("");
                                     }}
                                     disabled={!excludedPromptCue.trim()}
                                     className="rounded-lg border border-[var(--color-border)] px-3 py-2 text-sm text-[var(--color-text-secondary)] disabled:cursor-not-allowed disabled:opacity-50"

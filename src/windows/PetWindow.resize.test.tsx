@@ -1,0 +1,179 @@
+// @vitest-environment jsdom
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { PhysicalSize } from "@tauri-apps/api/dpi";
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { deferred } from "@/lib/chat/__tests__/harness";
+import type { Live2DViewerProps } from "@/features/live2d/Live2DViewer";
+import type { PetConfig_Serialize } from "@/lib/generated/ipc";
+import PetWindow from "./PetWindow";
+
+const win = vi.hoisted(() => ({
+    outerPosition: vi.fn(async () => ({ x: 10, y: 10 })),
+    setResizable: vi.fn(async () => {}),
+    onResized: vi.fn<(handler: (event: { payload: PhysicalSize }) => void) => Promise<() => void>>(),
+    scaleFactor: vi.fn(async () => 2),
+}));
+let viewer: Live2DViewerProps;
+vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => win, PhysicalPosition: vi.fn() }));
+vi.mock("@tauri-apps/api/core", async original => ({ ...await original<typeof import("@tauri-apps/api/core")>(), invoke: vi.fn() }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}), emit: vi.fn(async () => {}) }));
+vi.mock("../features/live2d/Live2DViewerLoader", () => ({ default: (props: Live2DViewerProps) => { viewer = props; return null; } }));
+vi.mock("../core/services", () => ({ ttsService: { init: vi.fn(), cleanup: vi.fn() } }));
+vi.mock("../features/pet/usePetChat", () => ({ usePetChat: () => ({ isStreaming: false, sendMessage: vi.fn() }) }));
+vi.mock("../ui/i18n", () => ({}));
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+let config: PetConfig_Serialize;
+let root: Root;
+let container: HTMLDivElement;
+
+beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+    config = { enabled: true, window_width: 0, window_height: 0, position_x: 100, position_y: 100,
+        shortcut: "CmdOrCtrl+Shift+Space", model_url: null, model_scale: 1, render_fps: 30 };
+    win.onResized.mockResolvedValue(() => {});
+    vi.mocked(invoke).mockImplementation(async (command, args) => {
+        if (command === "get_pet_config") return { ...config };
+        if (command === "save_pet_config") config = (args as { config: PetConfig_Serialize }).config;
+        return null;
+    });
+});
+afterEach(() => {
+    act(() => root.unmount());
+    container.remove();
+    vi.clearAllMocks();
+    vi.useRealTimers();
+});
+
+async function toggleResize() {
+    for (const type of ["mousedown", "mouseup"]) {
+        await act(async () => { document.dispatchEvent(new MouseEvent(type, { button: 2, clientX: 80, clientY: 90 })); });
+    }
+    const button = container.querySelector("button")!;
+    expect(button.textContent).toMatch(/调整窗口大小|退出调整大小模式/);
+    await act(async () => button.click());
+}
+
+async function openResize() {
+    await act(async () => root.render(<PetWindow />));
+    await toggleResize();
+    const handler = win.onResized.mock.calls[0][0];
+    return (width: number, height: number) => act(async () => handler({ payload: new PhysicalSize(width, height) }));
+}
+
+const tick = () => act(async () => { await vi.advanceTimersByTimeAsync(200); });
+const saved = () => vi.mocked(invoke).mock.calls.filter(([name]) => name === "save_pet_config");
+
+it("keeps the latest logical size when leaving resize mode before the debounce", async () => {
+    const resize = await openResize();
+    await resize(600, 800);
+    await resize(960, 1280);
+    expect(saved()).toHaveLength(0);
+    await toggleResize();
+    await tick();
+    expect(config).toMatchObject({ window_width: 480, window_height: 640, render_fps: 30 });
+    expect(saved()).toHaveLength(1);
+    await act(async () => root.render(null));
+    await act(async () => root.render(<PetWindow />));
+    expect(viewer.fixedSize).toEqual({ width: 480, height: 640 });
+});
+
+it("keeps a first-session manual size across a model change", async () => {
+    const resize = await openResize();
+    await act(async () => viewer.onModelLoaded!({ width: 250, height: 400 }));
+    await resize(960, 1280);
+    await tick();
+    expect(config.window_width).toBe(480);
+    const change = vi.mocked(listen).mock.calls.find(([name]) => name === "live2d-model-selection-updated")![1];
+    await act(async () => change({ event: "live2d-model-selection-updated", id: 1,
+        payload: { modelPath: "Beta/Beta.model3.json", modelUrl: "live2d://localhost/Beta/Beta.model3.json", modelSource: "user" } }));
+    expect(viewer.modelPath).toBe("Beta/Beta.model3.json");
+    await act(async () => viewer.onModelLoaded!({ width: 300, height: 640 }));
+    expect(viewer.fixedSize).toEqual({ width: 480, height: 640 });
+    expect(config).toMatchObject({ window_width: 480, window_height: 640 });
+});
+
+it("ignores a late scale factor from an older resize", async () => {
+    const resize = await openResize();
+    const first = deferred<number>();
+    win.scaleFactor.mockReturnValueOnce(first.promise);
+    await resize(600, 800);
+    await resize(960, 1280);
+    await act(async () => first.resolve(2));
+    await tick();
+    expect(viewer.fixedSize).toEqual({ width: 480, height: 640 });
+    expect(config).toMatchObject({ window_width: 480, window_height: 640 });
+});
+
+it("unsubscribes when listener registration finishes after resize mode exits", async () => {
+    const registration = deferred<() => void>();
+    const stop = vi.fn();
+    win.onResized.mockReturnValueOnce(registration.promise);
+    const resize = await openResize();
+    await toggleResize();
+    await act(async () => registration.resolve(stop));
+    expect(stop).toHaveBeenCalledOnce();
+    await resize(640, 800);
+    await tick();
+    expect(saved()).toHaveLength(0);
+});
+
+it("finishes a resize received before exit even if scale conversion completes later", async () => {
+    const resize = await openResize();
+    const factor = deferred<number>();
+    win.scaleFactor.mockReturnValueOnce(factor.promise);
+    await resize(960, 1280);
+    await toggleResize();
+    await act(async () => factor.resolve(2));
+    await tick();
+    expect(viewer.fixedSize).toEqual({ width: 480, height: 640 });
+    expect(config).toMatchObject({ window_width: 480, window_height: 640 });
+    expect(saved()).toHaveLength(1);
+});
+
+it("does not persist a late first fit over a manual resize", async () => {
+    const resize = await openResize();
+    const fit = deferred<null>();
+    vi.mocked(invoke).mockImplementationOnce(async name => {
+        expect(name).toBe("resize_pet_window");
+        return fit.promise;
+    });
+    await act(async () => { void viewer.onModelLoaded!({ width: 250, height: 400 }); });
+    await resize(960, 1280);
+    await tick();
+    await act(async () => fit.resolve(null));
+    expect(config).toMatchObject({ window_width: 480, window_height: 640 });
+    expect(saved()).toHaveLength(1);
+});
+
+it("preserves a saved size and the scale selected before the debounced write", async () => {
+    config.window_width = 450;
+    config.window_height = 510;
+    const resize = await openResize();
+    await act(async () => viewer.onModelLoaded!({ width: 300, height: 640 }));
+    expect(viewer.fixedSize).toEqual({ width: 450, height: 510 });
+    await resize(960, 1280);
+    await act(async () => { document.dispatchEvent(new WheelEvent("wheel", { ctrlKey: true, deltaY: -1 })); });
+    await tick();
+    expect(config).toMatchObject({ model_scale: 1.02, window_width: 480, window_height: 640 });
+});
+
+it("handles a rejected subscription without waiting for resize mode exit", async () => {
+    const error = new Error("resize listener unavailable");
+    win.onResized.mockRejectedValueOnce(error);
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+        await openResize();
+        expect(log).toHaveBeenCalledWith(error);
+        await toggleResize();
+        expect(saved()).toHaveLength(0);
+    } finally {
+        log.mockRestore();
+    }
+});

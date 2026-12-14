@@ -423,6 +423,19 @@ export default function SettingsPanel({ isOpen, onClose, activeTab: activeTabPro
         }
     }, [isOpen, bg.config, bg.imageCount]);
 
+    const [modCatalogRevision, setModCatalogRevision] = useState(0);
+    const [modVersions, setModVersions] = useState<ReadonlyMap<string, string>>();
+    const refreshModCatalog = (id: string, version?: string) => {
+        // Keep local imports visible while rescanning the changed package.
+        setModVersions(current => {
+            if (!current) return current;
+            const next = new Map(current);
+            if (version) next.set(id, version);
+            else next.delete(id);
+            return next;
+        });
+        setModCatalogRevision(current => current + 1);
+    };
     const [mountedTabs, setMountedTabs] = useState<Set<SettingsTabId>>(() => new Set([activeTab]));
 
     // Persist active tab selection
@@ -572,7 +585,7 @@ export default function SettingsPanel({ isOpen, onClose, activeTab: activeTabPro
     // Escape to close
     useEffect(() => {
         const handleKey = (e: KeyboardEvent) => {
-            if (e.key === "Escape") handleCancel();
+            if (e.key === "Escape" && !e.defaultPrevented && !e.isComposing && !e.repeat) handleCancel();
         };
         if (isOpen) {
             document.addEventListener("keydown", handleKey);
@@ -1279,10 +1292,14 @@ export default function SettingsPanel({ isOpen, onClose, activeTab: activeTabPro
                                 <div className={clsx(activeTab === "mods" ? "block" : "hidden", "min-h-[812px]")}>
                                     <div className="flex min-h-[812px] flex-col gap-3">
                                         <div className="h-[400px] shrink-0">
-                                            <ContentLibrary onCharacterCatalogChanged={onCharacterCatalogChanged} />
+                                            <ContentLibrary
+                                                onCharacterCatalogChanged={onCharacterCatalogChanged}
+                                                modVersions={modVersions}
+                                                onModCatalogChanged={refreshModCatalog}
+                                            />
                                         </div>
                                         <div className="h-[400px] shrink-0">
-                                            <ModList />
+                                            <ModList modCatalogRevision={modCatalogRevision} onModsRefreshed={setModVersions} />
                                         </div>
                                     </div>
                                 </div>
@@ -1301,6 +1318,7 @@ export default function SettingsPanel({ isOpen, onClose, activeTab: activeTabPro
                             {mountedTabs.has("vision") && (
                                 <div className={activeTab === "vision" ? "block" : "hidden"}>
                                     <VisionTab
+                                        isActive={activeTab === "vision"}
                                         initialConfig={localVisionConfig}
                                         committedConfig={baselineVisionConfigRef.current}
                                         onConfigChange={(cfg) => {
@@ -1361,7 +1379,7 @@ export default function SettingsPanel({ isOpen, onClose, activeTab: activeTabPro
                             )}
                             {mountedTabs.has("pet") && (
                                 <div className={activeTab === "pet" ? "block" : "hidden"}>
-                                    <PetTab />
+                                    <PetTab isActive={activeTab === "pet"} />
                                 </div>
                             )}
                             {mountedTabs.has("about") && (
