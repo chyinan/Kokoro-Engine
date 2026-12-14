@@ -1,0 +1,156 @@
+// @vitest-environment jsdom
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { events } from "@/lib/generated/ipc";
+import MemoryPanel from "./MemoryPanel";
+
+vi.mock("react-i18next", () => ({
+    useTranslation: () => ({ t: (key: string) => key }),
+}));
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+let host: HTMLDivElement;
+let root: ReturnType<typeof createRoot>;
+let complete: () => void;
+let fail: (error: Error) => void;
+let actions: string[];
+let refreshed: boolean;
+
+function button(label: string) {
+    return Array.from(host.querySelectorAll("button")).find(
+        (b) => b.textContent === label || b.title === label,
+    )!;
+}
+
+async function click(label: string) {
+    await act(async () => button(label).click());
+}
+
+async function switchTo(id: "A" | "B") {
+    const alice = "Alice settings.memory.active_char";
+    const label = id === "B" ? "Bob" : alice;
+    await click(id === "B" ? alice : "Bob");
+    const option = Array.from(document.querySelectorAll("span")).find((s) => s.textContent === label)!;
+    await act(async () => option.click());
+    expect(button(label)).toBeDefined();
+    expect(host.textContent).toContain("proposal-" + id);
+}
+
+beforeEach(async () => {
+    vi.useFakeTimers();
+    actions = [];
+    refreshed = false;
+    mockIPC((cmd, payload) => {
+        const request = (payload as { request?: { character_id?: string; id?: number } })?.request;
+        const id = request?.character_id;
+        switch (cmd) {
+            case "list_characters": return [{ id: "A", name: "Alice" }, { id: "B", name: "Bob" }];
+            case "get_memory_enabled": return true;
+            case "get_memory_upgrade_config": return { dream_daily_hour: 3 };
+            case "list_dream_jobs": return [];
+            case "get_dreaming_summary": return { latest_job: null, pending_proposal_count: 1, auto_applied_proposal_count: 0 };
+            case "list_dream_proposals": return [{
+                id: id === "A" ? 1 : 2, character_id: id, source_memory_ids: id === "A" ? "[11]" : "[22]", source_memories: [],
+                proposal_type: "conflict_review", proposed_content: "proposal-" + id, status: "pending",
+            }];
+            case "list_memories": return { total: 1, memories: [{
+                id: id === "A" ? 11 : 22, content: "memory-" + id + (refreshed ? "-new" : ""), created_at: 1,
+            }] };
+            case "run_dream_now":
+            case "approve_dream_proposal":
+            case "reject_dream_proposal":
+                actions.push(cmd + ":" + (id ?? request?.id));
+                return new Promise<void>((resolve, reject) => {
+                    complete = resolve;
+                    fail = reject;
+                });
+        }
+    }, { shouldMockEvents: true });
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => root.render(<MemoryPanel characterId="A" />));
+    await click("settings.memory.tabs.dream");
+});
+
+afterEach(async () => {
+    await act(async () => root.unmount());
+    host.remove();
+    clearMocks();
+    vi.useRealTimers();
+});
+
+it.each([
+    ["run_now", "run_dream_now:A"],
+    ["actions.approve", "approve_dream_proposal:1"],
+    ["actions.reject", "reject_dream_proposal:1"],
+])("keeps Bob's proposals and memories when Alice's %s completes", async (action, expected) => {
+    await click("settings.memory.dream." + action);
+    expect(actions).toEqual([expected]);
+    await switchTo("B");
+    await act(async () => complete());
+    expect.soft(host.textContent).toContain("proposal-B");
+    expect.soft(host.textContent).not.toContain("proposal-A");
+    await click("settings.memory.tabs.list");
+    expect(host.textContent).toContain("memory-B");
+    expect(host.textContent).not.toContain("memory-A");
+});
+
+it("does not show Alice's failed run on Bob", async () => {
+    await click("settings.memory.dream.run_now");
+    await switchTo("B");
+    await act(async () => fail(new Error("Alice failed")));
+    expect(host.textContent).not.toContain("Alice failed");
+    expect(button("settings.memory.dream.run_now").disabled).toBe(false);
+});
+
+it("keeps Bob's pending decision disabled when Alice's previous decision fails", async () => {
+    const approve = "settings.memory.dream.actions.approve";
+    await click(approve);
+    const failAlice = fail;
+    await switchTo("B");
+    await click(approve);
+    expect(actions).toEqual(["approve_dream_proposal:1", "approve_dream_proposal:2"]);
+    await act(async () => failAlice(new Error("Alice failed")));
+    expect.soft(button(approve).disabled).toBe(true);
+    expect.soft(host.textContent).not.toContain("Alice failed");
+    await act(async () => complete());
+    expect(button(approve).disabled).toBe(false);
+});
+
+it("refreshes the current list if the user returns to Alice before her run completes", async () => {
+    await click("settings.memory.dream.run_now");
+    await switchTo("B");
+    await switchTo("A");
+    expect(button("settings.memory.dream.running").disabled).toBe(true);
+    refreshed = true;
+    await act(async () => complete());
+    await click("settings.memory.tabs.list");
+    expect(host.textContent).toContain("memory-A-new");
+});
+
+it("reports errors and refreshes memories on a successful retry for the current character", async () => {
+    await click("settings.memory.dream.run_now");
+    await act(async () => fail(new Error("Try again")));
+    expect(host.textContent).toContain("Try again");
+    await click("settings.memory.dream.run_now");
+    refreshed = true;
+    await act(async () => complete());
+    expect(host.textContent).not.toContain("Try again");
+    await click("settings.memory.tabs.list");
+    expect(host.textContent).toContain("memory-A-new");
+});
+
+it("still refreshes only the selected character on memory update events", async () => {
+    await switchTo("B");
+    refreshed = true;
+    await act(async () => events.memoryUpdated.emit("A"));
+    await click("settings.memory.tabs.list");
+    expect(host.textContent).toContain("memory-B");
+    expect(host.textContent).not.toContain("memory-B-new");
+    await act(async () => events.memoryUpdated.emit("B"));
+    expect(host.textContent).toContain("memory-B-new");
+});
