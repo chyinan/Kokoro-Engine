@@ -2048,6 +2048,122 @@ describe("SettingsPanel persona lifecycle and isolation", () => {
       expect(writes().map(([, args]) => args)).toEqual([{ config: { ...current, shortcut: "CmdOrCtrl+K" } }]);
     });
 
+    const petSwitch = () => container.querySelector<HTMLButtonElement>('[role="switch"]')!;
+    const emitConfig = (payload: typeof stored) => {
+      const event = "pet-config-updated";
+      const update = vi.mocked(listen).mock.calls.slice().reverse().find(([name]) => name === event)![1];
+      update({ event, id: 1, payload });
+    };
+
+    it.each([false, true])("does not change persisted visibility after a failed window toggle from %s", async enabled => {
+      let disk = { ...stored, enabled };
+      const action = enabled ? "hide_pet_window" : "show_pet_window";
+      let fail = true;
+      vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+        if (cmd === "save_pet_config") disk = (args as { config: typeof stored }).config;
+        if (cmd === "get_pet_config") return disk;
+        if (cmd === action) {
+          if (fail) throw new Error("Window unavailable");
+          disk = { ...disk, enabled: !enabled };
+          emitConfig(disk);
+        }
+      });
+      await render();
+      await act(async () => petSwitch().click());
+      expect(disk.enabled).toBe(enabled);
+      expect(container.querySelector('[role="alert"]')?.textContent ?? "").toContain("Window unavailable");
+      expect(petSwitch().disabled).toBe(false);
+      await act(async () => root.render(null));
+      await render();
+      expect(petSwitch().getAttribute("aria-checked")).toBe(String(enabled));
+      fail = false;
+      await act(async () => petSwitch().click());
+      expect(petSwitch().getAttribute("aria-checked")).toBe(String(!enabled));
+      expect(writes()).toEqual([]);
+    });
+
+    it("preserves a later pet hide while show is pending and avoids duplicate requests", async () => {
+      let finish!: () => void;
+      const showing = new Promise<void>(resolve => { finish = resolve; });
+      vi.mocked(invoke).mockImplementation(async cmd => {
+        if (cmd === "get_pet_config") return stored;
+        if (cmd === "show_pet_window") return showing;
+      });
+      await render();
+      await act(async () => petSwitch().click());
+      await act(async () => {
+        emitConfig({ ...stored, enabled: true });
+        emitConfig({ ...stored, enabled: false });
+      });
+      await act(async () => petSwitch().click());
+      expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === "show_pet_window")).toHaveLength(1);
+      await act(async () => finish());
+      expect(petSwitch().getAttribute("aria-checked")).toBe("false");
+      expect(petSwitch().disabled).toBe(false);
+      expect(writes()).toEqual([]);
+    });
+
+    it("does not re-enable a hidden pet when position reset finishes late", async () => {
+      let finish!: () => void;
+      const moving = new Promise<void>(resolve => { finish = resolve; });
+      let disk = { ...stored, enabled: true };
+      vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+        if (cmd === "get_pet_config") return disk;
+        if (cmd === "save_pet_config") disk = (args as { config: typeof stored }).config;
+        if (cmd === "move_pet_window") return moving;
+      });
+      await render();
+      await act(async () => button("settings.pet.reset_position").click());
+      disk = { ...disk, enabled: false, render_fps: 60 };
+      await act(async () => emitConfig(disk));
+      expect(petSwitch().getAttribute("aria-checked")).toBe("false");
+      await act(async () => finish());
+      await act(async () => root.render(null));
+      await render();
+      expect(disk).toEqual({ ...stored, enabled: false, position_x: 100, position_y: 100, render_fps: 60 });
+      expect(petSwitch().getAttribute("aria-checked")).toBe("false");
+    });
+
+    it("does not persist a position reset when moving the window fails", async () => {
+      vi.mocked(invoke).mockImplementation(async cmd => {
+        if (cmd === "get_pet_config") return stored;
+        if (cmd === "move_pet_window") throw new Error("Cannot move");
+      });
+      await render();
+      await act(async () => button("settings.pet.reset_position").click());
+      expect(writes()).toEqual([]);
+      expect(container.querySelector('[role="alert"]')?.textContent ?? "").toContain("Cannot move");
+    });
+
+    it("does not replay a completed show from a closed settings panel over a newer hide", async () => {
+      let finish!: () => void;
+      const showing = new Promise<void>(resolve => { finish = resolve; });
+      vi.mocked(invoke).mockImplementation(async cmd => {
+        if (cmd === "get_pet_config") return stored;
+        if (cmd === "show_pet_window") return showing;
+      });
+      await render();
+      await act(async () => petSwitch().click());
+      await act(async () => root.render(null));
+      await render();
+      await act(async () => emitConfig({ ...stored, enabled: false }));
+      await act(async () => finish());
+      expect(writes()).toEqual([]);
+      expect(petSwitch().getAttribute("aria-checked")).toBe("false");
+    });
+
+    it("reports a failed fallback save instead of claiming a missing window was disabled", async () => {
+      vi.mocked(invoke).mockImplementation(async cmd => {
+        if (cmd === "get_pet_config") return { ...stored, enabled: true };
+        if (cmd === "save_pet_config") throw new Error("Cannot save");
+      });
+      await render();
+      await act(async () => petSwitch().click());
+      expect(container.querySelector('[role="alert"]')?.textContent ?? "").toContain("Cannot save");
+      expect(petSwitch().getAttribute("aria-checked")).toBe("true");
+      expect(petSwitch().disabled).toBe(false);
+    });
+
     function pressShortcut() {
       const key = new KeyboardEvent("keydown", { key: "k", ctrlKey: true, bubbles: true, cancelable: true });
       document.dispatchEvent(new KeyboardEvent("keydown", { key: "Control", ctrlKey: true }));
