@@ -282,41 +282,12 @@ export default function ImageGenSettings({ config, onChange }: ImageGenSettingsP
                                         {/* Size */}
                                         <div>
                                             <label className={labelClasses}>{t("settings.image_gen.fields.size")}</label>
-                                            {(provider.provider_type === "stable_diffusion" || provider.provider_type === "google") ? (() => {
-                                                const SD_PRESETS = ["auto", "512x512", "768x768", "1024x1024", "1280x720", "1920x1080"];
-                                                const GOOGLE_PRESETS = ["auto", "1:1", "16:9", "9:16", "4:3", "3:4"];
-                                                const presets = provider.provider_type === "google" ? GOOGLE_PRESETS : SD_PRESETS;
-                                                const isCustom = !!provider.size && !presets.includes(provider.size);
-                                                const selectValue = isCustom ? "custom" : (provider.size || "auto");
-                                                return (
-                                                    <div className="space-y-2">
-                                                        <Select
-                                                            value={selectValue}
-                                                            onChange={v => {
-                                                                if (v !== "custom") {
-                                                                    updateProvider(index, { size: v });
-                                                                }
-                                                            }}
-                                                            options={[
-                                                                ...presets.map(p => ({
-                                                                    value: p,
-                                                                    label: p === "auto" ? t("settings.image_gen.fields.size_auto") : p,
-                                                                })),
-                                                                { value: "custom", label: t("settings.image_gen.fields.size_custom") },
-                                                            ]}
-                                                        />
-                                                        {isCustom && (
-                                                            <input
-                                                                type="text"
-                                                                value={provider.size || ""}
-                                                                onChange={e => updateProvider(index, { size: e.target.value })}
-                                                                placeholder="1024x1024"
-                                                                className={clsx(inputClasses, "font-mono text-xs")}
-                                                            />
-                                                        )}
-                                                    </div>
-                                                );
-                                            })() : (
+                                            {(provider.provider_type === "stable_diffusion" || provider.provider_type === "google") ? (
+                                                <SizePicker
+                                                    provider={provider}
+                                                    onChange={size => updateProvider(index, { size })}
+                                                />
+                                            ) : (
                                                 <input
                                                     type="text"
                                                     value={provider.size || ""}
@@ -457,6 +428,49 @@ export default function ImageGenSettings({ config, onChange }: ImageGenSettingsP
                     </button>
                 </div>
             </div>
+        </div>
+    );
+}
+
+const SD_PRESETS = ["auto", "512x512", "768x768", "1024x1024", "1280x720", "1920x1080"];
+const GOOGLE_PRESETS = ["auto", "1:1", "16:9", "9:16", "4:3", "3:4"];
+
+function SizePicker({ provider, onChange }: { provider: ImageGenProviderConfig; onChange: (size: string) => void }) {
+    const { t } = useTranslation();
+    const presets = provider.provider_type === "google" ? GOOGLE_PRESETS : SD_PRESETS;
+    // Editing mode is not a size: clearing the input or typing a preset must not unmount it.
+    const [editingCustom, setEditingCustom] = useState(false);
+    const size = provider.size || "auto";
+    const custom = editingCustom || !presets.includes(size);
+
+    return (
+        <div className="space-y-2">
+            <Select
+                value={custom ? "custom" : size}
+                onChange={value => {
+                    setEditingCustom(value === "custom");
+                    if (value !== "custom") onChange(value);
+                }}
+                options={[
+                    ...presets.map(value => ({
+                        value,
+                        label: value === "auto" ? t("settings.image_gen.fields.size_auto") : value,
+                    })),
+                    { value: "custom", label: t("settings.image_gen.fields.size_custom") },
+                ]}
+            />
+            {custom && (
+                <input
+                    type="text"
+                    value={provider.size || ""}
+                    onChange={e => {
+                        setEditingCustom(true);
+                        onChange(e.target.value);
+                    }}
+                    placeholder="1024x1024"
+                    className={clsx(inputClasses, "font-mono text-xs")}
+                />
+            )}
         </div>
     );
 }

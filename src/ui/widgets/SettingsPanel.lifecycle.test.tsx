@@ -272,6 +272,73 @@ describe("SettingsPanel persona lifecycle and isolation", () => {
     qq: { ...botSnapshot.qq, allowed_user_openids: ["approved-user"] },
   };
 
+  describe("image generation size editing", () => {
+    const custom = "settings.image_gen.fields.size_custom";
+    const sizeInput = () => container.querySelector<HTMLInputElement>('input[placeholder="1024x1024"]');
+
+    async function openSize(provider_type: string, size: string) {
+      await act(async () => root.render(createElement(SettingsPanel, {
+        isOpen: true, onClose: vi.fn(), activeTab: "imagegen",
+        imageGenConfig: { enabled: true, providers: [{ id: "test", provider_type, size, enabled: true }] },
+        backgroundControls: { ...dummyBackgroundControls(), config: DEFAULT_BACKGROUND_CONFIG },
+        displayMode: "full", onDisplayModeChange: vi.fn(), customModelPath: null,
+        onCustomModelChange: vi.fn(), renderFps: 60, onRenderFpsChange: vi.fn(),
+        onActivateCharacter: vi.fn(), onCharacterRuntimeChange: vi.fn(),
+      })));
+      const edit = Array.from(container.querySelectorAll("button"))
+        .find(button => button.textContent === "common.actions.edit")!;
+      await act(async () => edit.click());
+    }
+
+    async function choose(current: string, next: string) {
+      const trigger = Array.from(container.querySelectorAll("button")).find(button => button.textContent === current)!;
+      await act(async () => trigger.click());
+      const option = Array.from(document.querySelectorAll("span")).find(span => span.textContent === next)!;
+      await act(async () => option.click());
+    }
+
+    async function typeSize(value: string) {
+      const input = sizeInput()!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      expect(sizeInput()).toBe(input);
+    }
+
+    it.each([["stable_diffusion", "512x512"], ["google", "16:9"]])(
+      "opens Custom from a %s preset and saves the entered size", async (provider, preset) => {
+        await openSize(provider, preset);
+        expect(sizeInput()).toBeNull();
+        await choose(preset, custom);
+        expect(sizeInput()?.value).toBe(preset);
+        await typeSize("");
+        await typeSize("1152x896");
+        await saveSettings();
+        const writes = vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === "save_imagegen_config");
+        expect(writes).toHaveLength(1);
+        expect(writes[0][1]).toMatchObject({ config: { providers: [{ id: "test", size: "1152x896" }] } });
+      },
+    );
+
+    it("keeps an existing custom field mounted through preset values until a preset is selected", async () => {
+      await openSize("stable_diffusion", "832x1216");
+      expect(sizeInput()?.value).toBe("832x1216");
+      await typeSize("768x768");
+      await choose(custom, "512x512");
+      expect(sizeInput()).toBeNull();
+      await saveSettings();
+      const write = vi.mocked(invoke).mock.calls.find(([cmd]) => cmd === "save_imagegen_config");
+      expect(write?.[1]).toMatchObject({ config: { providers: [{ size: "512x512" }] } });
+    });
+
+    it("keeps plain size fields editable without a preset menu", async () => {
+      await openSize("openai", "1024x1024");
+      await typeSize("1024x1792");
+      expect(sizeInput()?.value).toBe("1024x1792");
+    });
+  });
+
   async function openBotSettings() {
     const onClose = vi.fn();
     vi.mocked(getBotConfig).mockResolvedValueOnce(botSnapshot);
