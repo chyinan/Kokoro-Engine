@@ -203,7 +203,7 @@ describe("CharacterManager lifecycle and draft management", () => {
     expect(removeAvatar()).toBeUndefined();
   });
 
-  async function mountEditor(first = char1) {
+  async function mountEditor(first = char1, activate?: (id: string) => Promise<void>) {
     const ref = createRef<CharacterManagerRef>();
     const publish = vi.fn();
     vi.mocked(listCharacters).mockResolvedValueOnce([first, char2]);
@@ -212,7 +212,7 @@ describe("CharacterManager lifecycle and draft management", () => {
       const [characters, setCharacters] = useState([first, char2]);
       return createElement(CharacterManager, {
         ref, characters, activeCharacterId: active,
-        onActivateCharacter: async id => setActive(id),
+        onActivateCharacter: async id => { await activate?.(id); setActive(id); },
         onCharactersChanged: next => { publish(next); setCharacters(Array.from(next)); },
         onCharacterRuntimeChange: async () => {},
         responseLanguage: "", onResponseLanguageChange: vi.fn(),
@@ -234,6 +234,85 @@ describe("CharacterManager lifecycle and draft management", () => {
     const save = () => ref.current!.saveDraft();
     return { name, typeName, select, save, publish };
   }
+
+  async function importCard() {
+    const json = JSON.stringify({ name: "Test Card", description: "A test character" });
+    const file = new File([json], "test.json");
+    // jsdom's File does not implement text().
+    Object.defineProperty(file, "text", { value: async () => json });
+    const picker = vi.spyOn(HTMLInputElement.prototype, "click").mockImplementationOnce(function (this: HTMLInputElement) {
+      Object.defineProperty(this, "files", { value: [file] });
+      this.dispatchEvent(new Event("change"));
+    });
+    try {
+      const button = Array.from(container.querySelectorAll("button")).find(b => b.textContent === "settings.persona.list.import")!;
+      await act(async () => button.click());
+    } finally {
+      picker.mockRestore();
+    }
+  }
+
+  it("keeps a saved card and shows activation failure until retry without a second import", async () => {
+    const activate = vi.fn(async (_id: string) => {}).mockRejectedValueOnce(new Error("activation failed"));
+    const { name, select } = await mountEditor(char1, activate);
+    await importCard();
+    expect(mockCreateCharacter).toHaveBeenCalledOnce();
+    const card = mockCreateCharacter.mock.calls[0][0];
+    expect(card.name).toBe("Test Card");
+    expect(activate).toHaveBeenCalledWith(card.id);
+    expect(name().value).toBe(char1.name);
+    expect(container.textContent).toContain("settings.persona.status.imported");
+    expect(container.textContent).toContain("settings.errors.character_activate");
+
+    await select(2);
+    expect(activate).toHaveBeenCalledTimes(2);
+    expect(activate).toHaveBeenLastCalledWith(card.id);
+    expect(mockCreateCharacter).toHaveBeenCalledOnce();
+    expect(name().value).toBe(card.name);
+    await vi.waitFor(() => expect(container.textContent).not.toContain("settings.errors.character_activate"));
+  });
+
+  it("does not let an earlier import timeout dismiss a newer activation failure", async () => {
+    const activate = vi.fn(async (_id: string) => {});
+    const { name, select } = await mountEditor(char1, activate);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await importCard();
+      expect(name().value).toBe("Test Card");
+      expect(container.textContent).toContain("settings.persona.status.imported");
+      activate.mockRejectedValueOnce(new Error("activation failed"));
+      await select(1);
+      expect(container.textContent).toContain("settings.errors.character_activate");
+      await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+    } finally {
+      vi.useRealTimers();
+    }
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 450)); });
+    expect(container.textContent).toContain("settings.errors.character_activate");
+    expect(name().value).toBe("Test Card");
+  });
+
+  it.each([
+    { saved: true, status: "settings.persona.status.imported", duration: 3000 },
+    { saved: false, status: "settings.persona.status.import_failed", duration: 5000 },
+  ])("only activates saved cards and expires the $status notice", async ({ saved, status, duration }) => {
+    const activate = vi.fn(async (_id: string) => {});
+    const { name } = await mountEditor(char1, activate);
+    if (!saved) mockCreateCharacter.mockRejectedValueOnce(new Error("write failed"));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await importCard();
+      expect(mockCreateCharacter).toHaveBeenCalledOnce();
+      expect(activate).toHaveBeenCalledTimes(saved ? 1 : 0);
+      expect(name().value).toBe(saved ? "Test Card" : char1.name);
+      await act(async () => { await vi.advanceTimersByTimeAsync(duration - 1); });
+      expect(container.textContent).toContain(status);
+      await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    } finally {
+      vi.useRealTimers();
+    }
+    await vi.waitFor(() => expect(container.textContent).not.toContain(status));
+  });
 
   it("does not resurrect a reverted draft after two round trips or publish it as saved", async () => {
     const { name, typeName, select, save, publish } = await mountEditor();

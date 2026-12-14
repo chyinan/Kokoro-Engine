@@ -134,8 +134,9 @@ function saveUserProfile(profile: UserProfile) {
 type CharacterDraft = Pick<CharacterRecord, "name" | "user_nickname" | "persona">;
 
 type ImportFeedback = {
-    readonly kind: "success" | "error";
+    readonly kind: "success" | "error" | "activation_error";
     readonly message: string;
+    readonly dismissAfterMs?: number;
 };
 
 // ── Storage key for active character ───────────────
@@ -215,6 +216,14 @@ const CharacterManager = forwardRef<CharacterManagerRef, CharacterManagerProps>(
         const [userProfile, setUserProfile] = useState<UserProfile>(loadUserProfile);
         const baselineUserProfileRef = useRef<UserProfile>(userProfile);
         const [proactiveEnabled, setProactiveEnabledState] = useState(true);
+
+    useEffect(() => {
+        if (!importFeedback?.dismissAfterMs) return;
+        const timer = setTimeout(() => {
+            setImportFeedback(current => current === importFeedback ? null : current);
+        }, importFeedback.dismissAfterMs);
+        return () => clearTimeout(timer);
+    }, [importFeedback]);
 
     const onActivateCharacterRef = useRef(onActivateCharacter);
     onActivateCharacterRef.current = onActivateCharacter;
@@ -367,7 +376,7 @@ const CharacterManager = forwardRef<CharacterManagerRef, CharacterManagerProps>(
         },
     }), [activeId, avatarWrite, drafts, userProfile]);
 
-    const selectCharacter = async (char: CharacterRecord) => {
+    const selectCharacter = async (char: CharacterRecord, importedMessage?: string) => {
         try {
             await onActivateCharacter(char.id);
             setActiveId(char.id);
@@ -376,14 +385,24 @@ const CharacterManager = forwardRef<CharacterManagerRef, CharacterManagerProps>(
                 readCharacterRuntimeProfile(char.runtime_profile_json).proactive_enabled ?? true,
             );
             setConfirmDeleteId(null);
+            if (importedMessage) {
+                setImportFeedback({ kind: "success", message: importedMessage, dismissAfterMs: 3000 });
+            } else {
+                setImportFeedback(current => current?.kind === "activation_error" ? null : current);
+            }
         } catch (error) {
             console.error("[CharacterManager] Failed to activate character:", error);
+            const detail = getKokoroErrorMessage(error);
+            const message = t("settings.errors.character_activate", {
+                defaultValue: importedMessage
+                    ? `${t("onboarding.workflow.errors.character_activate")} ${detail}`
+                    : `Unable to activate character: ${detail}`,
+                error: detail,
+            });
+            // The card is already saved. Retry activation from its row, not by importing again.
             setImportFeedback({
-                kind: "error",
-                message: t("settings.errors.character_activate", {
-                    defaultValue: `Unable to activate character: ${getKokoroErrorMessage(error)}`,
-                    error: getKokoroErrorMessage(error),
-                }),
+                kind: "activation_error",
+                message: importedMessage ? `${importedMessage} ${message}` : message,
             });
         }
     };
@@ -537,19 +556,14 @@ const CharacterManager = forwardRef<CharacterManagerRef, CharacterManagerProps>(
                     await createCharacter(newChar);
                 }
                 publishCharacters([...charactersRef.current, newChar]);
-                await selectCharacter(newChar);
-                setImportFeedback({
-                    kind: "success",
-                    message: t("settings.persona.status.imported", { name: profile.name }),
-                });
-                setTimeout(() => setImportFeedback(null), 3000);
+                await selectCharacter(newChar, t("settings.persona.status.imported", { name: profile.name }));
             } catch (err) {
                 console.error("[CharacterManager] Import failed:", err);
                 setImportFeedback({
                     kind: "error",
                     message: t("settings.persona.status.import_failed", { error: getKokoroErrorMessage(err) }),
+                    dismissAfterMs: 5000,
                 });
-                setTimeout(() => setImportFeedback(null), 5000);
             }
         };
         input.click();
@@ -750,7 +764,7 @@ const CharacterManager = forwardRef<CharacterManagerRef, CharacterManagerProps>(
                         exit={{ opacity: 0, y: -8 }}
                         className={clsx(
                             "text-xs px-3 py-2 rounded-md",
-                            importFeedback.kind === "error"
+                            importFeedback.kind !== "success"
                                 ? "bg-[var(--color-error)]/10 text-[var(--color-error)]"
                                 : "bg-[var(--color-accent-subtle)] text-[var(--color-accent)]"
                         )}
