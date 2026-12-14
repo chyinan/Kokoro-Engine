@@ -84,6 +84,7 @@ export class TtsService {
     private playbackGeneration = 0;
     private isStreamActive = false;
     private activeRequestId: string | null = null;
+    private stoppedManualRequestId: string | null = null;
     private serverEnded = false;
     private browserPending = 0;
     private audioEventQueue: Promise<void> = Promise.resolve();
@@ -140,7 +141,12 @@ export class TtsService {
             if (this.generation !== gen) return;
             const requestId = event.payload.request_id ?? getLatestTtsRequestId() ?? "legacy-tts-request";
             const latestRequestId = getLatestTtsRequestId();
-            if (!requestId.startsWith("chat_") && latestRequestId && requestId !== latestRequestId) return;
+            if (requestId === this.stoppedManualRequestId ||
+                (!requestId.startsWith("chat_") && latestRequestId && requestId !== latestRequestId)) {
+                // Rust records playback before emitting Start. Release only an explicit ID.
+                if (event.payload.request_id) void finishChatPlayback(requestId).catch(() => {});
+                return;
+            }
             if (this.pendingStart && this.pendingStart.requestId !== requestId) this.rejectStart(this.pendingStart.requestId);
             const sequence = ++this.startSequence;
             const scope = event.payload.chat_scope;
@@ -337,9 +343,15 @@ export class TtsService {
                 if (error) console.warn("[TTS] Failed to record playback error:", reportError);
             });
         }
+        // Stop can precede delivery of a manual Start already emitted by Rust.
+        // Older manual IDs are rejected by the latest-request check on Start.
+        const latestManualId = getLatestTtsRequestId();
+        if (latestManualId && (!requestId || requestId === latestManualId)) {
+            this.stoppedManualRequestId = latestManualId;
+        }
         const requestIdsToCancel = requestId
             ? [requestId]
-            : [...new Set([this.activeRequestId, getLatestTtsRequestId()].filter((id): id is string => Boolean(id)))];
+            : [...new Set([this.activeRequestId, latestManualId].filter((id): id is string => Boolean(id)))];
         this.playbackGeneration++;
         this.activeRequestId = null;
         this.activeChatScope = null;
