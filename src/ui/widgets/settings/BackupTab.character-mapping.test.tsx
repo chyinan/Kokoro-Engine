@@ -6,7 +6,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ImportOptions, ImportPreview } from "@/lib/kokoro-bridge";
-import { importData, previewImport } from "@/lib/kokoro-bridge";
+import { open } from "@tauri-apps/plugin-dialog";
+import { importData, listCharacters, previewImport } from "@/lib/kokoro-bridge";
 import { BackupTab } from "./BackupTab";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -115,6 +116,107 @@ afterEach(() => {
   act(() => root.unmount());
   container.remove();
   document.getElementById("select-portal-root")?.remove();
+});
+
+describe("backup preview ownership", () => {
+  const pickAgain = () => act(async () => click(byText("button", "settings.backup.import_button")[0]));
+  const confirm = () => byText("button", "settings.backup.confirm_import");
+
+  it("keeps the latest preview and its import options paired with the chosen file", async () => {
+    let finish!: (preview: ImportPreview) => void;
+    vi.mocked(open).mockResolvedValueOnce("first.kokoro").mockResolvedValueOnce("second.kokoro");
+    vi.mocked(previewImport)
+      .mockReturnValueOnce(new Promise(resolve => { finish = resolve; }))
+      .mockResolvedValueOnce({
+        ...previewWithCharacters,
+        manifest: { ...previewWithCharacters.manifest, app_version: "0.4.6" },
+        has_database: false, has_configs: true, config_files: ["pet_config.json"], characters: [],
+        stats: { memories: 0, conversations: 0, messages: 0, configs: 0 },
+      });
+    await renderBackupTab();
+    await pickAgain();
+    expect(container.textContent).toContain("v0.4.6");
+    await act(async () => finish(previewWithCharacters));
+    const shown = container.textContent;
+    await act(async () => click(confirm()[0]));
+    expect(importData).toHaveBeenCalledExactlyOnceWith("second.kokoro", expect.objectContaining({
+      import_database: false, import_configs: true, character_merges: [], ignored_characters: [],
+    }));
+    expect(shown).toContain("v0.4.6");
+  });
+
+  it("does not expose confirmation until the selected backup's character plan is ready", async () => {
+    let finish!: () => void;
+    vi.mocked(listCharacters).mockReturnValueOnce(new Promise(resolve => { finish = () => resolve([]); }));
+    await renderBackupTab();
+    expect(confirm()).toHaveLength(0);
+    await act(async () => finish());
+    expect(confirm()).toHaveLength(1);
+  });
+
+  it("cannot replace a newer mapping with an earlier character lookup", async () => {
+    let finish!: () => void;
+    vi.mocked(listCharacters).mockReturnValueOnce(new Promise(resolve => { finish = () => resolve([]); }));
+    await renderBackupTab();
+    await pickAgain();
+    await openSelect("settings.backup.character_target_new");
+    await chooseOption("settings.backup.character_target_ignore");
+    await act(async () => finish());
+    await act(async () => click(confirm()[0]));
+    expect(vi.mocked(importData).mock.calls[0][1]).toMatchObject({
+      character_merges: [{ imported_id: "remote-kokoro", target_id: "local-kokoro" }],
+      ignored_characters: ["remote-pico"],
+    });
+  });
+
+  it("does not revive a pending preview after cancelling the next picker", async () => {
+    let finish!: (preview: ImportPreview) => void;
+    vi.mocked(open).mockResolvedValueOnce("first.kokoro").mockResolvedValueOnce(null);
+    vi.mocked(previewImport).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    await renderBackupTab();
+    await pickAgain();
+    await act(async () => finish(previewWithCharacters));
+    expect(confirm()).toHaveLength(0);
+    await pickAgain();
+    expect(confirm()).toHaveLength(1);
+  });
+
+  it("does not report an older preview error on a new selection", async () => {
+    let fail!: (error: Error) => void;
+    vi.mocked(previewImport).mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }));
+    await renderBackupTab();
+    await pickAgain();
+    await act(async () => fail(new Error("Old preview error")));
+    expect(container.textContent).not.toContain("Old preview error");
+    expect(confirm()).toHaveLength(1);
+  });
+
+  it("clears the old confirmation on a new preview error and permits another choice", async () => {
+    await renderBackupTab();
+    expect(confirm()).toHaveLength(1);
+    vi.mocked(previewImport).mockRejectedValueOnce(new Error("Preview unavailable"));
+    await pickAgain();
+    expect(confirm()).toHaveLength(0);
+    expect(container.textContent).toContain("Preview unavailable");
+    await pickAgain();
+    expect(container.textContent).not.toContain("Preview unavailable");
+    expect(confirm()).toHaveLength(1);
+  });
+
+  it("blocks reselection during an import and permits retry after failure", async () => {
+    let fail!: (error: Error) => void;
+    vi.mocked(importData).mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }));
+    await renderBackupTab();
+    await act(async () => click(confirm()[0]));
+    const picker = byText("button", "settings.backup.import_button")[0] as HTMLButtonElement;
+    expect(picker.disabled).toBe(true);
+    await act(async () => fail(new Error("Import failed")));
+    expect(picker.disabled).toBe(false);
+    expect(container.textContent).toContain("Import failed");
+    await act(async () => click(confirm()[0]));
+    expect(importData).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(importData).mock.calls[1]).toEqual(vi.mocked(importData).mock.calls[0]);
+  });
 });
 
 describe("backup character mapping UI", () => {
