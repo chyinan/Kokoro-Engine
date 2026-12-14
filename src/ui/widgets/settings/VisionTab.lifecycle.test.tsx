@@ -107,6 +107,51 @@ describe("VisionTab lifecycle", () => {
     vi.clearAllMocks();
   });
 
+  it("does not request a camera for a hidden tab on settings reopen", async () => {
+    const root = createRoot(document.createElement("div"));
+    try {
+      await act(async () => root.render(
+        <VisionTab initialConfig={defaultConfig} isActive={false} />,
+      ));
+      expect(navigator.mediaDevices.getUserMedia).not.toHaveBeenCalled();
+    } finally {
+      act(() => root.unmount());
+    }
+  });
+
+  it.each(["getUserMedia", "play"])("ignores a late %s after leaving the vision tab", async (pending) => {
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    const render = async (isActive: boolean) => {
+      await act(async () => root.render(<VisionTab initialConfig={defaultConfig} isActive={isActive} />));
+    };
+    let finish!: () => void;
+    const gate = new Promise<void>(resolve => { finish = resolve; });
+    if (pending === "getUserMedia") {
+      const media = vi.mocked(navigator.mediaDevices.getUserMedia);
+      const acquire = media.getMockImplementation()!;
+      media.mockImplementationOnce(acquire).mockImplementationOnce(async constraints => {
+        await gate;
+        return acquire(constraints);
+      });
+    } else {
+      vi.mocked(HTMLMediaElement.prototype.play).mockReturnValueOnce(gate);
+    }
+    try {
+      await render(true);
+      const video = container.querySelector("video")!;
+      expect(navigator.mediaDevices.getUserMedia).toHaveBeenCalledTimes(2);
+      expect(video.classList.contains("invisible")).toBe(true);
+      await render(false);
+      await act(async () => finish());
+      expect(previewTrackStop).toHaveBeenCalledTimes(1);
+      expect(video.srcObject).toBeNull();
+      expect(video.classList.contains("invisible")).toBe(true);
+    } finally {
+      act(() => root.unmount());
+    }
+  });
+
   it("modifying non-camera fields preserves active preview stream without stopping tracks", async () => {
     const container = document.createElement("div");
     document.body.appendChild(container);

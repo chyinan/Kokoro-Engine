@@ -31,12 +31,14 @@ function getCameraPreviewIssue(error: unknown): CameraPreviewIssue {
 }
 
 export interface VisionTabProps {
+    isActive?: boolean;
     initialConfig?: VisionConfig | null;
     committedConfig?: VisionConfig | null;
     onConfigChange?: (cfg: VisionConfig) => void;
 }
 
 export default function VisionTab({
+    isActive = true,
     initialConfig = null,
     committedConfig = null,
     onConfigChange,
@@ -71,9 +73,11 @@ export default function VisionTab({
     const previewStreamRef = useRef<MediaStream | null>(null);
     const previewRequestIdRef = useRef(0);
     const enumerateRequestIdRef = useRef(0);
+    // SettingsPanel keeps visited tabs mounted. Only the visible tab owns a preview.
+    const previewEnabled = isActive && config?.camera_enabled;
 
     useEffect(() => {
-        if (!config?.camera_enabled) {
+        if (!previewEnabled) {
             previewRequestIdRef.current++;
             enumerateRequestIdRef.current++;
             stopPreview();
@@ -84,13 +88,13 @@ export default function VisionTab({
             return;
         }
         enumerateDevices(config.camera_device_id ?? "");
-    }, [config?.camera_enabled]);
+    }, [previewEnabled]);
 
     useEffect(() => {
-        if (!config?.camera_enabled) return;
+        if (!previewEnabled) return;
         if (!cameraDevicesLoaded || cameraDevices.length === 0) return;
         startPreview(selectedDeviceId);
-    }, [selectedDeviceId, config?.camera_enabled, cameraDevicesLoaded, cameraDevices.length]);
+    }, [selectedDeviceId, previewEnabled, cameraDevicesLoaded, cameraDevices.length]);
 
     useEffect(() => {
         if (config?.camera_device_id && config.camera_device_id !== selectedDeviceId) {
@@ -176,7 +180,7 @@ export default function VisionTab({
                 previewVideoRef.current.srcObject = stream;
                 await previewVideoRef.current.play().catch(() => {});
             }
-            setCameraPreviewReady(true);
+            if (requestId === previewRequestIdRef.current) setCameraPreviewReady(true);
         } catch (err) {
             if (requestId !== previewRequestIdRef.current) return;
             console.error("[VisionTab] preview failed:", err);
@@ -195,7 +199,7 @@ export default function VisionTab({
         if (previewVideoRef.current) previewVideoRef.current.srcObject = null;
     }
 
-    // Cleanup preview on component unmount only
+    // Also invalidate pending requests when the settings panel unmounts.
     useEffect(() => {
         return () => {
             previewRequestIdRef.current++;

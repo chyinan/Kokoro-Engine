@@ -1297,6 +1297,7 @@ export default function SettingsPanel({ isOpen, onClose, activeTab: activeTabPro
                             {mountedTabs.has("vision") && (
                                 <div className={activeTab === "vision" ? "block" : "hidden"}>
                                     <VisionTab
+                                        isActive={activeTab === "vision"}
                                         initialConfig={localVisionConfig}
                                         committedConfig={baselineVisionConfigRef.current}
                                         onConfigChange={(cfg) => {
