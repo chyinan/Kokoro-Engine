@@ -6,7 +6,7 @@ import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import ConversationSidebar from "../ConversationSidebar";
 import { deferred } from "../../../lib/chat/__tests__/harness";
-import { listConversations, deleteConversation, updateConversationState } from "../../../lib/kokoro-bridge";
+import { listConversations, deleteConversation, renameConversation, updateConversationState } from "../../../lib/kokoro-bridge";
 import type { Conversation } from "../../../lib/kokoro-bridge";
 
 vi.mock("framer-motion", () => ({
@@ -145,6 +145,68 @@ describe("ConversationSidebar", () => {
             const backdrop = container.querySelector('[data-testid="conversation-sidebar-backdrop"]');
             expect(backdrop).toBeNull();
             expect(onClose).not.toHaveBeenCalled();
+        });
+    });
+
+    describe("conversation title editing", () => {
+        const edit = async () => {
+            vi.mocked(listConversations).mockResolvedValueOnce([sampleConversation]);
+            const { onClose } = await renderSidebar();
+            await act(async () => container.querySelector<HTMLButtonElement>('button[title="chat.history.rename"]')!.click());
+            const input = container.querySelector("input")!;
+            expect(document.activeElement).toBe(input);
+            const type = (text: string) => act(async () => {
+                Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, text);
+                input.dispatchEvent(new Event("input", { bubbles: true }));
+            });
+            return { input, onClose, type };
+        };
+
+        const press = async (target: EventTarget, key: string, options: KeyboardEventInit = {}) => {
+            const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...options });
+            await act(async () => { target.dispatchEvent(event); });
+            return event;
+        };
+
+        it.each(["Enter", "Escape"])("leaves %s to the IME, then saves only the final title", async key => {
+            const { input, onClose, type } = await edit();
+            await type("huihua");
+            const candidateKey = await press(input, key, { isComposing: true });
+            expect(candidateKey.defaultPrevented).toBe(false);
+            expect(renameConversation).not.toHaveBeenCalled();
+            expect(onClose).not.toHaveBeenCalled();
+            expect(document.activeElement).toBe(input);
+            await type("会话");
+            await press(input, "Enter");
+            expect(renameConversation).toHaveBeenCalledExactlyOnceWith(sampleConversation.id, "会话");
+        });
+
+        it("cancels only the rename on Escape, then closes the drawer on a new press", async () => {
+            const { input, onClose, type } = await edit();
+            await type("Draft");
+            const parent = vi.fn();
+            document.addEventListener("keydown", parent);
+            try {
+                await press(input, "Escape");
+                expect(parent).not.toHaveBeenCalled();
+            } finally {
+                document.removeEventListener("keydown", parent);
+            }
+            expect(onClose).not.toHaveBeenCalled();
+            expect(container.querySelector("input")).toBeNull();
+            expect(container.textContent).toContain(sampleConversation.title);
+            expect(renameConversation).not.toHaveBeenCalled();
+            await press(window, "Escape", { repeat: true });
+            expect(onClose).not.toHaveBeenCalled();
+            await press(window, "Escape");
+            expect(onClose).toHaveBeenCalledTimes(1);
+        });
+
+        it("still saves the edited title on blur", async () => {
+            const { input, type } = await edit();
+            await type("  Draft  ");
+            await act(async () => input.blur());
+            expect(renameConversation).toHaveBeenCalledExactlyOnceWith(sampleConversation.id, "Draft");
         });
     });
 

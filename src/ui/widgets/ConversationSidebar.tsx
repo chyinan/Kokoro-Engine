@@ -63,7 +63,7 @@ export default function ConversationSidebar({
         };
 
         const handleKeyDown = (event: KeyboardEvent) => {
-            if (event.key === "Escape") {
+            if (event.key === "Escape" && !event.isComposing && !event.defaultPrevented && !event.repeat) {
                 event.preventDefault();
                 if (deletingConvRef.current !== null) {
                     setDeletingConv(null);
@@ -204,9 +204,12 @@ export default function ConversationSidebar({
     };
 
     const handleRenameKeyDown = (e: React.KeyboardEvent, id: string) => {
+        if (e.nativeEvent.isComposing || e.defaultPrevented || e.repeat) return;
         if (e.key === "Enter") {
             void handleRenameConfirm(id);
         } else if (e.key === "Escape") {
+            e.preventDefault();
+            e.stopPropagation(); // Cancel the editor, not the drawer or an ancestor overlay.
             setEditingId(null);
         }
     };
