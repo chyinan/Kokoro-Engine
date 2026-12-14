@@ -298,7 +298,7 @@ export default function SettingsPanel({ isOpen, onClose, activeTab: activeTabPro
     const baselineTtsConfigRef = useRef<TtsSystemConfig | null>(null);
     const baselineSttConfigRef = useRef<SttConfig | null>(null);
     const baselineVoiceInterruptRef = useRef(false);
-    const baselineImageGenConfigRef = useRef<ImageGenSystemConfig | null>(null);
+    const baselineImageGenConfigRef = useRef<ImageGenSystemConfig | null>(imageGenConfigProp ?? null);
     const baselineLlmConfigRef = useRef<LlmConfig | null>(null);
     const baselineVisionConfigRef = useRef<VisionConfig | null>(null);
     const baselineVisionEnabledRef = useRef(false);
@@ -365,7 +365,7 @@ export default function SettingsPanel({ isOpen, onClose, activeTab: activeTabPro
             baselineVoiceInterruptRef.current = voiceInt;
             baselineResponseLangRef.current = respLang;
             baselineUserLangRef.current = uLang;
-            baselineImageGenConfigRef.current = imageGenConfigProp ?? null;
+            setLocalImageGenConfig(baselineImageGenConfigRef.current);
             baselineLlmConfigRef.current = llmConfigProp ?? null;
             baselineVisionConfigRef.current = visionConfigProp ?? null;
 
@@ -503,10 +503,11 @@ export default function SettingsPanel({ isOpen, onClose, activeTab: activeTabPro
     // Image Gen State — initialize from prop to avoid IPC fetch on every open
     const [localImageGenConfig, setLocalImageGenConfig] = useState<ImageGenSystemConfig | null>(imageGenConfigProp ?? null);
 
-    // Keep local imagegen config synced when App-side preload arrives later.
+    // The App preload seeds both values. Reopening must use the last successful save.
     useEffect(() => {
         if (imageGenConfigProp === undefined) return;
-        setLocalImageGenConfig(imageGenConfigProp ?? null);
+        baselineImageGenConfigRef.current = imageGenConfigProp;
+        setLocalImageGenConfig(imageGenConfigProp);
     }, [imageGenConfigProp]);
 
     // Vision Mode

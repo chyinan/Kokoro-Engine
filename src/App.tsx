@@ -1267,7 +1267,8 @@ function App() {
       if (activeProvider) setOnboardingProviderSetup(providerToSetup(activeProvider));
       setSttConfig(stt);
       setVisionConfig(vision);
-      setImageGenConfig(imageGen);
+      // A duplicate startup read must not replace a config already in use.
+      setImageGenConfig(current => current ?? imageGen);
       setMcpServers(mcp);
       setModList(mods);
       setProactiveEnabledState(proactive);
