@@ -1088,6 +1088,7 @@
             "auto_keep_prefix": "保留最近",
             "auto_keep_suffix": "天内的备份",
             "auto_run_now": "立即备份",
+            "auto_save_first": "请先保存更改，再立即备份。",
             "auto_run_success": "备份成功：{{path}}",
             "export_title": "导出数据",
             "export_desc": "将所有数据（对话、记忆、角色、配置）导出为单个备份文件。",

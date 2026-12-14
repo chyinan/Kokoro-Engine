@@ -1079,6 +1079,7 @@
             "auto_keep_prefix": "直近",
             "auto_keep_suffix": "日以内のバックアップを保持",
             "auto_run_now": "今すぐバックアップ",
+            "auto_save_first": "バックアップを実行する前に変更を保存してください。",
             "auto_run_success": "バックアップ完了：{{path}}",
             "export_title": "データエクスポート",
             "export_desc": "すべてのデータ（会話、記憶、キャラクター、設定）を単一のバックアップファイルにエクスポートします。",

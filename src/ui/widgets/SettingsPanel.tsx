@@ -272,7 +272,13 @@ export default function SettingsPanel({ isOpen, onClose, activeTab: activeTabPro
     const [localRenderFps, setLocalRenderFps] = useState(renderFps);
 
     // Auto Backup Config
-    const [localAutoBackupConfig, setLocalAutoBackupConfig] = useState<AutoBackupConfig | null>(null);
+    const [autoBackupSettings, setAutoBackupSettings] = useState<{
+        baseline: AutoBackupConfig | null;
+        draft: AutoBackupConfig | null;
+    }>({ baseline: null, draft: null });
+    const localAutoBackupConfig = autoBackupSettings.draft;
+    const recordAutoBackupSave = (config: AutoBackupConfig) =>
+        setAutoBackupSettings(current => ({ ...current, baseline: config }));
     const [isAutoBackupLoading, setIsAutoBackupLoading] = useState(true);
     const openRevisionRef = useRef(0);
     const activeCharacterIdRef = useRef(activeCharacterId);
@@ -305,7 +311,6 @@ export default function SettingsPanel({ isOpen, onClose, activeTab: activeTabPro
     const baselineUserLangRef = useRef("");
     const baselineResponseLangRef = useRef("");
     const baselineJailbreakPromptRef = useRef("");
-    const baselineAutoBackupConfigRef = useRef<AutoBackupConfig | null>(null);
     const [botSettings, setBotSettings] = useState<{
         baseline: BotConfig | null;
         draft: BotConfig | null;
@@ -390,8 +395,7 @@ export default function SettingsPanel({ isOpen, onClose, activeTab: activeTabPro
             getAutoBackupConfig()
                 .then((cfg) => {
                     if (openRevisionRef.current !== currentRevision) return;
-                    setLocalAutoBackupConfig(cfg);
-                    baselineAutoBackupConfigRef.current = cfg;
+                    setAutoBackupSettings({ baseline: cfg, draft: cfg });
                 })
                 .catch((e) => console.error("[SettingsPanel] Failed to fetch auto backup config:", e))
                 .finally(() => {
@@ -1021,11 +1025,11 @@ export default function SettingsPanel({ isOpen, onClose, activeTab: activeTabPro
         }
 
         // 15. Commit Auto Backup Config
-        const autoBackupDirty = isAutoBackupConfigDirty(baselineAutoBackupConfigRef.current, localAutoBackupConfig);
+        const autoBackupDirty = isAutoBackupConfigDirty(autoBackupSettings.baseline, localAutoBackupConfig);
         if (autoBackupDirty && localAutoBackupConfig) {
             try {
                 await saveAutoBackupConfig(localAutoBackupConfig);
-                baselineAutoBackupConfigRef.current = { ...localAutoBackupConfig };
+                recordAutoBackupSave(localAutoBackupConfig);
             } catch (e) {
                 console.error("[SettingsPanel] Failed to save Auto Backup config:", e);
                 saveErrors.push(getKokoroErrorMessage(e));
@@ -1074,7 +1078,7 @@ export default function SettingsPanel({ isOpen, onClose, activeTab: activeTabPro
             onVisionConfigChange?.(baselineVisionConfigRef.current);
         }
         setLocalJailbreakPrompt(baselineJailbreakPromptRef.current);
-        setLocalAutoBackupConfig(baselineAutoBackupConfigRef.current);
+        setAutoBackupSettings(current => ({ ...current, draft: current.baseline }));
         onClose();
     };
 
@@ -1347,10 +1351,11 @@ export default function SettingsPanel({ isOpen, onClose, activeTab: activeTabPro
                                     <BackupTab
                                         autoBackupConfig={localAutoBackupConfig}
                                         loading={isAutoBackupLoading}
-                                        onAutoBackupConfigChange={setLocalAutoBackupConfig}
-                                        onAutoBackupSaved={(cfg) => {
-                                            baselineAutoBackupConfigRef.current = cfg;
-                                        }}
+                                        onAutoBackupConfigChange={draft => setAutoBackupSettings(current => ({ ...current, draft }))}
+                                        savedAutoBackupConfig={autoBackupSettings.baseline}
+                                        onAutoBackupSaved={recordAutoBackupSave}
+                                        settingsWritePending={settingsWritePending}
+                                        runSettingsWrite={runSettingsWrite}
                                     />
                                 </div>
                             )}

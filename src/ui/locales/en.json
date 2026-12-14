@@ -1088,6 +1088,7 @@
             "auto_keep_prefix": "Keep backups from the last",
             "auto_keep_suffix": "days",
             "auto_run_now": "Backup Now",
+            "auto_save_first": "Save your changes before running a backup.",
             "auto_run_success": "Backup saved: {{path}}",
             "export_title": "EXPORT DATA",
             "export_desc": "Export all your data (conversations, memories, characters, configs) to a single backup file.",

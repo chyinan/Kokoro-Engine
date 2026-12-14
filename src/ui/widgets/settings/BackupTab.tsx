@@ -10,6 +10,7 @@ import { exportData, previewImport, importData, getAutoBackupConfig, saveAutoBac
 import type { ImportPreview, AutoBackupConfig, CharacterRecord } from '../../../lib/kokoro-bridge';
 import { migrateLegacyCharactersToSqlite } from '../../../lib/legacy-character-migration';
 import { sectionHeadingClasses, labelClasses } from '../../styles/settings-primitives';
+import { isAutoBackupConfigDirty } from '../settings-dirty-check';
 import { Select } from '../../../components/ui/select';
 import { backupCredentialWarningKey, buildManualExportOptions, type BackupResourceMode } from './backup-resource-options';
 import {
@@ -28,6 +29,9 @@ function formatBytes(bytes: number): string {
 
 export interface BackupTabProps {
     autoBackupConfig?: AutoBackupConfig | null;
+    savedAutoBackupConfig?: AutoBackupConfig | null;
+    settingsWritePending?: boolean;
+    runSettingsWrite?: (action: () => Promise<void>) => Promise<void>;
     loading?: boolean;
     onAutoBackupConfigChange?: (cfg: AutoBackupConfig) => void;
     onAutoBackupSaved?: (cfg: AutoBackupConfig) => void;
@@ -35,6 +39,9 @@ export interface BackupTabProps {
 
 export function BackupTab({
     autoBackupConfig,
+    savedAutoBackupConfig,
+    settingsWritePending = false,
+    runSettingsWrite = action => action(),
     loading = false,
     onAutoBackupConfigChange,
     onAutoBackupSaved,
@@ -88,33 +95,51 @@ export function BackupTab({
     const isControlledAutoBackup = autoBackupConfig !== undefined && autoBackupConfig !== null;
     const autoBackup = isControlledAutoBackup ? autoBackupConfig : internalAutoBackup;
 
+    // Run Now reads the saved configuration, not the draft shown in this tab.
+    const [internalSaved, setInternalSaved] = useState(autoBackupConfig);
+    const baseline = savedAutoBackupConfig === undefined ? internalSaved : savedAutoBackupConfig;
+    const dirty = isAutoBackupConfigDirty(baseline, autoBackup);
+
     const setAutoBackup = (update: AutoBackupConfig | ((prev: AutoBackupConfig) => AutoBackupConfig)) => {
         const next = typeof update === 'function' ? update(autoBackup) : update;
         setInternalAutoBackup(next);
+        setRunNowResult(null);
+        setAutoBackupSaved(false);
         onAutoBackupConfigChange?.(next);
     };
 
     const [autoBackupSaved, setAutoBackupSaved] = useState(false);
     const [autoBackupError, setAutoBackupError] = useState<string | null>(null);
+    const [saving, setSaving] = useState(false);
     const [runningNow, setRunningNow] = useState(false);
-    const [runNowResult, setRunNowResult] = useState<string | null>(null);
+    const busy = settingsWritePending || saving || runningNow;
+    const [runNowResult, setRunNowResult] = useState<{ path: string; config: AutoBackupConfig } | null>(null);
 
     useEffect(() => {
-        if (!isControlledAutoBackup) {
-            getAutoBackupConfig().then(setInternalAutoBackup).catch(() => {});
-        }
-    }, [isControlledAutoBackup]);
+        if (loading || isControlledAutoBackup) return;
+        let active = true;
+        getAutoBackupConfig().then(cfg => {
+            if (!active) return;
+            setInternalAutoBackup(cfg);
+            setInternalSaved(cfg);
+        }).catch(() => {});
+        return () => { active = false; };
+    }, [loading, isControlledAutoBackup]);
 
     const handleSaveAutoBackup = async () => {
+        setSaving(true);
         setAutoBackupError(null);
         setAutoBackupSaved(false);
         try {
             await saveAutoBackupConfig(autoBackup);
+            setInternalSaved(autoBackup);
             setAutoBackupSaved(true);
             onAutoBackupSaved?.(autoBackup);
             setTimeout(() => setAutoBackupSaved(false), 2000);
         } catch (e: any) {
             setAutoBackupError(typeof e === 'string' ? e : (e?.message ?? JSON.stringify(e)));
+        } finally {
+            setSaving(false);
         }
     };
 
@@ -131,7 +156,7 @@ export function BackupTab({
         setAutoBackupError(null);
         try {
             const path = await runAutoBackupNow();
-            setRunNowResult(path);
+            setRunNowResult({ path, config: autoBackup });
         } catch (e: any) {
             setAutoBackupError(typeof e === 'string' ? e : (e?.message ?? JSON.stringify(e)));
         } finally {
@@ -360,19 +385,20 @@ export function BackupTab({
                     {/* Save + Run Now */}
                     <div className="flex gap-2 pt-1">
                         <motion.button whileHover={{ scale: 1.02 }} whileTap={{ scale: 0.98 }}
-                            onClick={handleSaveAutoBackup}
+                            onClick={() => void runSettingsWrite(handleSaveAutoBackup)}
+                            disabled={busy}
                             className={clsx(
                                 "flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-heading font-semibold tracking-wider",
-                                "bg-[var(--color-accent)] text-black hover:bg-white transition-colors"
+                                "bg-[var(--color-accent)] text-black enabled:hover:bg-white transition-colors disabled:opacity-50"
                             )}>
-                            {autoBackupSaved ? <Check size={14} /> : <Clock size={14} />}
-                            {autoBackupSaved ? t('common.actions.saved') : t('common.actions.save')}
+                            {autoBackupSaved && !dirty ? <Check size={14} /> : <Clock size={14} />}
+                            {autoBackupSaved && !dirty ? t('common.actions.saved') : t('common.actions.save')}
                         </motion.button>
 
                         {autoBackup.enabled && autoBackup.backup_dir && (
                             <motion.button whileHover={{ scale: 1.02 }} whileTap={{ scale: 0.98 }}
-                                onClick={handleRunNow}
-                                disabled={runningNow}
+                                onClick={() => void runSettingsWrite(handleRunNow)}
+                                disabled={busy || dirty}
                                 className={clsx(
                                     "flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-heading font-semibold tracking-wider",
                                     "border border-[var(--color-border)] text-[var(--color-text-secondary)]",
@@ -385,10 +411,13 @@ export function BackupTab({
                         )}
                     </div>
 
-                    {runNowResult && (
+                    {dirty && autoBackup.enabled && autoBackup.backup_dir && (
+                        <p className="text-xs text-[var(--color-text-muted)]">{t('settings.backup.auto_save_first')}</p>
+                    )}
+                    {runNowResult && !isAutoBackupConfigDirty(runNowResult.config, autoBackup) && (
                         <div className="flex items-start gap-2 text-xs text-[var(--color-accent)]">
                             <Check size={14} className="mt-0.5 shrink-0" />
-                            <span>{t('settings.backup.auto_run_success', { path: runNowResult })}</span>
+                            <span>{t('settings.backup.auto_run_success', { path: runNowResult.path })}</span>
                         </div>
                     )}
                     {autoBackupError && (
