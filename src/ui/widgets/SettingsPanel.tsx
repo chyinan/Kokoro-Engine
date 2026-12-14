@@ -568,7 +568,7 @@ export default function SettingsPanel({ isOpen, onClose, activeTab: activeTabPro
     // Escape to close
     useEffect(() => {
         const handleKey = (e: KeyboardEvent) => {
-            if (e.key === "Escape") handleCancel();
+            if (e.key === "Escape" && !e.defaultPrevented && !e.isComposing && !e.repeat) handleCancel();
         };
         if (isOpen) {
             document.addEventListener("keydown", handleKey);

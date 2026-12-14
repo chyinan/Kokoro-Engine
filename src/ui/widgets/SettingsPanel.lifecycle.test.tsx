@@ -758,6 +758,42 @@ describe("SettingsPanel persona lifecycle and isolation", () => {
     expect(onCharacterRuntimeChange).toHaveBeenCalledTimes(2);
   });
 
+  it("dismisses the language menu on Escape before cancelling unsaved settings", async () => {
+    const onClose = vi.fn();
+    const baseline = { enabled: false, backup_dir: "", interval_days: 1, auto_cleanup: false, keep_days: 30 };
+    vi.mocked(getAutoBackupConfig).mockResolvedValueOnce(baseline).mockResolvedValueOnce(baseline);
+    await act(async () => root.render(createElement(SettingsPanel, {
+      isOpen: true, onClose, activeTab: "backup",
+      backgroundControls: { ...dummyBackgroundControls(), config: DEFAULT_BACKGROUND_CONFIG },
+      displayMode: "full", onDisplayModeChange: vi.fn(), customModelPath: null,
+      onCustomModelChange: vi.fn(), renderFps: 60, onRenderFpsChange: vi.fn(),
+      onActivateCharacter: vi.fn(), onCharacterRuntimeChange: vi.fn(),
+    })));
+    const enabled = container.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+    await act(async () => enabled.click());
+    expect(enabled.checked).toBe(true);
+    const language = Array.from(container.querySelectorAll("button")).find(b => b.textContent === "English")!;
+    language.focus();
+    await act(async () => language.click());
+    expect(document.getElementById("select-portal-root")).not.toBeNull();
+    const escape = (init: KeyboardEventInit = {}) => act(async () => {
+      language.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true, ...init }));
+    });
+    await escape({ isComposing: true });
+    expect(document.getElementById("select-portal-root")).not.toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
+    await escape();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(enabled.checked).toBe(true);
+    expect(document.getElementById("select-portal-root")).toBeNull();
+    expect(document.activeElement).toBe(language);
+    await escape({ repeat: true });
+    expect(onClose).not.toHaveBeenCalled();
+    await escape();
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(enabled.checked).toBe(false);
+  });
+
   it("header close button calls cancel and cleans up state", async () => {
     const onClose = vi.fn();
     await act(async () => {
