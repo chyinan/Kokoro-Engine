@@ -2,6 +2,7 @@
 import { chatReply } from "./__tests__/wire-fixtures";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ChatApplication, emptyChatView, type ChatTransport } from "./application";
+import * as bridge from "../kokoro-bridge";
 import type { ChatTurnSnapshot, ChatViewSnapshot, ChatViewVersion, StreamChatResponse } from "../kokoro-bridge";
 import { isActiveTurn, projectMessages, turnMatchesView } from "./projection";
 import { canSubmitApproval } from "./turn-state";
@@ -173,6 +174,33 @@ describe("UI-independent chat application", () => {
       expect(h.app.getSnapshot().messages[0]?.content).toBe("edited");
       expect(publish).toHaveBeenCalledTimes(2);
     } finally { stop(); }
+  });
+  it.each([false, true])("reconciles a failed switch after a failed full read (runtime busy: %s)", async busy => {
+    vi.useFakeTimers();
+    const h = harness();
+    h.set({ busy, revision: 2, history_revision: 4 });
+    const stop = h.app.subscribe(() => {});
+    const load = vi.spyOn(bridge, "loadConversation").mockRejectedValueOnce(new Error("switch failed"));
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      const old = deferred<ChatViewSnapshot | null>();
+      vi.mocked(h.io.read).mockReturnValueOnce(old.promise).mockRejectedValueOnce(new Error("read failed"));
+      const editing = h.app.refreshEditedHistory();
+      await expect(h.app.selectConversation("conversation-b")).rejects.toThrow();
+      old.resolve(h.app.getSnapshot());
+      // Scheduling a retry does not mean the pending edit refresh published rows.
+      expect(await editing).toBe(false);
+      // The backend version did not change. A conditional poll would return null.
+      await vi.advanceTimersByTimeAsync(750);
+      expect(h.app.getSnapshot()).toMatchObject({ conversation_id: "conversation-a", busy });
+      expect(h.io.read).toHaveBeenLastCalledWith(undefined);
+      await vi.advanceTimersByTimeAsync(750);
+      expect(h.io.read).toHaveBeenLastCalledWith({ revision: 2, history_revision: 4, generation: 1, busy });
+      expect(load).toHaveBeenCalledOnce();
+    } finally {
+      load.mockRestore();
+      stop();
+    }
   });
   it("an explicit refresh does not wait on or accept a stale conditional poll", async () => {
     vi.useFakeTimers();

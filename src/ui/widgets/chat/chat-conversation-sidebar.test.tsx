@@ -5,7 +5,8 @@ import { act, createElement, forwardRef } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import ConversationSidebar from "../ConversationSidebar";
-import { listConversations, deleteConversation } from "../../../lib/kokoro-bridge";
+import { deferred } from "../../../lib/chat/__tests__/harness";
+import { listConversations, deleteConversation, updateConversationState } from "../../../lib/kokoro-bridge";
 import type { Conversation } from "../../../lib/kokoro-bridge";
 
 vi.mock("framer-motion", () => ({
@@ -68,13 +69,15 @@ describe("ConversationSidebar", () => {
         onClose = vi.fn(),
         activeConversationId: string | null = null,
         onSelectConversation = vi.fn(async () => undefined),
+        characterId = "char-1",
+        open = true,
     ) => {
         await act(async () => {
             root.render(
                 createElement(ConversationSidebar, {
-                    open: true,
+                    open,
                     onClose,
-                    characterId: "char-1",
+                    characterId,
                     activeConversationId,
                     onStartEmptyConversation: vi.fn(),
                     onSelectConversation,
@@ -154,6 +157,77 @@ describe("ConversationSidebar", () => {
             expect(drawer?.className).toContain("bg-[var(--color-bg-surface)]");
             expect(drawer?.className).not.toContain("bg-[var(--color-bg-secondary)]");
             expect(drawer?.className).not.toContain("backdrop-blur-md");
+        });
+    });
+
+    describe("drawer lifetime", () => {
+        const other = { ...sampleConversation, character_id: "char-2", id: "conv-2", title: "Second character" };
+        const show = (characterId: string, open = true) =>
+            renderSidebar(undefined, null, undefined, characterId, open);
+
+        it("ignores a late list after closing and opening history for another character", async () => {
+            const first = deferred<Conversation[]>();
+            vi.mocked(listConversations).mockReturnValueOnce(first.promise).mockResolvedValueOnce([other]);
+            await show("char-1");
+            await show("char-1", false);
+            await show("char-2");
+            expect(container.textContent).toContain(other.title);
+            await act(async () => first.resolve([sampleConversation]));
+            expect(container.textContent).toContain(other.title);
+            expect(container.textContent).not.toContain(sampleConversation.title);
+        });
+
+        it.each([false, true])("discards an unconfirmed deletion on character change (close first: %s)", async close => {
+            vi.mocked(listConversations).mockResolvedValueOnce([sampleConversation]).mockResolvedValueOnce([other]);
+            await show("char-1");
+            await act(async () => container.querySelector<HTMLButtonElement>('button[title="chat.history.delete"]')!.click());
+            expect(container.textContent).toContain("chat.history.confirmDelete");
+            if (close) await show("char-1", false);
+            await show("char-2");
+            expect(container.textContent).toContain(other.title);
+            expect(container.textContent).not.toContain("chat.history.confirmDelete");
+            expect(deleteConversation).not.toHaveBeenCalled();
+        });
+
+        it("does not let a late pin completion start another read for a closed drawer", async () => {
+            const pin = deferred<void>();
+            vi.mocked(updateConversationState).mockReturnValueOnce(pin.promise);
+            vi.mocked(listConversations).mockResolvedValueOnce([sampleConversation]).mockResolvedValueOnce([other]);
+            await show("char-1");
+            await act(async () => container.querySelector<HTMLButtonElement>('button[title="chat.history.pin"]')!.click());
+            expect(updateConversationState).toHaveBeenCalledOnce();
+            await show("char-2");
+            await act(async () => pin.resolve());
+            expect(listConversations).toHaveBeenCalledTimes(2);
+            expect(container.textContent).toContain(other.title);
+        });
+
+        it("keeps the latest list when two refreshes finish in reverse order", async () => {
+            const old = deferred<Conversation[]>();
+            const current = { ...sampleConversation, title: "Latest title" };
+            vi.mocked(listConversations).mockResolvedValueOnce([sampleConversation])
+                .mockReturnValueOnce(old.promise).mockResolvedValueOnce([current]);
+            await show("char-1");
+            const pin = container.querySelector<HTMLButtonElement>('button[title="chat.history.pin"]')!;
+            await act(async () => pin.click());
+            await act(async () => pin.click());
+            expect(container.textContent).toContain(current.title);
+            await act(async () => old.resolve([sampleConversation]));
+            expect(container.textContent).toContain(current.title);
+        });
+
+        it("does not close a reopened drawer when its previous selection finishes", async () => {
+            const selected = deferred<undefined>();
+            vi.mocked(listConversations).mockResolvedValue([sampleConversation]);
+            const onClose = vi.fn();
+            const select = vi.fn(() => selected.promise);
+            await renderSidebar(onClose, null, select);
+            await act(async () => container.querySelector<HTMLElement>(".group")!.click());
+            expect(select).toHaveBeenCalledWith(sampleConversation.id);
+            await show("char-1", false);
+            await renderSidebar(onClose);
+            await act(async () => selected.resolve(undefined));
+            expect(onClose).not.toHaveBeenCalled();
         });
     });
 
