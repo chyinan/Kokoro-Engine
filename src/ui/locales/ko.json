@@ -1214,6 +1214,8 @@
             "newChat": "새 대화",
             "delete": "대화 삭제",
             "rename": "이름 변경",
+            "loading": "대화 기록을 불러오는 중…",
+            "loadFailed": "대화 기록을 불러오지 못했습니다.",
             "empty": "대화 기록이 없습니다",
             "confirmDelete": "이 대화를 삭제하시겠습니까?",
             "pinned": "고정됨",

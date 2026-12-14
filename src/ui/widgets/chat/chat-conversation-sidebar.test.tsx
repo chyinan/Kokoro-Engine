@@ -56,6 +56,7 @@ describe("ConversationSidebar", () => {
 
     beforeEach(() => {
         vi.clearAllMocks();
+        vi.mocked(listConversations).mockReset();
         container = document.createElement("div");
         document.body.appendChild(container);
         root = createRoot(container);
@@ -164,6 +165,44 @@ describe("ConversationSidebar", () => {
         const other = { ...sampleConversation, character_id: "char-2", id: "conv-2", title: "Second character" };
         const show = (characterId: string, open = true) =>
             renderSidebar(undefined, null, undefined, characterId, open);
+
+        it("only reports empty history after a successful read and retries in place", async () => {
+            const first = deferred<Conversation[]>();
+            const retry = deferred<Conversation[]>();
+            vi.mocked(listConversations).mockReturnValueOnce(first.promise).mockReturnValueOnce(retry.promise);
+            await show("char-1");
+            expect(container.textContent).toContain("chat.history.loading");
+            expect(container.textContent).not.toContain("chat.history.empty");
+            await act(async () => first.reject(new Error("list failed")));
+            expect(container.textContent).toContain("chat.history.loadFailed");
+            expect(container.textContent).not.toContain("chat.history.empty");
+            await act(async () => container.querySelector<HTMLButtonElement>('[role="alert"] button')!.click());
+            expect(listConversations).toHaveBeenCalledTimes(2);
+            expect(listConversations).toHaveBeenLastCalledWith("char-1");
+            expect(container.querySelector('[role="alert"]')).toBeNull();
+            expect(container.textContent).toContain("chat.history.loading");
+            await act(async () => retry.resolve([]));
+            expect(container.textContent).toContain("chat.history.empty");
+            expect(container.textContent).not.toContain("chat.history.loading");
+        });
+
+        it("keeps visible history on refresh failure and ignores a late failure after switching", async () => {
+            const retry = deferred<Conversation[]>();
+            vi.mocked(listConversations).mockResolvedValueOnce([sampleConversation])
+                .mockRejectedValueOnce(new Error("refresh failed")).mockReturnValueOnce(retry.promise)
+                .mockResolvedValueOnce([other]);
+            await show("char-1");
+            await act(async () => container.querySelector<HTMLButtonElement>('button[title="chat.history.pin"]')!.click());
+            expect(updateConversationState).toHaveResolvedTimes(1);
+            expect(container.textContent).toContain(sampleConversation.title);
+            expect(container.textContent).toContain("chat.history.loadFailed");
+            await act(async () => container.querySelector<HTMLButtonElement>('[role="alert"] button')!.click());
+            await show("char-2");
+            await act(async () => retry.reject(new Error("stale read")));
+            expect(container.textContent).toContain(other.title);
+            expect(container.textContent).not.toContain(sampleConversation.title);
+            expect(container.querySelector('[role="alert"]')).toBeNull();
+        });
 
         it("ignores a late list after closing and opening history for another character", async () => {
             const first = deferred<Conversation[]>();
