@@ -56,9 +56,6 @@ export function useWakeWord({ wakeWord = "", enabled, mode = "wake_word", onWake
         modeRef.current = mode;
     }, [mode]);
     useEffect(() => {
-        enabledRef.current = enabled;
-    }, [enabled]);
-    useEffect(() => {
         onWakeWordDetectedRef.current = onWakeWordDetected;
     }, [onWakeWordDetected]);
 
@@ -130,30 +127,21 @@ export function useWakeWord({ wakeWord = "", enabled, mode = "wake_word", onWake
         }
     }, [cleanupWebCapture, forceStopNativeCapture]);
 
-    const triggerWakeWordDetected = useCallback(async (text?: string, owner?: number) => {
-        if (owner !== undefined && owner !== startOwnerRef.current) {
-            return;
-        }
-        if (detectionInFlightRef.current) {
-            return;
-        }
+    const triggerWakeWordDetected = useCallback(async (text: string | undefined, owner: number) => {
+        // Stopping capture doesn't replace the owner when listening is disabled
+        // or unmounted. Recheck both the lifecycle and the owner after each wait.
+        const current = () => enabledRef.current && owner === startOwnerRef.current;
+        if (!current() || detectionInFlightRef.current) return;
 
         detectionInFlightRef.current = true;
         try {
             await stopRef.current?.();
-            if (owner !== undefined && owner !== startOwnerRef.current) {
-                return;
-            }
-            onWakeWordDetectedRef.current(text);
+            if (current()) onWakeWordDetectedRef.current(text);
         } finally {
             detectionInFlightRef.current = false;
-            if (
-                (owner === undefined || owner === startOwnerRef.current)
-                && modeRef.current === "speech"
-                && enabledRef.current
-            ) {
+            if (current() && modeRef.current === "speech") {
                 setTimeout(() => {
-                    void startRef.current?.();
+                    if (current()) void startRef.current?.();
                 }, 0);
             }
         }
@@ -416,16 +404,18 @@ export function useWakeWord({ wakeWord = "", enabled, mode = "wake_word", onWake
     }, [stop]);
 
     useEffect(() => {
-        if (enabled && (mode === "speech" || wakeWord.trim())) {
+        enabledRef.current = enabled && (mode === "speech" || wakeWord.trim().length > 0);
+        if (enabledRef.current) {
             void start();
         } else {
             void stop();
         }
 
         return () => {
+            enabledRef.current = false;
             void stop();
         };
-    }, [enabled, start, stop, wakeWord]);
+    }, [enabled, mode, start, stop, wakeWord]);
 
     return { stop };
 }
