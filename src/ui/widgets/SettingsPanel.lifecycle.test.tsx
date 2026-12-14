@@ -341,6 +341,87 @@ describe("SettingsPanel persona lifecycle and isolation", () => {
     return act(async () => botButton(label).click());
   }
 
+  const anna = { name: "Anna", path: "Anna/Anna.model3.json" };
+  const beta = { name: "Beta", path: "Beta/Beta.model3.json" };
+  const renamed = { name: "New", path: "New/Anna.model3.json" };
+
+  async function openModels(initial: string, command: (name: string) => Promise<unknown>) {
+    const write = vi.fn(async () => undefined);
+    vi.mocked(invoke).mockImplementation(async (name, args) => {
+      if (name === "get_live2d_model_profile") return {
+        model_path: (args as { modelPath: string }).modelPath, version: 3, available_expressions: [],
+        available_motion_groups: {}, available_hit_areas: [], semantic_cue_map: {}, cue_map: {},
+      };
+      return command(name);
+    });
+    await act(async () => root.render(createElement(SettingsPanel, {
+      isOpen: true, onClose: vi.fn(), activeTab: "model",
+      backgroundControls: { ...dummyBackgroundControls(), config: DEFAULT_BACKGROUND_CONFIG },
+      displayMode: "full", onDisplayModeChange: vi.fn(), customModelPath: initial,
+      onCustomModelChange: vi.fn(), renderFps: 60, onRenderFpsChange: vi.fn(),
+      onActivateCharacter: vi.fn(), onCharacterRuntimeChange: write,
+    })));
+    return write;
+  }
+
+  it.each([
+    ["delete", anna, beta, beta.path],
+    ["rename", anna, beta, beta.path],
+    ["delete", beta, anna, null],
+    ["rename", beta, anna, renamed.path],
+  ] as const)("applies a delayed %s to the latest model selection (%o → %o)", async (action, initial, choice, expected) => {
+    let models = [anna, beta];
+    let finish!: () => void;
+    const pending = new Promise<void>(resolve => { finish = resolve; });
+    const write = await openModels(initial.path, async name => {
+      if (name === "list_live2d_models") return models;
+      if (name === action + "_live2d_model") {
+        await pending;
+        models = action === "rename" ? [beta, renamed] : [beta];
+        return action === "rename" ? renamed.path : null;
+      }
+    });
+    const prompt = vi.spyOn(window, "prompt").mockReturnValue("New");
+    try {
+      const title = action === "delete" ? "Delete Anna" : "common.actions.rename";
+      await act(async () => container.querySelector<HTMLButtonElement>(`button[title="${title}"]`)!.click());
+      expect(vi.mocked(invoke).mock.calls.some(([name]) => name === action + "_live2d_model")).toBe(true);
+      const button = [...container.querySelectorAll("button")].find(el => el.textContent?.startsWith(choice.name))!;
+      expect(button.disabled).toBe(false);
+      await act(async () => button.click());
+      await act(async () => finish());
+      await saveSettings();
+      expect(write).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ live2dModel: expected }));
+    } finally {
+      prompt.mockRestore();
+    }
+  });
+
+  it("does not let an older refresh restore a deleted model", async () => {
+    let release!: () => void;
+    const original = new Promise<void>(resolve => { release = resolve; });
+    let scans = 0;
+    await openModels(beta.path, async name => {
+      if (name === "list_live2d_models") {
+        const scan = ++scans;
+        if (scan === 2) await original;
+        return scan === 3 ? [beta] : [anna, beta];
+      }
+    });
+    const remove = () => container.querySelector<HTMLButtonElement>('button[title="Delete Anna"]');
+    await act(async () => container.querySelector<HTMLButtonElement>('button[title="Refresh model list"]')!.click());
+    await act(async () => remove()!.click());
+    expect(scans).toBe(3);
+    // Wait for the old card's exit animation, not just the scan's completion.
+    for (let i = 0; i < 60 && remove(); i++) {
+      await act(async () => { await new Promise(requestAnimationFrame); });
+    }
+    expect(remove()).toBeNull();
+    await act(async () => release());
+    expect(remove()).toBeNull();
+    expect(container.textContent).toContain("Beta");
+  });
+
   async function beginBotConflictConfirmation() {
     let finishRead!: (config: BotConfig) => void;
     vi.mocked(getBotConfig).mockReturnValueOnce(new Promise(resolve => { finishRead = resolve; }));

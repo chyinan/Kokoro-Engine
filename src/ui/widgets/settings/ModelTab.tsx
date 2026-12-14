@@ -90,6 +90,12 @@ export default function ModelTab({
     const [isExporting, setIsExporting] = useState(false);
     const [models, setModels] = useState<Live2dModelInfo[]>([]);
     const [isLoadingModels, setIsLoadingModels] = useState(false);
+    const listRevision = useRef(0);
+    const selectedPath = useRef(customModelPath);
+    useLayoutEffect(() => {
+        selectedPath.current = customModelPath;
+        return () => { selectedPath.current = null; };
+    }, [customModelPath]);
     const [showBuiltin, setShowBuiltin] = useState(
         () => localStorage.getItem("modelTab.showBuiltin") !== "false"
     );
@@ -140,14 +146,16 @@ export default function ModelTab({
     }, [effectiveModelPath]);
 
     const fetchModels = async () => {
+        // Imports and edits may start a new scan while a manual refresh is pending.
+        const revision = ++listRevision.current;
         setIsLoadingModels(true);
         try {
             const list = await listLive2dModels();
-            setModels(list);
+            if (revision === listRevision.current) setModels(list);
         } catch (e) {
             console.error("Failed to list Live2D models:", e);
         } finally {
-            setIsLoadingModels(false);
+            if (revision === listRevision.current) setIsLoadingModels(false);
         }
     };
 
@@ -197,7 +205,7 @@ export default function ModelTab({
         try {
             await deleteLive2dModel(modelName);
             // If we deleted the currently active model, switch to default
-            if (customModelPath === modelPath) {
+            if (selectedPath.current === modelPath) {
                 onCustomModelPathChange(null);
             }
             // Refresh list
@@ -212,7 +220,7 @@ export default function ModelTab({
         if (!nextName || nextName.trim() === model.name) return;
         try {
             const nextPath = await renameLive2dModel(model.path, nextName);
-            if (customModelPath === model.path) {
+            if (selectedPath.current === model.path) {
                 onCustomModelPathChange(nextPath);
             }
             await fetchModels();
