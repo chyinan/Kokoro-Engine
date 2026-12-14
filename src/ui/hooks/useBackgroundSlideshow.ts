@@ -172,31 +172,34 @@ export function useBackgroundSlideshow() {
 
     // Remove a single image
     const removeImage = useCallback(async (index: number) => {
-        const currentImages = storedImagesRef.current;
-        const item = currentImages[index];
+        const item = storedImagesRef.current[index];
         if (!item) {
             throw new Error(`Image not found at index ${index}`);
         }
 
         try {
             await db.deleteImage(item.id);
+            // Other removals may have completed while IndexedDB was busy.
+            const currentImages = storedImagesRef.current;
+            const removedIndex = currentImages.findIndex(image => image.id === item.id);
+            if (removedIndex < 0) return;
             URL.revokeObjectURL(item.url);
 
-            const remainingImages = currentImages.filter((_, i) => i !== index);
+            const remainingImages = currentImages.filter((_, i) => i !== removedIndex);
             storedImagesRef.current = remainingImages;
             setStoredImages(remainingImages);
 
             const wasCurrent = currentUrlRef.current === item.url;
             let nextIndex = indexRef.current;
             if (remainingImages.length === 0) {
-                nextIndex = 0;
+                indexRef.current = 0;
                 setCurrentIndex(0);
                 currentUrlRef.current = null;
                 setCurrentUrl(null);
             } else {
                 if (wasCurrent) {
-                    nextIndex = Math.min(index, remainingImages.length - 1);
-                } else if (index < nextIndex) {
+                    nextIndex = Math.min(removedIndex, remainingImages.length - 1);
+                } else if (removedIndex < nextIndex) {
                     nextIndex -= 1;
                 }
                 indexRef.current = nextIndex;
@@ -207,7 +210,7 @@ export function useBackgroundSlideshow() {
                 }
             }
 
-            if (currentImages.length <= 1) {
+            if (remainingImages.length === 0) {
                 setConfigState(prev => {
                     const next = normalizeBackgroundConfigForImageCount(prev, 0);
                     if (next === prev) return prev;
@@ -219,7 +222,7 @@ export function useBackgroundSlideshow() {
             console.error("Failed to delete image:", e);
             throw e;
         }
-    }, [storedImages]);
+    }, []);
 
     // Clear all images
     const clearImages = useCallback(async () => {

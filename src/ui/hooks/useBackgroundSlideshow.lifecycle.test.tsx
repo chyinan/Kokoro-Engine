@@ -5,6 +5,9 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useBackgroundSlideshow } from "./useBackgroundSlideshow";
 import { db } from "../../lib/db";
+import BackgroundTab from "../widgets/settings/BackgroundTab";
+
+vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 
 vi.mock("../../lib/db", () => ({ db: { getAllImages: vi.fn(), deleteImage: vi.fn(), addImage: vi.fn(), clearAll: vi.fn() } }));
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -46,6 +49,72 @@ describe("background image lifecycle", () => {
     expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:image-1");
     expect(state.images).toEqual(["blob:image-2"]);
     expect(state.currentUrl).toBe("blob:image-2");
+  });
+
+  function Library() {
+    state = useBackgroundSlideshow();
+    return <BackgroundTab bgConfig={state.config} onBgConfigChange={state.setConfig} backgroundControls={state} />;
+  }
+
+  it.each([[1, 2], [2, 1]])("keeps both removals when deletes finish in order %i, %i", async (first, second) => {
+    localStorage.setItem("kokoro_bg_config", JSON.stringify({ mode: "slideshow" }));
+    const complete = new Map<number, () => void>();
+    vi.mocked(db.deleteImage).mockImplementation(id => new Promise(resolve => complete.set(id, resolve)));
+    await act(async () => root.render(<Library />));
+    const buttons = container.querySelectorAll<HTMLButtonElement>('button[aria-label="Remove image"]');
+    await act(async () => buttons[0].click());
+    await act(async () => buttons[1].click());
+    expect([...complete.keys()]).toEqual([1, 2]);
+    expect(state.imageCount).toBe(2);
+
+    await act(async () => complete.get(first)!());
+    expect(state.currentUrl).toBe(`blob:image-${second}`);
+    await act(async () => complete.get(second)!());
+    expect(state.images).toEqual([]);
+    expect(container.querySelectorAll("img")).toHaveLength(0);
+    expect(state.currentUrl).toBe("/backgrounds/default-cozy-room.png");
+    expect(state.currentIndex).toBe(0);
+    expect(URL.revokeObjectURL).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(localStorage.getItem("kokoro_bg_config")!).mode).toBe("static");
+
+    vi.mocked(db.getAllImages).mockResolvedValueOnce([]);
+    await act(async () => root.render(null));
+    await act(async () => root.render(<Library />));
+    expect(state.imageCount).toBe(0);
+    expect(state.config.mode).toBe("static");
+  });
+
+  it("tracks the displayed image as two earlier thumbnails disappear", async () => {
+    vi.mocked(db.getAllImages).mockResolvedValueOnce([1, 2, 3].map(id => ({
+      id, blob: new Blob([String(id)]), created: id,
+    })));
+    await act(async () => root.render(<Harness />));
+    act(() => state.nextImage());
+    act(() => state.nextImage());
+    expect(state.currentUrl).toBe("blob:image-3");
+    await act(async () => { await Promise.all([state.removeImage(0), state.removeImage(1)]); });
+    expect(state.images).toEqual(["blob:image-3"]);
+    expect(state.currentUrl).toBe("blob:image-3");
+    expect(state.currentIndex).toBe(0);
+  });
+
+  it("keeps the failed image live when a concurrent removal succeeds", async () => {
+    let finish!: () => void;
+    vi.mocked(db.deleteImage)
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+      .mockRejectedValueOnce(new Error("delete failed"));
+    await act(async () => root.render(<Harness />));
+    const pending = state.removeImage(0);
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await expect(state.removeImage(1)).rejects.toThrow("delete failed");
+    } finally {
+      error.mockRestore();
+    }
+    await act(async () => { finish(); await pending; });
+    expect(state.images).toEqual(["blob:image-2"]);
+    expect(state.currentUrl).toBe("blob:image-2");
+    expect(URL.revokeObjectURL).not.toHaveBeenCalledWith("blob:image-2");
   });
 
   it("releases all loaded object URLs when the hook unmounts", async () => {
