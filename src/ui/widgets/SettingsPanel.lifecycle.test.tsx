@@ -1426,6 +1426,61 @@ describe("SettingsPanel persona lifecycle and isolation", () => {
     setItemSpy.mockRestore();
   });
 
+  it.each(["before", "after", "edited"] as const)(
+    "keeps a completed STT write when the reopened panel reads the old snapshot (%s)",
+    async phase => {
+      const before: SttConfig = {
+        active_provider: "browser", providers: [{ id: "browser", provider_type: "browser", enabled: true }],
+        auto_send: false, language: "en", continuous_listening: false, wake_word_enabled: false,
+      };
+      let finishWrite!: () => void;
+      vi.mocked(saveSttConfig).mockImplementationOnce(() => new Promise<void>(resolve => { finishWrite = resolve; }));
+      vi.mocked(getSttConfig).mockResolvedValueOnce(before);
+      const props = {
+        onClose: vi.fn(), activeTab: "stt" as const, sttConfig: before,
+        activeCharacterId: char1.id, characters: [char1, char2],
+        backgroundControls: { ...dummyBackgroundControls(), config: DEFAULT_BACKGROUND_CONFIG },
+        displayMode: "full" as const, onDisplayModeChange: vi.fn(), customModelPath: null,
+        onCustomModelChange: vi.fn(), renderFps: 60, onRenderFpsChange: vi.fn(),
+        onActivateCharacter: vi.fn(), onCharacterRuntimeChange: vi.fn(),
+      };
+      const render = (isOpen: boolean) => act(async () => root.render(createElement(SettingsPanel, { ...props, isOpen })));
+      const toggle = (key: "continuous_listening" | "auto_send") => Array.from(container.querySelectorAll("button"))
+        .find(button => button.parentElement?.textContent?.includes("settings.stt." + key + ".title"))!;
+      const on = (key: "continuous_listening" | "auto_send") => toggle(key).classList.contains("bg-[var(--color-accent)]");
+
+      await render(true);
+      await act(async () => toggle("continuous_listening").click());
+      await saveSettings();
+      expect(saveSttConfig).toHaveBeenCalledExactlyOnceWith({ ...before, continuous_listening: true });
+      await act(async () => container.querySelector<HTMLButtonElement>('[data-onboarding-id="settings-close-button"]')!.click());
+      await render(false);
+
+      let finishRead!: (value: SttConfig) => void;
+      if (phase === "after") {
+        vi.mocked(getSttConfig).mockImplementationOnce(() => new Promise(resolve => { finishRead = resolve; }));
+      } else {
+        vi.mocked(getSttConfig).mockResolvedValueOnce(before);
+      }
+      await render(true);
+      if (phase === "edited") await act(async () => toggle("auto_send").click());
+      await act(async () => finishWrite());
+      if (phase === "after") await act(async () => finishRead(before));
+
+      expect(localStorage.getItem("kokoro_stt_continuous_listening")).toBe("true");
+      expect(on("continuous_listening")).toBe(true);
+      if (phase === "edited") expect(on("auto_send")).toBe(true);
+      await saveSettings();
+      if (phase === "edited") {
+        expect(saveSttConfig).toHaveBeenCalledTimes(2);
+        expect(saveSttConfig).toHaveBeenLastCalledWith({ ...before, continuous_listening: true, auto_send: true });
+      } else {
+        expect(saveSttConfig).toHaveBeenCalledTimes(1);
+      }
+      expect(localStorage.getItem("kokoro_stt_continuous_listening")).toBe("true");
+    },
+  );
+
   it("STT backend save failure prevents localStorage pollution, baseline update, and event dispatch; Cancel restores baseline", async () => {
     const setItemSpy = vi.spyOn(Storage.prototype, "setItem");
     const dispatchSpy = vi.spyOn(window, "dispatchEvent");

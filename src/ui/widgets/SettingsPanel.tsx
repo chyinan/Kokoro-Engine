@@ -288,6 +288,7 @@ export default function SettingsPanel({ isOpen, onClose, activeTab: activeTabPro
     const writeRevisionRef = useRef(0);
     const previousActiveCharacterIdRef = useRef(activeCharacterId);
     const ttsRefreshRevisionRef = useRef(0);
+    const sttCommitRevisionRef = useRef(0);
     const botRefreshRevisionRef = useRef(0);
     const pendingRuntimePersonaRef = useRef<{ characterId: string; persona: string } | null>(null);
 
@@ -602,6 +603,7 @@ export default function SettingsPanel({ isOpen, onClose, activeTab: activeTabPro
     const fetchData = async (explicitRevision?: number | unknown) => {
         const sessionRevision = typeof explicitRevision === "number" ? explicitRevision : openRevisionRef.current;
         const refreshRevision = ++ttsRefreshRevisionRef.current;
+        const sttRevision = sttCommitRevisionRef.current;
         setIsTtsLoading(true);
         try {
             const [providers, voices, ttsConfig, sttConfig] = await Promise.all([
@@ -615,8 +617,10 @@ export default function SettingsPanel({ isOpen, onClose, activeTab: activeTabPro
             setTtsVoices(voices);
             setLocalTtsConfig(ttsConfig);
             baselineTtsConfigRef.current = ttsConfig;
-            setLocalSttConfig(sttConfig);
-            baselineSttConfigRef.current = sttConfig;
+            if (sttCommitRevisionRef.current === sttRevision) {
+                setLocalSttConfig(sttConfig);
+                baselineSttConfigRef.current = sttConfig;
+            }
         } catch (e) {
             console.error("[SettingsPanel] Failed to fetch data:", e);
         } finally {
@@ -745,6 +749,8 @@ export default function SettingsPanel({ isOpen, onClose, activeTab: activeTabPro
         const saveErrors: string[] = [];
         let botSaveFailed = false;
         const saveRevision = writeRevisionRef.current;
+        const saveOpenRevision = openRevisionRef.current;
+        const saveRefreshRevision = ttsRefreshRevisionRef.current;
         const saveCharacterId = activeCharacterIdRef.current;
         const isSaveSessionCurrent = () =>
             writeRevisionRef.current === saveRevision
@@ -831,7 +837,21 @@ export default function SettingsPanel({ isOpen, onClose, activeTab: activeTabPro
                 writeBooleanSetting(APP_SETTING_KEYS.sttContinuousListening, localSttConfig.continuous_listening);
                 writeBooleanSetting(APP_SETTING_KEYS.wakeWordEnabled, localSttConfig.wake_word_enabled);
                 writeStringSetting(APP_SETTING_KEYS.wakeWord, localSttConfig.wake_word || "");
+                const previousBaseline = baselineSttConfigRef.current;
                 baselineSttConfigRef.current = { ...localSttConfig };
+                sttCommitRevisionRef.current += 1;
+                if (saveOpenRevision !== openRevisionRef.current || saveRefreshRevision !== ttsRefreshRevisionRef.current) {
+                    // Rebase only actual edits from a newer panel over this
+                    // successful save, not the rest of its old snapshot.
+                    setLocalSttConfig(current => {
+                        if (!current || !previousBaseline) return localSttConfig;
+                        const fields = Object.keys({ ...previousBaseline, ...current }) as (keyof SttConfig)[];
+                        const edits = Object.fromEntries(fields
+                            .filter(key => JSON.stringify(previousBaseline[key]) !== JSON.stringify(current[key]))
+                            .map(key => [key, current[key]]));
+                        return { ...localSttConfig, ...edits };
+                    });
+                }
             }
             if (voiceInterruptDirty) {
                 writeBooleanSetting(APP_SETTING_KEYS.voiceInterrupt, voiceInterrupt);
