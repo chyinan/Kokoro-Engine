@@ -21,11 +21,13 @@ type DetectionMode = "wake_word" | "speech";
 export interface WakeWordOptions {
     wakeWord?: string;
     enabled: boolean;
+    /** Restart capture when the chat selection changes, even if listening stayed enabled. */
+    sessionGeneration?: number;
     mode?: DetectionMode;
     onWakeWordDetected: (text?: string) => void;
 }
 
-export function useWakeWord({ wakeWord = "", enabled, mode = "wake_word", onWakeWordDetected }: WakeWordOptions) {
+export function useWakeWord({ wakeWord = "", enabled, mode = "wake_word", sessionGeneration, onWakeWordDetected }: WakeWordOptions) {
     const audioContextRef = useRef<AudioContext | null>(null);
     const mediaStreamRef = useRef<MediaStream | null>(null);
     const processorRef = useRef<ScriptProcessorNode | null>(null);
@@ -34,7 +36,7 @@ export function useWakeWord({ wakeWord = "", enabled, mode = "wake_word", onWake
     const nativeErrorUnlisten = useRef<UnlistenFn | null>(null);
     const transportRef = useRef<WakeWordTransport | null>(null);
     const isRunningRef = useRef(false);
-    const detectionInFlightRef = useRef(false);
+    const detectionOwnerRef = useRef<number | null>(null);
     const captureGenerationRef = useRef(0);
     const startOwnerRef = useRef(0);
     const enabledRef = useRef(enabled);
@@ -63,14 +65,14 @@ export function useWakeWord({ wakeWord = "", enabled, mode = "wake_word", onWake
         mediaStreamRef.current?.getTracks().forEach((track) => track.stop());
         sourceRef.current?.disconnect();
         processorRef.current?.disconnect();
-        if (audioContextRef.current) {
-            await audioContextRef.current.close();
-        }
+        const context = audioContextRef.current;
 
         mediaStreamRef.current = null;
         sourceRef.current = null;
         processorRef.current = null;
         audioContextRef.current = null;
+        // A new session can start before the old context finishes closing.
+        if (context) await context.close();
     }, []);
 
     const cleanupNativeCapture = useCallback(async () => {
@@ -131,14 +133,14 @@ export function useWakeWord({ wakeWord = "", enabled, mode = "wake_word", onWake
         // Stopping capture doesn't replace the owner when listening is disabled
         // or unmounted. Recheck both the lifecycle and the owner after each wait.
         const current = () => enabledRef.current && owner === startOwnerRef.current;
-        if (!current() || detectionInFlightRef.current) return;
+        if (!current() || detectionOwnerRef.current === owner) return;
 
-        detectionInFlightRef.current = true;
+        detectionOwnerRef.current = owner;
         try {
             await stopRef.current?.();
             if (current()) onWakeWordDetectedRef.current(text);
         } finally {
-            detectionInFlightRef.current = false;
+            if (detectionOwnerRef.current === owner) detectionOwnerRef.current = null;
             if (current() && modeRef.current === "speech") {
                 setTimeout(() => {
                     if (current()) void startRef.current?.();
@@ -415,7 +417,7 @@ export function useWakeWord({ wakeWord = "", enabled, mode = "wake_word", onWake
             enabledRef.current = false;
             void stop();
         };
-    }, [enabled, mode, start, stop, wakeWord]);
+    }, [enabled, mode, sessionGeneration, start, stop, wakeWord]);
 
     return { stop };
 }
