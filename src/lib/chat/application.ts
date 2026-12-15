@@ -230,11 +230,12 @@ export class ChatApplication {
     const result = this.beginMutation(operation);
     try { return await result; } finally {
       this.mutation = null;
-      // History and selection changes do not advance the journal revision.
-      // Until a full read succeeds, the local busy projection cannot be reconciled
-      // by an unchanged-version (null) response. Let the next poll retry the read.
+      // Keep the command result separate from refreshing its projection. Until a
+      // full read succeeds, the next poll must not use an unchanged-version response.
       this.needsFullRead = true;
-      await this.startRead(undefined, true);
+      await this.startRead(undefined, true).catch(() => {
+        console.warn("[Chat] History refresh after mutation failed; will retry on poll");
+      });
     }
   }
   async clear(confirmed?: ChatViewSnapshot) {

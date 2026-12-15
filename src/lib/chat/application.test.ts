@@ -186,7 +186,7 @@ describe("UI-independent chat application", () => {
       const old = deferred<ChatViewSnapshot | null>();
       vi.mocked(h.io.read).mockReturnValueOnce(old.promise).mockRejectedValueOnce(new Error("read failed"));
       const editing = h.app.refreshEditedHistory();
-      await expect(h.app.selectConversation("conversation-b")).rejects.toThrow();
+      await expect(h.app.selectConversation("conversation-b")).rejects.toThrow("switch failed");
       old.resolve(h.app.getSnapshot());
       // Scheduling a retry does not mean the pending edit refresh published rows.
       expect(await editing).toBe(false);
@@ -199,6 +199,37 @@ describe("UI-independent chat application", () => {
       expect(load).toHaveBeenCalledOnce();
     } finally {
       load.mockRestore();
+      stop();
+    }
+  });
+  it.each(["load", "delete"] as const)("preserves a successful %s result when the follow-up read fails", async operation => {
+    vi.useFakeTimers();
+    const h = harness();
+    h.set({ revision: 2, history_revision: 4 });
+    const stop = h.app.subscribe(() => {});
+    const nextConversationId = operation === "load" ? "conversation-b" : null;
+    const load = vi.spyOn(bridge, "loadConversation").mockImplementation(async () => {
+      h.set({ conversation_id: nextConversationId, generation: 2 });
+      return { topic: "Conversation B", pinned_state: "{}", messages: [] };
+    });
+    const remove = vi.spyOn(bridge, "deleteConversation").mockImplementation(async () => {
+      h.set({ conversation_id: nextConversationId, generation: 2 });
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      vi.mocked(h.io.read).mockRejectedValueOnce(new Error("read failed"));
+      const result = operation === "load" ? h.app.selectConversation("conversation-b") : h.app.deleteConversation("conversation-a");
+      await expect(result).resolves.toBeUndefined();
+      expect(h.app.getSnapshot()).toMatchObject({ conversation_id: "conversation-a", busy: true });
+
+      await vi.advanceTimersByTimeAsync(750);
+      expect(h.io.read).toHaveBeenLastCalledWith(undefined);
+      expect(h.app.getSnapshot()).toMatchObject({ conversation_id: nextConversationId, generation: 2, busy: false });
+      expect(load).toHaveBeenCalledTimes(operation === "load" ? 1 : 0);
+      expect(remove).toHaveBeenCalledTimes(operation === "delete" ? 1 : 0);
+    } finally {
+      load.mockRestore();
+      remove.mockRestore();
       stop();
     }
   });
