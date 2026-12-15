@@ -89,7 +89,8 @@ export default function TtsTab({
     ttsPitch, onTtsPitchChange,
 }: TtsTabProps) {
     const [editingProviderId, setEditingProviderId] = useState<string | null>(null);
-    const [scannedModels, setScannedModels] = useState<Record<string, GptSovitsModels>>({});
+    const [modelScans, setModelScans] = useState<Record<string, { path: string; models: GptSovitsModels }>>({});
+    const latestScan = useRef(new Map<string, symbol>());
     const [openAITtsModels, setOpenAITtsModels] = useState<Map<string, Array<string>>>(() => new Map());
     const [loadingModelProviders, setLoadingModelProviders] = useState<Set<string>>(() => new Set());
     const [modelErrors, setModelErrors] = useState<Map<string, string>>(() => new Map());
@@ -158,19 +159,27 @@ export default function TtsTab({
     const activeVoiceOptions = useMemo(() => getVoiceOptions(ttsProviderId, voices), [ttsProviderId, voices, getVoiceOptions]);
     const isVoiceSearchable = activeVoices.length > 8;
 
-    // Scan for GPT-SoVITS models when install_path changes
+    const modelsFor = (provider: ProviderConfigData) => {
+        const scan = modelScans[provider.id];
+        return scan?.path === readExtraInputValue(provider.extra, "install_path").trim() ? scan.models : undefined;
+    };
+
     const scanModels = useCallback(async (providerId: string, installPath: string) => {
-        if (!installPath.trim()) {
-            setScannedModels(prev => { const next = { ...prev }; delete next[providerId]; return next; });
-            return;
+        const path = installPath.trim();
+        const request = Symbol();
+        latestScan.current.set(providerId, request);
+        if (path) {
+            try {
+                const models = await listGptSovitsModels(path);
+                if (latestScan.current.get(providerId) !== request) return;
+                setModelScans(prev => ({ ...prev, [providerId]: { path, models } }));
+                return;
+            } catch (e) {
+                if (latestScan.current.get(providerId) !== request) return;
+                console.warn("[TTS] Failed to scan GPT-SoVITS models:", e);
+            }
         }
-        try {
-            const models = await listGptSovitsModels(installPath.trim());
-            setScannedModels(prev => ({ ...prev, [providerId]: models }));
-        } catch (e) {
-            console.warn("[TTS] Failed to scan GPT-SoVITS models:", e);
-            setScannedModels(prev => { const next = { ...prev }; delete next[providerId]; return next; });
-        }
+        setModelScans(prev => { const next = { ...prev }; delete next[providerId]; return next; });
     }, []);
 
     // Auto-scan on mount for providers that already have install_path
@@ -745,11 +754,11 @@ export default function TtsTab({
                                                             onChange={e => updateProviderConfig(index, {
                                                                 extra: { ...provider.extra, gpt_weights: e.target.value }
                                                             })}
-                                                            placeholder={scannedModels[provider.id]?.gpt_models.length ? t("settings.tts.fields.model_placeholder") : "GPT_weights_v2Pro/xxx.ckpt"}
+                                                            placeholder={modelsFor(provider)?.gpt_models.length ? t("settings.tts.fields.model_placeholder") : "GPT_weights_v2Pro/xxx.ckpt"}
                                                             className={clsx(inputClasses, "font-mono text-xs")}
                                                         />
                                                         <datalist id={`gpt-models-${provider.id}`}>
-                                                            {(scannedModels[provider.id]?.gpt_models || []).map(m => (
+                                                            {(modelsFor(provider)?.gpt_models || []).map(m => (
                                                                 <option key={m} value={m} />
                                                             ))}
                                                         </datalist>
@@ -763,11 +772,11 @@ export default function TtsTab({
                                                             onChange={e => updateProviderConfig(index, {
                                                                 extra: { ...provider.extra, sovits_weights: e.target.value }
                                                             })}
-                                                            placeholder={scannedModels[provider.id]?.sovits_models.length ? t("settings.tts.fields.model_placeholder") : "SoVITS_weights_v2Pro/xxx.pth"}
+                                                            placeholder={modelsFor(provider)?.sovits_models.length ? t("settings.tts.fields.model_placeholder") : "SoVITS_weights_v2Pro/xxx.pth"}
                                                             className={clsx(inputClasses, "font-mono text-xs")}
                                                         />
                                                         <datalist id={`sovits-models-${provider.id}`}>
-                                                            {(scannedModels[provider.id]?.sovits_models || []).map(m => (
+                                                            {(modelsFor(provider)?.sovits_models || []).map(m => (
                                                                 <option key={m} value={m} />
                                                             ))}
                                                         </datalist>

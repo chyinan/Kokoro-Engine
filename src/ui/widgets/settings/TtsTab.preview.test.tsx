@@ -1,12 +1,12 @@
 // @vitest-environment jsdom
 // pattern: Imperative Shell
-import { act, createElement } from "react";
+import { act, createElement, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { deferred } from "@/lib/chat/__tests__/harness";
-import { getLatestTtsRequestId } from "@/lib/kokoro-bridge";
+import { getLatestTtsRequestId, type TtsSystemConfig } from "@/lib/kokoro-bridge";
 import TtsTab from "./TtsTab";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
@@ -35,6 +35,7 @@ describe("Test Voice feedback", () => {
     afterEach(() => {
         act(() => root.unmount());
         container.remove();
+        vi.unstubAllGlobals();
     });
 
     async function click(action: "test" | "stop_test") {
@@ -75,5 +76,72 @@ describe("Test Voice feedback", () => {
         vi.mocked(invoke).mockRejectedValueOnce(new Error("Current preview failed"));
         await click("test");
         expect(container.querySelector('[role="alert"]')?.textContent).toContain("Current preview failed");
+    });
+    const models = (id: string) => ({
+        gpt_models: [`GPT_weights/${id}.ckpt`], sovits_models: [`SoVITS_weights/${id}.pth`],
+    });
+
+    async function openModelSettings() {
+        vi.stubGlobal("scrollTo", vi.fn()); // Framer Motion measures the expanded form in jsdom.
+        function Settings() {
+            const [config, setConfig] = useState<TtsSystemConfig>({
+                cache: { enabled: false, max_entries: 1, ttl_secs: 60 }, queue: { max_concurrent: 1 },
+                providers: [{ id: "local", enabled: true, provider_type: "gpt_sovits",
+                    extra: { install_path: "D:/A", gpt_weights: "manual.ckpt" } }],
+            });
+            return <TtsTab ttsConfig={config} onTtsConfigChange={setConfig} providers={[]} voices={[]}
+                isTtsLoading={false} onRefresh={vi.fn()} ttsEnabled onTtsEnabledChange={vi.fn()}
+                ttsProviderId="local" onTtsProviderIdChange={vi.fn()} ttsVoice="" onTtsVoiceChange={vi.fn()}
+                ttsSpeed="1" onTtsSpeedChange={vi.fn()} ttsPitch="1" onTtsPitchChange={vi.fn()} />;
+        }
+        await act(async () => root.render(<Settings />));
+        const edit = Array.from(container.querySelectorAll("button"))
+            .find(button => button.textContent === "settings.tts.manage_providers.edit")!;
+        await act(async () => edit.click());
+        const scan = container.querySelector<HTMLButtonElement>('button[title="Scan for models"]')!;
+        const input = scan.parentElement!.querySelector("input")!;
+        return {
+            change: (path: string) => act(async () => {
+                Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, path);
+                input.dispatchEvent(new Event("input", { bubbles: true }));
+            }),
+            scan: () => act(async () => scan.click()),
+            options: () => Array.from(container.querySelectorAll<HTMLOptionElement>("datalist option"), option => option.value),
+        };
+    }
+
+    it("clears model suggestions on a directory edit without clearing manual weights", async () => {
+        vi.mocked(invoke).mockResolvedValueOnce(models("a"));
+        const ui = await openModelSettings();
+        expect(ui.options()).toEqual(["GPT_weights/a.ckpt", "SoVITS_weights/a.pth"]);
+        await ui.change("D:/B");
+        expect(ui.options()).toEqual([]);
+        expect(container.querySelector<HTMLInputElement>('[list="gpt-models-local"]')!.value).toBe("manual.ckpt");
+        expect(invoke).toHaveBeenCalledTimes(1);
+    });
+
+    it("does not restore results after clearing a pending scan's directory", async () => {
+        const first = deferred<ReturnType<typeof models>>();
+        vi.mocked(invoke).mockReturnValueOnce(first.promise);
+        const ui = await openModelSettings();
+        await ui.change("");
+        await act(async () => first.resolve(models("a")));
+        expect(ui.options()).toEqual([]);
+        expect(invoke).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(["success", "failure"])("ignores an older scan's late %s", async outcome => {
+        const first = deferred<ReturnType<typeof models>>();
+        vi.mocked(invoke).mockReturnValueOnce(first.promise).mockResolvedValueOnce(models("b"));
+        const ui = await openModelSettings();
+        await ui.change("D:/B");
+        await ui.scan();
+        expect(invoke).toHaveBeenLastCalledWith("list_gpt_sovits_models", { installPath: "D:/B" }, undefined);
+        expect(ui.options()).toEqual(["GPT_weights/b.ckpt", "SoVITS_weights/b.pth"]);
+        await act(async () => {
+            if (outcome === "success") first.resolve(models("a"));
+            else first.reject(new Error("old scan failed"));
+        });
+        expect(ui.options()).toEqual(["GPT_weights/b.ckpt", "SoVITS_weights/b.pth"]);
     });
 });
