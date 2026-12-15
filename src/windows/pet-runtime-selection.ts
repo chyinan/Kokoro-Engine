@@ -9,14 +9,16 @@ export type PetModelSelection = {
   readonly source: PetModelSource;
 };
 
-/** Selects the committed character model, falling back safely during recovery. */
+/** A committed model wins; an explicit user model is the next fallback. */
 export function selectPetModelSelection(
   committed: Readonly<CommittedCharacterRuntime> | null,
   fallback: string,
+  userModel: string | null = null,
 ): PetModelSelection {
   const reference = committed?.runtime.live2d_model;
   if (reference?.source === "package") return { modelPath: reference.path, source: "package" };
   if (reference?.source === "library") return { modelPath: reference.model_id, source: "user" };
+  if (userModel !== null) return { modelPath: userModel, source: "user" };
   return { modelPath: fallback, source: "builtin" };
 }
 
