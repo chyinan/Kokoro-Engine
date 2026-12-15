@@ -152,6 +152,61 @@ describe("VisionTab lifecycle", () => {
     }
   });
 
+  it("releases a failed preview and retries when the vision tab opens again", async () => {
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    const render = async (isActive: boolean) => {
+      await act(async () => root.render(<VisionTab initialConfig={defaultConfig} isActive={isActive} />));
+    };
+    vi.mocked(HTMLMediaElement.prototype.play).mockRejectedValueOnce(
+      new DOMException("Playback failed", "NotSupportedError"),
+    );
+    try {
+      await render(true);
+      const video = container.querySelector("video")!;
+      expect(container.textContent).toContain("settings.vision.camera.feedback.unavailable");
+      expect(video.classList.contains("invisible")).toBe(true);
+      expect(video.srcObject).toBeNull();
+      expect(previewTrackStop).toHaveBeenCalledTimes(1);
+
+      await render(false);
+      await render(true);
+      expect(HTMLMediaElement.prototype.play).toHaveBeenCalledTimes(2);
+      expect(video.srcObject).not.toBeNull();
+      expect(video.classList.contains("invisible")).toBe(false);
+      expect(container.textContent).not.toContain("settings.vision.camera.feedback.unavailable");
+    } finally {
+      act(() => root.unmount());
+    }
+  });
+
+  it("ignores a late play rejection after reopening the vision tab", async () => {
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    const render = async (isActive: boolean) => {
+      await act(async () => root.render(<VisionTab initialConfig={defaultConfig} isActive={isActive} />));
+    };
+    let rejectPlay!: (reason: Error) => void;
+    vi.mocked(HTMLMediaElement.prototype.play).mockReturnValueOnce(
+      new Promise<void>((_, reject) => { rejectPlay = reject; }),
+    );
+    try {
+      await render(true);
+      await render(false);
+      await render(true);
+      const video = container.querySelector("video")!;
+      const current = video.srcObject;
+      expect(current).not.toBeNull();
+      const stops = previewTrackStop.mock.calls.length;
+      await act(async () => rejectPlay(new DOMException("Interrupted", "AbortError")));
+      expect(video.srcObject).toBe(current);
+      expect(video.classList.contains("invisible")).toBe(false);
+      expect(previewTrackStop).toHaveBeenCalledTimes(stops);
+    } finally {
+      act(() => root.unmount());
+    }
+  });
+
   it("modifying non-camera fields preserves active preview stream without stopping tracks", async () => {
     const container = document.createElement("div");
     document.body.appendChild(container);
