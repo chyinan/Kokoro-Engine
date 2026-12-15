@@ -304,6 +304,33 @@ describe("main character catalog actions", () => {
     rendered.root.unmount();
   });
 
+  it.each([
+    ["1.2.0-rc.1", "1.2.0-RC.2", false],
+    ["1.2.0-RC.2", "1.2.0-rc.1", true],
+  ] as const)("offers an update from %s to %s only when its precedence is higher", (current, installed, hasUpdate) => {
+    const { container, root } = renderOpenCatalog({
+      ...emptyCharacterDetails,
+      id: "template-instance",
+      name: "Template instance",
+      persona: "A companion",
+      user_nickname: "User",
+      source_format: "template",
+      created_at: 1,
+      updated_at: 1,
+      template_id: "template-character",
+      template_version: current,
+      avatar_path: null,
+    }, {
+      templates: [template(current, "Current template"), template(installed, "Other template")],
+    });
+    try {
+      expect(Boolean(container.querySelector('button[aria-label="characterCatalog.resolveConflict"]'))).toBe(hasUpdate);
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+    }
+  });
+
   it("does not offer conflict resolution when the instance is already current", () => {
     const { container, root } = renderOpenCatalog({
       ...emptyCharacterDetails,
