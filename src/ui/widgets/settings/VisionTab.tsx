@@ -178,7 +178,7 @@ export default function VisionTab({
             previewStreamRef.current = stream;
             if (previewVideoRef.current) {
                 previewVideoRef.current.srcObject = stream;
-                await previewVideoRef.current.play().catch(() => {});
+                await previewVideoRef.current.play();
             }
             if (requestId === previewRequestIdRef.current) setCameraPreviewReady(true);
         } catch (err) {
