@@ -14,7 +14,7 @@ import {
   X,
 } from "lucide-react";
 import { AnimatePresence, motion } from "framer-motion";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import {
@@ -240,6 +240,13 @@ export function CharacterCatalog(props: Readonly<CharacterCatalogProps>) {
   const active = entries.find((entry) => entry.actionId === props.activeCharacterId) ?? entries[0] ?? null;
   const displayedActionError = error ?? props.actionError ?? null;
 
+  const pickerSession = useRef(0);
+  const closeCatalog = useCallback(() => {
+    pickerSession.current += 1;
+    setError(null);
+    setIsOpen(false);
+  }, []);
+
   function closePreview(): void {
     setPreviewEntry(null);
     previewTriggerRef.current?.focus();
@@ -254,7 +261,7 @@ export function CharacterCatalog(props: Readonly<CharacterCatalogProps>) {
         event.target instanceof Node &&
         !containerRef.current.contains(event.target)
       ) {
-        setIsOpen(false);
+        closeCatalog();
       }
     };
 
@@ -264,7 +271,7 @@ export function CharacterCatalog(props: Readonly<CharacterCatalogProps>) {
       document.removeEventListener("mousedown", handlePointerDown);
       document.removeEventListener("touchstart", handlePointerDown);
     };
-  }, [isOpen, previewEntry]);
+  }, [isOpen, previewEntry, closeCatalog]);
 
   useEffect(() => {
     if (previewEntry === null) return;
@@ -305,6 +312,7 @@ export function CharacterCatalog(props: Readonly<CharacterCatalogProps>) {
     characterName: string,
   ): Promise<void> => {
     const key = action.type === "import" ? action.type : `${action.type}:${action.characterId}`;
+    const session = pickerSession.current;
     setPendingAction(key);
     setError(null);
     try {
@@ -312,7 +320,7 @@ export function CharacterCatalog(props: Readonly<CharacterCatalogProps>) {
       if (recommendation !== null && getRecommendationItems(recommendation).length > 0) {
         props.onRecommendations(characterName, recommendation);
       }
-      if (action.type === "select") setIsOpen(false);
+      if (action.type === "select" && session === pickerSession.current) closeCatalog();
     } catch (reason) {
       setError(getKokoroErrorMessage(reason));
     } finally {
@@ -360,7 +368,7 @@ export function CharacterCatalog(props: Readonly<CharacterCatalogProps>) {
         type="button"
         aria-expanded={isOpen}
         aria-haspopup="listbox"
-        onClick={() => setIsOpen((current) => !current)}
+        onClick={() => isOpen ? closeCatalog() : setIsOpen(true)}
         className="ml-auto flex max-w-[240px] items-center gap-2 rounded-full border border-[var(--color-border)] bg-[var(--color-bg-surface)]/90 py-1.5 pl-2 pr-3 text-left shadow-[0_10px_35px_rgba(0,0,0,0.28)] backdrop-blur-xl transition hover:border-[var(--color-border-accent)]"
       >
         <span className="grid h-7 w-7 shrink-0 place-items-center overflow-hidden rounded-full border border-[var(--color-accent)]/30 bg-[var(--color-accent)]/10 text-[10px] font-bold text-[var(--color-accent)]">
@@ -378,7 +386,7 @@ export function CharacterCatalog(props: Readonly<CharacterCatalogProps>) {
       </button>
 
       {!isOpen && props.catalogError && <CatalogErrorNotice message={props.catalogError} isRetrying={props.isRetrying ?? false} onRetry={props.onRetry} t={t} />}
-      {!isOpen && props.actionError && <CatalogErrorNotice message={props.actionError} isRetrying={false} t={t} />}
+      {!isOpen && displayedActionError && <CatalogErrorNotice message={displayedActionError} isRetrying={false} t={t} />}
 
       <AnimatePresence>
         {isOpen && (
@@ -415,7 +423,7 @@ export function CharacterCatalog(props: Readonly<CharacterCatalogProps>) {
               >
                 <Import size={15} aria-hidden="true" />
               </button>
-              <button type="button" onClick={() => setIsOpen(false)} aria-label={t("characterCatalog.close")} className="rounded-lg p-2 text-[var(--color-text-muted)] transition hover:bg-white/5 hover:text-[var(--color-text-primary)]">
+              <button type="button" onClick={closeCatalog} aria-label={t("characterCatalog.close")} className="rounded-lg p-2 text-[var(--color-text-muted)] transition hover:bg-white/5 hover:text-[var(--color-text-primary)]">
                 <X size={15} aria-hidden="true" />
               </button>
             </div>
