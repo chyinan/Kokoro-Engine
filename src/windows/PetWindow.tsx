@@ -33,46 +33,60 @@ export default function PetWindow() {
         modelSource: "builtin" as const,
     }));
 
-    // The backend committed runtime is authoritative when this auxiliary
-    // window is recreated; localStorage remains only the first-paint fallback.
+    // Subscribe before recovering the initial snapshot so we cannot miss a
+    // model change while this auxiliary window is starting.
     useEffect(() => {
         let disposed = false;
-        void getCommittedCharacterRuntime()
-            .then((committed) => {
-                if (disposed) return;
-                const next = selectPetModelSelection(committed, BUILTIN_LIVE2D_MODEL_PATH);
-                setModelSelection({
-                    modelPath: next.modelPath,
-                    modelUrl: mapLive2dModelUrl(next.modelPath, next.source, convertFileSrc, live2dUrl),
-                    modelSource: next.source,
-                });
-            })
-            .catch((error) => console.warn("[PetWindow] failed to recover committed character runtime", error));
-        return () => {
-            disposed = true;
-        };
-    }, []);
-
-    useEffect(() => {
-        const unlisten = events.live2dModelSelectionUpdated.listen((event) => {
-            setModelSelection({
-                modelPath: event.payload.modelPath,
-                modelUrl: event.payload.modelUrl,
-                modelSource: event.payload.modelSource ?? (event.payload.customModelPath ? "user" : "builtin"),
-            });
-        });
-        const unlistenCommitted = events.characterRuntimeCommitted.listen((event) => {
-            const next = selectPetModelSelection(event.payload, BUILTIN_LIVE2D_MODEL_PATH);
+        let modelUpdateRevision = 0;
+        let lastCommittedRevision: number | null = null;
+        const applyCommittedSelection = (committed: Awaited<ReturnType<typeof getCommittedCharacterRuntime>>) => {
+            const next = selectPetModelSelection(committed, BUILTIN_LIVE2D_MODEL_PATH);
             setModelSelection({
                 modelPath: next.modelPath,
                 modelUrl: mapLive2dModelUrl(next.modelPath, next.source, convertFileSrc, live2dUrl),
                 modelSource: next.source,
             });
+        };
+        const registrations = [
+            events.live2dModelSelectionUpdated.listen((event) => {
+                if (disposed) return;
+                modelUpdateRevision++;
+                lastCommittedRevision = null; // Display selections can precede their commit.
+                setModelSelection({
+                    modelPath: event.payload.modelPath,
+                    modelUrl: event.payload.modelUrl,
+                    modelSource: event.payload.modelSource ?? (event.payload.customModelPath ? "user" : "builtin"),
+                });
+            }),
+            events.characterRuntimeCommitted.listen((event) => {
+                if (disposed) return;
+                modelUpdateRevision++;
+                lastCommittedRevision = event.payload.revision;
+                applyCommittedSelection(event.payload);
+            }),
+        ].map(registration => registration.catch(error => {
+            if (!disposed) console.warn("[PetWindow] failed to subscribe to model updates", error);
+        }));
+
+        void Promise.all(registrations).then(async () => {
+            if (disposed) return;
+            const startedAt = modelUpdateRevision;
+            const committed = await getCommittedCharacterRuntime();
+            if (disposed || startedAt !== modelUpdateRevision) return;
+            // Do not overrule an unversioned display selection, or a committed
+            // event that is at least as new as this snapshot.
+            if (startedAt === 0 || (lastCommittedRevision !== null && committed && committed.revision > lastCommittedRevision)) {
+                applyCommittedSelection(committed);
+            }
+        }).catch(error => {
+            if (!disposed) console.warn("[PetWindow] failed to recover committed character runtime", error);
         });
 
         return () => {
-            unlisten.then(fn => fn()).catch(console.error);
-            unlistenCommitted.then(fn => fn()).catch(console.error);
+            disposed = true;
+            for (const registration of registrations) {
+                void registration.then(stop => stop?.()).catch(console.error);
+            }
         };
     }, []);
     const [isDragMode, setIsDragMode] = useState(false);
