@@ -20,7 +20,7 @@ import { shouldRenderTypingIndicator } from "./chat-streaming-state";
 import { computeTargetScrollTop, isScrollAtBottom, computeAnchoredScrollTop, type ChatScrollSnapshot } from "./chat/chat-scroll-state";
 import { computeResizedInputHeight, loadSavedChatInputHeight, saveChatInputHeight, toggleChatInputResetHeight } from "./chat/chat-input-layout";
 import { combineDraftWithTranscription, saveCharacterDraft } from "./chat/chat-draft-layout";
-import { useCharacterChatDraft } from "./chat/use-character-draft";
+import { useCharacterChatDraft, type CharacterImageDraftContext } from "./chat/use-character-draft";
 import { useChatDraftSubmission } from "./chat/use-chat-draft-submission";
 import { getChatPanelInteractionProps } from "../layout/layout-interaction";
 import { APP_SETTING_KEYS, readBooleanSetting, readJsonSetting, readStringSetting } from "../../lib/app-settings";
@@ -346,7 +346,10 @@ export default function ChatPanel({
         ).camera_enabled === true
     );
     // pendingImages is managed by useCharacterChatDraft with character-scoped persistence
-    const [isUploading, setIsUploading] = useState(false);
+    const [uploads, setUploads] = useState<CharacterImageDraftContext[]>([]);
+    const isUploading = uploads.some(upload => upload.characterId === activeCharacterId);
+    const [uploadError, setUploadError] = useState<string | null>(null);
+    useLayoutEffect(() => { setUploadError(null); }, [activeCharacterId]);
 
     // 对话历史侧边栏
     const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -766,40 +769,45 @@ export default function ChatPanel({
         try { await sendDraft(input, images, camera); }
         catch (error) { reportError(error); }
     };
-    const handleImageSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
-        if (!visionEnabled) return;
-        const file = e.target.files?.[0];
-        if (!file) return;
-
-        // Validate size (5MB)
-        if (file.size > 5 * 1024 * 1024) {
-            setError(t("chat.errors.image_too_large"));
-            return;
-        }
-
-        // Validate type
-        if (!file.type.startsWith("image/")) {
-            setError(t("chat.errors.only_images"));
-            return;
-        }
-
-        // 在首个 await 之前捕获草稿上下文:上传期间切换角色时,图片仍归发起角色
-        const draftContext = getImageDraftContext();
-        setIsUploading(true);
+    // Each gesture has its own draft context, including overlapping pastes and drops.
+    const uploadImages = useCallback(async (files: File[], pasted = false) => {
+        const draft = getImageDraftContext();
+        const fail = (message: string) => {
+            if (getImageDraftContext().characterId === draft.characterId) setUploadError(message);
+        };
+        setUploadError(null);
+        setUploads(pending => [...pending, draft]);
         try {
-            const buffer = await file.arrayBuffer();
-            const bytes = Array.from(new Uint8Array(buffer));
-            const url = await uploadVisionImage(bytes, file.name);
-            if (!appendPendingImage(draftContext, url)) {
-                setError(t("chat.errors.image_upload_cancelled", "图片上传已取消"));
+            for (const file of files) {
+                if (file.size > 5 * 1024 * 1024) {
+                    fail(t("chat.errors.image_too_large"));
+                    continue;
+                }
+                if (!pasted && !file.type.startsWith("image/")) {
+                    fail(t("chat.errors.only_images"));
+                    continue;
+                }
+                try {
+                    const bytes = Array.from(new Uint8Array(await file.arrayBuffer()));
+                    const name = pasted ? `paste_${Date.now()}.png` : file.name;
+                    const url = await uploadVisionImage(bytes, name);
+                    if (!appendPendingImage(draft, url)) {
+                        fail(t("chat.errors.image_upload_cancelled", "图片上传已取消"));
+                    }
+                } catch (err) {
+                    fail(err instanceof Error ? err.message : t("chat.errors.upload_failed"));
+                }
             }
-        } catch (err) {
-            setError(err instanceof Error ? err.message : t("chat.errors.upload_failed"));
         } finally {
-            setIsUploading(false);
-            // Reset file input so same file can be selected again
-            if (fileInputRef.current) fileInputRef.current.value = "";
+            setUploads(pending => pending.filter(upload => upload !== draft));
         }
+    }, [getImageDraftContext, appendPendingImage, t]);
+
+    const handleImageSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+        const file = e.target.files?.[0];
+        // Clear only this selection, not another character's later file choice.
+        e.target.value = "";
+        if (visionEnabled && file) void uploadImages([file]);
     };
 
     const removePendingImage = (index: number) => {
@@ -807,37 +815,13 @@ export default function ChatPanel({
     };
 
     // ── Clipboard paste image ────────────────────────────────
-    const handlePaste = async (e: React.ClipboardEvent) => {
+    const handlePaste = (e: React.ClipboardEvent) => {
         if (!visionEnabled) return;
-        const items = Array.from(e.clipboardData.items);
-        const imageItem = items.find(item => item.type.startsWith("image/"));
+        const imageItem = Array.from(e.clipboardData.items).find(item => item.type.startsWith("image/"));
         if (!imageItem) return;
-
         e.preventDefault();
         const file = imageItem.getAsFile();
-        if (!file) return;
-
-        if (file.size > 5 * 1024 * 1024) {
-            setError(t("chat.errors.image_too_large"));
-            return;
-        }
-
-        // 在首个 await 之前捕获草稿上下文:上传期间切换角色时,图片仍归发起角色
-        const draftContext = getImageDraftContext();
-        setIsUploading(true);
-        try {
-            const buffer = await file.arrayBuffer();
-            const bytes = Array.from(new Uint8Array(buffer));
-            const filename = `paste_${Date.now()}.png`;
-            const url = await uploadVisionImage(bytes, filename);
-            if (!appendPendingImage(draftContext, url)) {
-                setError(t("chat.errors.image_upload_cancelled", "图片上传已取消"));
-            }
-        } catch (err) {
-            setError(err instanceof Error ? err.message : t("chat.errors.upload_failed"));
-        } finally {
-            setIsUploading(false);
-        }
+        if (file) void uploadImages([file], true);
     };
 
     // ── Drag and Drop image upload ──────────────────────────
@@ -866,14 +850,14 @@ export default function ChatPanel({
         e.dataTransfer.dropEffect = "copy";
     }, []);
 
-    const handleDrop = useCallback(async (e: React.DragEvent) => {
+    const handleDrop = useCallback((e: React.DragEvent) => {
         e.preventDefault();
         e.stopPropagation();
         dragCounterRef.current = 0;
         setIsDraggingOver(false);
 
         if (!visionEnabled) {
-            setError(t("chat.errors.vision_disabled") ?? "Vision is not enabled");
+            setUploadError(t("chat.errors.vision_disabled") ?? "Vision is not enabled");
             return;
         }
 
@@ -881,36 +865,13 @@ export default function ChatPanel({
         const files = rawFiles.filter(f => f.type.startsWith("image/"));
         if (files.length === 0) {
             if (rawFiles.length > 0) {
-                setError(t("chat.errors.only_images"));
+                setUploadError(t("chat.errors.only_images"));
             }
             return;
         }
 
-        // 一次拖放 = 一个手势 = 一个发起角色:循环前捕获一次,中途切换后剩余文件仍归发起角色
-        const draftContext = getImageDraftContext();
-        setIsUploading(true);
-        try {
-            for (const file of files) {
-                if (file.size > 5 * 1024 * 1024) {
-                    setError(t("chat.errors.image_too_large"));
-                    continue;
-                }
-
-                try {
-                    const buffer = await file.arrayBuffer();
-                    const bytes = Array.from(new Uint8Array(buffer));
-                    const url = await uploadVisionImage(bytes, file.name);
-                    if (!appendPendingImage(draftContext, url)) {
-                        setError(t("chat.errors.image_upload_cancelled", "图片上传已取消"));
-                    }
-                } catch (err) {
-                    setError(err instanceof Error ? err.message : t("chat.errors.upload_failed"));
-                }
-            }
-        } finally {
-            setIsUploading(false);
-        }
-    }, [visionEnabled, t, getImageDraftContext, appendPendingImage]);
+        void uploadImages(files);
+    }, [visionEnabled, t, uploadImages]);
 
     // ── STT: Advanced VAD Microphone toggle ─────────────────
     const handleMicToggle = useCallback(() => {
@@ -1223,6 +1184,8 @@ export default function ChatPanel({
             <AnimatePresence>
                 {typeof error === "string" && <ErrorToast message={error} onDismiss={() => setError(null)} />}
             </AnimatePresence>
+            {uploadError && typeof error !== "string" && !requestError &&
+                <ErrorToast message={uploadError} onDismiss={() => setUploadError(null)} />}
             {requestError && !requestErrorSettled && <ErrorToast key={requestError.requestId} message={requestError.message}
                 requestId={requestError.requestId} onDismiss={dismissRequestError} />}
 

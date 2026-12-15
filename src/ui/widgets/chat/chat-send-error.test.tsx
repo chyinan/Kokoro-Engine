@@ -2,7 +2,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { chatApplication, emptyChatView } from "@/lib/chat/application";
 import { deferred, turn } from "@/lib/chat/__tests__/harness";
 import type { ChatRequest, ChatTurnSnapshot, ChatViewSnapshot } from "@/lib/kokoro-bridge";
@@ -30,8 +30,10 @@ function setup(send: (request: ChatRequest) => Promise<unknown>, conversationId:
   };
   let view: ChatViewSnapshot = initial;
   let read = () => Promise.resolve(view);
+  const uploadImage = vi.fn<() => Promise<string>>();
   const host = vi.mocked(invoke).mockImplementation(async (command, args) => {
     switch (command) {
+      case "upload_vision_image": return uploadImage();
       case "get_chat_view": return read();
       case "stream_chat": return send((args as { request: ChatRequest }).request);
       case "recover_chat_draft_submission": return "unsent";
@@ -64,6 +66,7 @@ function setup(send: (request: ChatRequest) => Promise<unknown>, conversationId:
       read = () => Promise.resolve(view);
     },
     initial,
+    uploadImage,
     container,
     historyReads: () => host.mock.calls.filter(([command]) => command === "get_chat_view").length,
     sendButton: () => container.querySelector<HTMLButtonElement>('button[aria-label="Send message"]')!,
@@ -201,4 +204,120 @@ it("keeps an already visible failure as the only error when its command rejects"
     sending.resolve(undefined);
     await h.close();
   }
+});
+
+describe("attachment upload feedback", () => {
+  const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGMIqFgAAAKEAWkyLad+AAAAAElFTkSuQmCC";
+  const image = "data:image/png;base64," + png;
+  const bytes = Uint8Array.from(atob(png), c => c.charCodeAt(0));
+  const file = new File([bytes], "photo.png", { type: "image/png" });
+  // jsdom's File does not yet implement arrayBuffer.
+  Object.defineProperty(file, "arrayBuffer", { value: async () => bytes.buffer });
+  const fixture = async () => {
+    localStorage.setItem("kokoro_vision_enabled", "true");
+    const h = setup(async () => { throw commandFailure; });
+    await h.mount();
+    const change = (character: string) => act(async () => {
+      h.show({ ...h.initial, revision: ++revision, generation: revision, character_id: character, conversation_id: character + "-chat" });
+      await chatApplication.refresh();
+    });
+    const upload = (source: "picker" | "paste" | "drop") => act(async () => {
+      if (source === "picker") {
+        const input = h.container.querySelector<HTMLInputElement>('input[type="file"]')!;
+        Object.defineProperty(input, "files", { configurable: true, value: [file] });
+        input.dispatchEvent(new Event("change", { bubbles: true }));
+      } else {
+        const event = new Event(source, { bubbles: true, cancelable: true });
+        Object.assign(event, source === "drop" ? { dataTransfer: { files: [file] } }
+          : { clipboardData: { items: [{ type: file.type, getAsFile: () => file }] } });
+        h.container.querySelector("textarea")!.dispatchEvent(event);
+      }
+    });
+    const busy = () => h.container.querySelector<HTMLButtonElement>('button[aria-label="chat.input.attach_image"]')!.disabled;
+    const pending = () => Array.from(h.container.querySelectorAll('img[alt="pending"]'), el => el.getAttribute("src"));
+    return { ...h, change, upload, busy, pending };
+  };
+
+  it("keeps a pending upload with its character when switching away and back", async () => {
+    const h = await fixture();
+    const a = deferred<string>();
+    h.uploadImage.mockReturnValueOnce(a.promise);
+    try {
+      await h.upload("picker");
+      expect(h.busy()).toBe(true);
+      await h.change("character-b");
+      expect(h.busy()).toBe(false);
+      await h.change("character-a");
+      expect(h.busy()).toBe(true);
+      await act(async () => a.resolve(image));
+      expect(h.busy()).toBe(false);
+      expect(h.pending()).toEqual([image]);
+    } finally { await h.close(); }
+  });
+
+  it.each(["picker", "paste", "drop"] as const)("does not show a late %s failure on a different character", async source => {
+    const h = await fixture();
+    const a = deferred<string>();
+    h.uploadImage.mockReturnValueOnce(a.promise);
+    try {
+      await h.upload(source);
+      expect(h.uploadImage).toHaveBeenCalledOnce();
+      await h.change("character-b");
+      await act(async () => a.reject(new Error("Upload failed for A")));
+      expect(h.alerts()).toEqual([]);
+      expect(h.pending()).toEqual([]);
+    } finally { await h.close(); }
+  });
+
+  it("keeps the picker busy until the last overlapping upload settles", async () => {
+    const h = await fixture();
+    const first = deferred<string>();
+    const second = deferred<string>();
+    h.uploadImage.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    try {
+      await h.upload("picker");
+      await h.upload("paste");
+      expect(h.uploadImage).toHaveBeenCalledTimes(2);
+      await act(async () => first.resolve(image));
+      expect(h.busy()).toBe(true);
+      await act(async () => second.reject(new Error("Paste failed")));
+      expect(h.busy()).toBe(false);
+      expect(h.alerts()).toHaveLength(1);
+      expect(h.pending()).toEqual([image]);
+    } finally { await h.close(); }
+  });
+
+  it("routes a late success back to A without sending it with B's draft", async () => {
+    const h = await fixture();
+    const a = deferred<string>();
+    h.uploadImage.mockReturnValueOnce(a.promise);
+    try {
+      await h.upload("paste");
+      await h.change("character-b");
+      await act(async () => a.resolve(image));
+      expect(h.pending()).toEqual([]);
+      await h.submit();
+      const sent = vi.mocked(invoke).mock.calls.filter(([command]) => command === "stream_chat");
+      expect(sent).toHaveLength(1);
+      expect(sent[0][1]).toMatchObject({ request: { character_id: "character-b", images: undefined } });
+      await h.change("character-a");
+      expect(h.pending()).toEqual([image]);
+    } finally { await h.close(); }
+  });
+
+  it("clears a visible upload error on switch and allows retry on return", async () => {
+    const h = await fixture();
+    h.uploadImage.mockRejectedValueOnce(new Error("Upload failed")).mockResolvedValueOnce(image);
+    try {
+      await h.upload("picker");
+      expect(h.alerts()).toEqual(["Upload failed"]);
+      expect(h.busy()).toBe(false);
+      await h.change("character-b");
+      expect(h.alerts()).toEqual([]);
+      await h.change("character-a");
+      await h.upload("picker");
+      expect(h.alerts()).toEqual([]);
+      expect(h.pending()).toEqual([image]);
+    } finally { await h.close(); }
+  });
 });
