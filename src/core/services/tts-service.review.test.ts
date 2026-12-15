@@ -202,6 +202,34 @@ describe("review_r09 TTS event lifecycle", () => {
     expect(fakes.finishChatPlayback).toHaveBeenCalledExactlyOnceWith("preview-a");
   });
 
+  it.each(["not yet started", "already superseded"] as const)(
+    "stops a preview that is %s without stopping a chat reply",
+    async phase => {
+      const { getLatestTtsRequestId } = await import("../../lib/kokoro-bridge");
+      vi.mocked(getLatestTtsRequestId).mockReturnValue("preview-a");
+      if (phase === "already superseded") {
+        fakes.handlers.get("tts:start")?.({ payload: { request_id: "preview-a" } });
+      }
+      fakes.handlers.get("tts:start")?.({ payload: { request_id: "chat_current" } });
+      fakes.finishChatPlayback.mockClear();
+      window.dispatchEvent(new CustomEvent("kokoro-tts-stop", { detail: { request_id: "preview-a" } }));
+      fakes.handlers.get("tts:start")?.({ payload: { request_id: "preview-a" } });
+      await fakes.handlers.get("tts:browser-delegate")?.({ payload: { request_id: "chat_current", text: "Still speaking" } });
+      expect(speechQueue).toEqual(["Still speaking"]);
+      expect(fakes.cancelTts).toHaveBeenCalledExactlyOnceWith("preview-a");
+      expect(fakes.finishChatPlayback).toHaveBeenCalledExactlyOnceWith("preview-a");
+      expect(fakes.player.stop).not.toHaveBeenCalled();
+    },
+  );
+
+  it("stops a preview that owns the player", () => {
+    fakes.handlers.get("tts:start")?.({ payload: { request_id: "preview-a" } });
+    window.dispatchEvent(new CustomEvent("kokoro-tts-stop", { detail: { request_id: "preview-a" } }));
+    expect(fakes.cancelTts).toHaveBeenCalledExactlyOnceWith("preview-a");
+    expect(fakes.finishChatPlayback).toHaveBeenCalledExactlyOnceWith("preview-a");
+    expect(fakes.player.stop).toHaveBeenCalledOnce();
+  });
+
   it("stops local playback and cancels the matching backend request", async () => {
     fakes.handlers.get("tts:start")?.({ payload: { request_id: "req-stop", text: "Stop me." } });
 

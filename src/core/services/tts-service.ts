@@ -121,7 +121,10 @@ export class TtsService {
             this.failPlayback(this.activeRequestId, this.playbackGeneration, message);
         });
         if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
-            const stopPlayback = () => { void this.stopPlayback(); };
+            const stopPlayback = (event: Event) => {
+                const detail = (event as CustomEvent<{ request_id: string }>).detail;
+                void this.stopPlayback(detail?.request_id);
+            };
             window.addEventListener("kokoro-tts-stop", stopPlayback);
             this.removeStopEventListener = () => window.removeEventListener("kokoro-tts-stop", stopPlayback);
 
@@ -330,10 +333,23 @@ export class TtsService {
     }
 
     async stopPlayback(requestId?: string | null, error?: string): Promise<void> {
-        if (this.pendingStart && (!requestId || this.pendingStart.requestId === requestId)) {
+        const pending = this.pendingStart;
+        const stoppedPending = pending && (!requestId || pending.requestId === requestId);
+        if (stoppedPending) {
             ++this.startSequence;
-            this.rejectStart(this.pendingStart.requestId);
+            this.rejectStart(pending.requestId);
             this.pendingStart = null;
+        }
+        // Stop can precede delivery of a manual Start already emitted by Rust.
+        // Older manual IDs are rejected by the latest-request check on Start.
+        const latestManualId = getLatestTtsRequestId();
+        if (latestManualId && (!requestId || requestId === latestManualId)) {
+            this.stoppedManualRequestId = latestManualId;
+        }
+        if (requestId && requestId !== this.activeRequestId) {
+            // A pending/stale preview does not own the current player's audio.
+            if (!stoppedPending) await this.cancelPlaybackRequests([requestId]);
+            return;
         }
         if (this.activeRequestId) {
             const finishing = error === undefined
@@ -342,12 +358,6 @@ export class TtsService {
             void finishing.catch(reportError => {
                 if (error) console.warn("[TTS] Failed to record playback error:", reportError);
             });
-        }
-        // Stop can precede delivery of a manual Start already emitted by Rust.
-        // Older manual IDs are rejected by the latest-request check on Start.
-        const latestManualId = getLatestTtsRequestId();
-        if (latestManualId && (!requestId || requestId === latestManualId)) {
-            this.stoppedManualRequestId = latestManualId;
         }
         const requestIdsToCancel = requestId
             ? [requestId]
@@ -363,7 +373,11 @@ export class TtsService {
         audioPlayer.stop();
         this.browserTTS.cancel();
         this.stopVoiceInterrupt();
-        for (const requestToCancel of requestIdsToCancel) {
+        await this.cancelPlaybackRequests(requestIdsToCancel);
+    }
+
+    private async cancelPlaybackRequests(requestIds: string[]): Promise<void> {
+        for (const requestToCancel of requestIds) {
             try {
                 await cancelTts(requestToCancel);
             } catch (error) {
