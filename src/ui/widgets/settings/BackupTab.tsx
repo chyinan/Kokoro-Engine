@@ -213,9 +213,10 @@ export function BackupTab({
             const p = await previewImport(path);
             if (id !== selectionId.current) return;
 
-            // Only expose confirmation once this backup's mapping is ready.
+            // A failed lookup is not an empty local library. Keep the mapping
+            // unavailable and let the existing preview error path offer a retry.
             const characters = p.has_database && p.characters?.length
-                ? await listCharacters().catch(() => [])
+                ? await listCharacters()
                 : [];
             if (id !== selectionId.current) return;
             setLocalCharacters(characters);
