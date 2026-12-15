@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useLayoutEffect, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { clsx } from "clsx";
 import { useTranslation } from "react-i18next";
@@ -14,30 +14,55 @@ interface ImageGenSettingsProps {
     onChange: (config: ImageGenSystemConfig) => void;
 }
 
+interface SdCheck {
+    url: string;
+    loading: boolean;
+    result?: string;
+    error?: string;
+    models?: string[];
+}
+
+const sdEndpoint = (provider: ImageGenProviderConfig) => provider.base_url || "http://127.0.0.1:7860";
+
 export default function ImageGenSettings({ config, onChange }: ImageGenSettingsProps) {
     const { t } = useTranslation();
     const [editingId, setEditingId] = useState<string | null>(null);
-    const [testState, setTestState] = useState<Record<string, { loading: boolean; result?: string; error?: string; models?: string[] }>>({});
+    const [testState, setTestState] = useState<Record<string, SdCheck>>({});
     const [genTestState, setGenTestState] = useState<Record<string, { loading: boolean; imageUrl?: string; error?: string }>>({});
 
-    const handleTestSd = async (providerId: string, baseUrl: string) => {
-        setTestState(prev => ({ ...prev, [providerId]: { loading: true } }));
+    // A provider can change endpoint or be removed and later reuse the same ID.
+    useLayoutEffect(() => {
+        setTestState(prev => {
+            const entries = Object.entries(prev);
+            const active = entries.filter(([id, check]) => config.providers.some(provider =>
+                provider.id === id && provider.provider_type === "stable_diffusion" && sdEndpoint(provider) === check.url
+            ));
+            return active.length === entries.length ? prev : Object.fromEntries(active);
+        });
+    }, [config.providers]);
+
+    const checkSd = async (provider: ImageGenProviderConfig, mode: "test" | "fetch") => {
+        const { id } = provider;
+        const pending: SdCheck = {
+            url: sdEndpoint(provider),
+            loading: true,
+            models: mode === "fetch" ? testState[id]?.models : undefined,
+        };
+        setTestState(prev => ({ ...prev, [id]: pending }));
+        // Only the still-current request can settle this provider's state.
+        const finish = (update: Pick<SdCheck, "models" | "result" | "error">) => {
+            setTestState(prev => prev[id] === pending
+                ? { ...prev, [id]: { ...pending, ...update, loading: false } }
+                : prev);
+        };
         try {
-            const models = await testSdConnection(baseUrl || "http://127.0.0.1:7860");
-            setTestState(prev => ({
-                ...prev,
-                [providerId]: {
-                    loading: false,
-                    result: t("settings.image_gen.test.success", { count: models.length }),
-                    models
-                }
-            }));
+            const models = await testSdConnection(pending.url);
+            finish({
+                models,
+                result: mode === "test" ? t("settings.image_gen.test.success", { count: models.length }) : undefined,
+            });
         } catch (e) {
-            const msg = typeof e === 'string' ? e : ((e as any)?.message ?? JSON.stringify(e));
-            setTestState(prev => ({
-                ...prev,
-                [providerId]: { loading: false, error: msg }
-            }));
+            finish({ error: typeof e === 'string' ? e : ((e as any)?.message ?? JSON.stringify(e)) });
         }
     };
 
@@ -54,23 +79,6 @@ export default function ImageGenSettings({ config, onChange }: ImageGenSettingsP
             setGenTestState(prev => ({
                 ...prev,
                 [providerId]: { loading: false, error: msg }
-            }));
-        }
-    };
-
-    const fetchSdModels = async (providerId: string, baseUrl: string) => {
-        setTestState(prev => ({ ...prev, [providerId]: { ...prev[providerId], loading: true } }));
-        try {
-            const models = await testSdConnection(baseUrl || "http://127.0.0.1:7860");
-            setTestState(prev => ({
-                ...prev,
-                [providerId]: { loading: false, models }
-            }));
-        } catch (e) {
-            const msg = typeof e === 'string' ? e : ((e as any)?.message ?? JSON.stringify(e));
-            setTestState(prev => ({
-                ...prev,
-                [providerId]: { ...prev[providerId], loading: false, error: msg }
             }));
         }
     };
@@ -250,7 +258,7 @@ export default function ImageGenSettings({ config, onChange }: ImageGenSettingsP
                                                 <label className={labelClasses.replace("mb-2", "mb-0")}>{t("settings.image_gen.fields.model")}</label>
                                                 {provider.provider_type === "stable_diffusion" && (
                                                     <button
-                                                        onClick={() => fetchSdModels(provider.id, provider.base_url || "")}
+                                                        onClick={() => checkSd(provider, "fetch")}
                                                         disabled={testState[provider.id]?.loading}
                                                         className="text-[10px] uppercase tracking-wider text-[var(--color-accent)] hover:underline disabled:opacity-50 flex items-center gap-1"
                                                     >
@@ -358,7 +366,7 @@ export default function ImageGenSettings({ config, onChange }: ImageGenSettingsP
                                         {provider.provider_type === "stable_diffusion" && (
                                             <div className="pt-2 border-t border-[var(--color-border)]">
                                                 <button
-                                                    onClick={() => handleTestSd(provider.id, provider.base_url || "")}
+                                                    onClick={() => checkSd(provider, "test")}
                                                     disabled={testState[provider.id]?.loading}
                                                     className={clsx(
                                                         "w-full py-2 text-xs rounded-lg border transition-all flex items-center justify-center gap-2",
