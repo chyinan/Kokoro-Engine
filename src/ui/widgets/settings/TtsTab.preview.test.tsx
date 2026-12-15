@@ -144,4 +144,83 @@ describe("Test Voice feedback", () => {
         });
         expect(ui.options()).toEqual(["GPT_weights/b.ckpt", "SoVITS_weights/b.pth"]);
     });
+
+    async function openSpeechModels(type: "openai" | "openai_realtime") {
+        vi.stubGlobal("scrollTo", vi.fn());
+        function Settings() {
+            const [config, setConfig] = useState<TtsSystemConfig>({
+                cache: { enabled: false, max_entries: 1, ttl_secs: 60 }, queue: { max_concurrent: 1 },
+                providers: [{ id: "voice", enabled: true, provider_type: type, extra: {},
+                    base_url: "https://a.example/v1", model: "manual-model" }],
+            });
+            return <TtsTab ttsConfig={config} onTtsConfigChange={setConfig} providers={[]} voices={[]}
+                isTtsLoading={false} onRefresh={vi.fn()} ttsEnabled onTtsEnabledChange={vi.fn()}
+                ttsProviderId="browser" onTtsProviderIdChange={vi.fn()} ttsVoice="" onTtsVoiceChange={vi.fn()}
+                ttsSpeed="1" onTtsSpeedChange={vi.fn()} ttsPitch="1" onTtsPitchChange={vi.fn()} />;
+        }
+        await act(async () => root.render(<Settings />));
+        const edit = Array.from(container.querySelectorAll("button"))
+            .find(button => button.textContent === "settings.tts.manage_providers.edit")!;
+        await act(async () => edit.click());
+        const button = container.querySelector<HTMLButtonElement>('[aria-label="settings.tts.fields.fetch_models"]')!;
+        const input = container.querySelector<HTMLInputElement>('[placeholder="https://api.openai.com/v1"]')!;
+        return {
+            change: () => act(async () => {
+                Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "https://b.example/v1");
+                input.dispatchEvent(new Event("input", { bubbles: true }));
+            }),
+            button,
+            fetch: () => act(async () => button.click()),
+            options: () => Array.from(container.querySelectorAll<HTMLOptionElement>("#tts-models-voice option"), o => o.value),
+        };
+    }
+
+    it.each(["openai", "openai_realtime"] as const)("scopes %s suggestions to the current service", async type => {
+        const ui = await openSpeechModels(type);
+        vi.mocked(invoke).mockResolvedValueOnce(["model-a"]);
+        await ui.fetch();
+        expect(ui.options()).toEqual(["model-a"]);
+        await ui.change();
+        expect(ui.options()).toEqual([]);
+        expect(container.querySelector<HTMLInputElement>('[list="tts-models-voice"]')!.value).toBe("manual-model");
+    });
+
+    it("retries a failed model lookup and clears the prior endpoint error", async () => {
+        const ui = await openSpeechModels("openai");
+        vi.mocked(invoke).mockRejectedValueOnce(new Error("Endpoint A unavailable"));
+        await ui.fetch();
+        expect(container.querySelector('[role="alert"]')?.textContent).toContain("Endpoint A unavailable");
+        expect(ui.button.disabled).toBe(false);
+        vi.mocked(invoke).mockResolvedValueOnce(["recovered"]);
+        await ui.fetch();
+        expect(ui.options()).toEqual(["recovered"]);
+        expect(container.querySelector('[role="alert"]')).toBeNull();
+
+        vi.mocked(invoke).mockRejectedValueOnce(new Error("Endpoint A offline"));
+        await ui.fetch();
+        expect(container.querySelector('[role="alert"]')?.textContent).toContain("Endpoint A offline");
+        await ui.change();
+        expect(container.querySelector('[role="alert"]')).toBeNull();
+        expect(ui.options()).toEqual([]);
+    });
+
+    it.each(["success", "failure"])("allows a fresh speech model lookup and ignores the stale %s", async outcome => {
+        const ui = await openSpeechModels("openai");
+        const old = deferred<string[]>();
+        vi.mocked(invoke).mockReturnValueOnce(old.promise).mockResolvedValueOnce(["model-b"]);
+        await ui.fetch();
+        expect(ui.button.disabled).toBe(true);
+        await ui.change();
+        expect(ui.button.disabled).toBe(false);
+        await ui.fetch();
+        expect(invoke).toHaveBeenLastCalledWith("list_openai_tts_models",
+            { config: expect.objectContaining({ base_url: "https://b.example/v1" }) }, undefined);
+        expect(ui.options()).toEqual(["model-b"]);
+        await act(async () => {
+            if (outcome === "success") old.resolve(["model-a"]);
+            else old.reject(new Error("Previous endpoint failed"));
+        });
+        expect(ui.options()).toEqual(["model-b"]);
+        expect(container.querySelector('[role="alert"]')).toBeNull();
+    });
 });

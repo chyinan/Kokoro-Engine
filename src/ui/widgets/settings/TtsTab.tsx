@@ -91,9 +91,9 @@ export default function TtsTab({
     const [editingProviderId, setEditingProviderId] = useState<string | null>(null);
     const [modelScans, setModelScans] = useState<Record<string, { path: string; models: GptSovitsModels }>>({});
     const latestScan = useRef(new Map<string, symbol>());
-    const [openAITtsModels, setOpenAITtsModels] = useState<Map<string, Array<string>>>(() => new Map());
-    const [loadingModelProviders, setLoadingModelProviders] = useState<Set<string>>(() => new Set());
-    const [modelErrors, setModelErrors] = useState<Map<string, string>>(() => new Map());
+    const [modelQueries, setModelQueries] = useState<Map<string, {
+        provider: ProviderConfigData; loading: boolean; models?: string[]; error?: string;
+    }>>(() => new Map());
     const [customVoiceProviderId, setCustomVoiceProviderId] = useState<string | null>(null);
     const previewId = useRef<string | null>(null);
     const [testError, setTestError] = useState<string | null>(null);
@@ -272,6 +272,13 @@ export default function TtsTab({
         if (!ttsConfig) return;
         if (ttsConfig.providers[index].id === "browser") return;
 
+        const removedId = ttsConfig.providers[index].id;
+        setModelQueries(current => {
+            if (!current.has(removedId)) return current;
+            const next = new Map(current);
+            next.delete(removedId);
+            return next;
+        });
         const newProviders = ttsConfig.providers.filter((_, i) => i !== index);
         onTtsConfigChange({ ...ttsConfig, providers: newProviders });
         if (editingProviderId === ttsConfig.providers[index].id) {
@@ -279,24 +286,26 @@ export default function TtsTab({
         }
     };
 
+    const modelQueryFor = (provider: ProviderConfigData) => {
+        const query = modelQueries.get(provider.id);
+        const owner = query?.provider;
+        return owner && owner.provider_type === provider.provider_type
+            && owner.base_url === provider.base_url && owner.endpoint === provider.endpoint
+            && owner.api_key === provider.api_key && owner.api_key_env === provider.api_key_env
+            ? query : undefined;
+    };
+
     const fetchOpenAITtsModels = async (provider: ProviderConfigData): Promise<void> => {
-        setLoadingModelProviders(current => new Set(current).add(provider.id));
-        setModelErrors(current => {
-            const next = new Map(current);
-            next.delete(provider.id);
-            return next;
-        });
+        const request = { provider, loading: true };
+        setModelQueries(current => new Map(current).set(provider.id, request));
+        const finish = (result: { models: string[] } | { error: string }) => {
+            setModelQueries(current => current.get(provider.id) !== request ? current
+                : new Map(current).set(provider.id, { provider, loading: false, ...result }));
+        };
         try {
-            const models = await listOpenAITtsModels(provider);
-            setOpenAITtsModels(current => new Map(current).set(provider.id, models));
+            finish({ models: await listOpenAITtsModels(provider) });
         } catch (error) {
-            setModelErrors(current => new Map(current).set(provider.id, getKokoroErrorMessage(error)));
-        } finally {
-            setLoadingModelProviders(current => {
-                const next = new Set(current);
-                next.delete(provider.id);
-                return next;
-            });
+            finish({ error: getKokoroErrorMessage(error) });
         }
     };
 
@@ -973,19 +982,19 @@ export default function TtsTab({
                                                     {provider.provider_type !== "azure" && (
                                                         <>
                                                             <datalist id={`tts-models-${provider.id}`}>
-                                                                {(openAITtsModels.get(provider.id) ?? []).map(model => (
+                                                                {(modelQueryFor(provider)?.models ?? []).map(model => (
                                                                     <option key={model} value={model} />
                                                                 ))}
                                                             </datalist>
                                                             <button
                                                                 type="button"
                                                                 onClick={() => { void fetchOpenAITtsModels(provider); }}
-                                                                disabled={loadingModelProviders.has(provider.id)}
+                                                                disabled={modelQueryFor(provider)?.loading}
                                                                 aria-label={t("settings.tts.fields.fetch_models")}
                                                                 title={t("settings.tts.fields.fetch_models")}
                                                                 className="p-2 rounded border border-[var(--color-border)] text-[var(--color-text-secondary)] hover:text-[var(--color-accent)] disabled:opacity-50"
                                                             >
-                                                                <RefreshCw size={14} className={loadingModelProviders.has(provider.id) ? "animate-spin" : ""} />
+                                                                <RefreshCw size={14} className={modelQueryFor(provider)?.loading ? "animate-spin" : ""} />
                                                             </button>
                                                         </>
                                                     )}
@@ -995,9 +1004,9 @@ export default function TtsTab({
                                                         <p className="text-[10px] text-[var(--color-text-muted)] mt-1">
                                                             {t("settings.tts.fields.model_list_hint")}
                                                         </p>
-                                                        {modelErrors.get(provider.id) && (
+                                                        {modelQueryFor(provider)?.error && (
                                                             <p role="alert" className="text-[10px] text-[var(--color-error)] mt-1">
-                                                                {modelErrors.get(provider.id)}
+                                                                {modelQueryFor(provider)?.error}
                                                             </p>
                                                         )}
                                                     </>
