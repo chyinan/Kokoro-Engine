@@ -80,6 +80,7 @@ import type {
     GptSovitsModels,
     MemoryRecord,
     CharacterRecord,
+    CommittedCharacterRuntime,
 } from "../../lib/kokoro-bridge";
 import { normalizeBackgroundConfigForImageCount, type BackgroundConfig } from "../hooks/useBackgroundSlideshow";
 import type { Live2DDisplayMode } from "../../features/live2d/Live2DViewer";
@@ -312,7 +313,6 @@ export default function SettingsPanel({ isOpen, onClose, activeTab: activeTabPro
     const baselineVisionConfigRef = useRef<VisionConfig | null>(null);
     const baselineVisionEnabledRef = useRef(false);
     const baselineUserLangRef = useRef("");
-    const baselineResponseLangRef = useRef("");
     const baselineJailbreakPromptRef = useRef("");
     const [botSettings, setBotSettings] = useState<{
         baseline: BotConfig | null;
@@ -352,7 +352,7 @@ export default function SettingsPanel({ isOpen, onClose, activeTab: activeTabPro
             setTtsEnabled(enabled);
             setVisionEnabled(vision);
             setVoiceInterrupt(voiceInt);
-            setResponseLang(respLang);
+            setResponseLanguageDraft({ characterId: activeCharacterId, baseline: respLang, value: respLang });
             setUserLang(uLang);
             setBotSettings({ baseline: null, draft: null });
             setLocalVisionConfig(visionConfigProp ?? null);
@@ -372,7 +372,6 @@ export default function SettingsPanel({ isOpen, onClose, activeTab: activeTabPro
             };
             baselineVisionEnabledRef.current = vision;
             baselineVoiceInterruptRef.current = voiceInt;
-            baselineResponseLangRef.current = respLang;
             baselineUserLangRef.current = uLang;
             setLocalImageGenConfig(baselineImageGenConfigRef.current);
             baselineLlmConfigRef.current = llmConfigProp ?? null;
@@ -494,12 +493,22 @@ export default function SettingsPanel({ isOpen, onClose, activeTab: activeTabPro
     );
 
     useEffect(() => {
-        const syncCharacterRuntime = () => {
+        const syncCharacterRuntime = (event: Event) => {
             setTtsVoice(readStringSetting(APP_SETTING_KEYS.ttsVoice, ""));
             setTtsSpeed(readStringSetting(APP_SETTING_KEYS.ttsSpeed, "1.0"));
             setTtsPitch(readStringSetting(APP_SETTING_KEYS.ttsPitch, "1.0"));
             setTtsProviderId(readStringSetting(APP_SETTING_KEYS.ttsProvider, "browser"));
             setTtsEnabled(readBooleanSetting(APP_SETTING_KEYS.ttsEnabled, false));
+            const runtime = (event as CustomEvent<CommittedCharacterRuntime>).detail?.runtime;
+            if (runtime) {
+                const language = runtime.response_language;
+                setResponseLanguageDraft(current => ({
+                    characterId: runtime.character_id,
+                    baseline: language,
+                    value: current.characterId === runtime.character_id && current.value !== current.baseline
+                        ? current.value : language,
+                }));
+            }
         };
         window.addEventListener("kokoro-character-runtime-changed", syncCharacterRuntime);
         return () => window.removeEventListener("kokoro-character-runtime-changed", syncCharacterRuntime);
@@ -566,8 +575,13 @@ export default function SettingsPanel({ isOpen, onClose, activeTab: activeTabPro
     }, [isOpen]);
 
     // Response Language
-    const [responseLang, setResponseLang] = useState(() =>
-        readStringSetting(APP_SETTING_KEYS.responseLanguage, "")
+    const [responseLanguageDraft, setResponseLanguageDraft] = useState(() => {
+        const value = readStringSetting(APP_SETTING_KEYS.responseLanguage, "");
+        return { characterId: activeCharacterId, baseline: value, value };
+    });
+    const responseLang = responseLanguageDraft.value;
+    const setResponseLang = (value: string) => setResponseLanguageDraft(current =>
+        current.characterId === activeCharacterId ? { ...current, value } : current
     );
 
     // User Language (for translation)
@@ -921,7 +935,8 @@ export default function SettingsPanel({ isOpen, onClose, activeTab: activeTabPro
         }
         // 8. Track Live2D Model & Response Language changes
         const modelDirty = localCustomModelPath !== baselineCustomModelPathRef.current;
-        const responseLangDirty = responseLang !== baselineResponseLangRef.current;
+        const responseLangDirty = responseLanguageDraft.characterId === saveCharacterId
+            && responseLang !== responseLanguageDraft.baseline;
 
         // 9. CONDITIONAL RUNTIME RELOAD:
         // Only trigger onCharacterRuntimeChange if one of the runtime-sensitive fields changed!
@@ -961,7 +976,9 @@ export default function SettingsPanel({ isOpen, onClose, activeTab: activeTabPro
                 });
                 pendingRuntimePersonaRef.current = null;
                 if (responseLangDirty) {
-                    baselineResponseLangRef.current = responseLang;
+                    setResponseLanguageDraft(current => current.characterId === saveCharacterId
+                        ? { ...current, baseline: responseLang } : current
+                    );
                 }
                 if (modelDirty) {
                     baselineCustomModelPathRef.current = localCustomModelPath;
@@ -974,9 +991,6 @@ export default function SettingsPanel({ isOpen, onClose, activeTab: activeTabPro
                 saveErrors.push(getKokoroErrorMessage(e));
             }
         } else if (isSaveSessionCurrent()) {
-            if (responseLangDirty) {
-                baselineResponseLangRef.current = responseLang;
-            }
             if (modelDirty) {
                 baselineCustomModelPathRef.current = localCustomModelPath;
             }
@@ -1087,7 +1101,7 @@ export default function SettingsPanel({ isOpen, onClose, activeTab: activeTabPro
         bg.setConfig(restoredBg);
         bgConfigDirtyRef.current = false;
         setUserLang(baselineUserLangRef.current);
-        setResponseLang(baselineResponseLangRef.current);
+        setResponseLanguageDraft(current => ({ ...current, value: current.baseline }));
         setTtsVoice(baselineTtsParamsRef.current.voice);
         setTtsSpeed(baselineTtsParamsRef.current.speed);
         setTtsPitch(baselineTtsParamsRef.current.pitch);

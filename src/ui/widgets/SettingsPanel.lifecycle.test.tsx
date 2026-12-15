@@ -8,6 +8,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
 import type { CharacterRecord, VisionConfig, SttConfig, TtsSystemConfig, BotConfig } from "@/lib/kokoro-bridge";
+import { APP_SETTING_KEYS } from "@/lib/app-settings";
 import { emptyCharacterDetails } from "@/features/characters/character-record";
 import { DEFAULT_BACKGROUND_CONFIG } from "../hooks/useBackgroundSlideshow";
 import {
@@ -926,6 +927,76 @@ describe("SettingsPanel persona lifecycle and isolation", () => {
     expect(container.textContent).not.toContain("settings.backup.auto_loading");
     expect(container.querySelector<HTMLInputElement>('[placeholder="settings.backup.auto_dir_placeholder"]')?.value)
       .toBe(config.backup_dir);
+  });
+
+  async function openResponseLanguageSettings() {
+    const writeRuntime = vi.fn(async () => undefined);
+    const props = {
+      isOpen: true, onClose: vi.fn(), activeTab: "persona" as const,
+      characters: [char1, char2], backgroundControls: { ...dummyBackgroundControls(), config: DEFAULT_BACKGROUND_CONFIG },
+      displayMode: "full" as const, onDisplayModeChange: vi.fn(), customModelPath: null,
+      onCustomModelChange: vi.fn(), renderFps: 60, onRenderFpsChange: vi.fn(),
+      onActivateCharacter: vi.fn(), onCharacterRuntimeChange: writeRuntime,
+    };
+    const render = (activeCharacterId: string) =>
+      act(async () => root.render(createElement(SettingsPanel, { ...props, activeCharacterId })));
+    const commit = (activeCharacterId: string, responseLanguage: string) => act(async () => {
+      localStorage.setItem(APP_SETTING_KEYS.responseLanguage, responseLanguage);
+      window.dispatchEvent(new CustomEvent("kokoro-character-runtime-changed", {
+        detail: { runtime: { character_id: activeCharacterId, response_language: responseLanguage } },
+      }));
+    });
+    const trigger = () => Array.from(container.querySelectorAll("label"))
+      .find(label => label.textContent?.includes("settings.persona.response_lang.label"))!
+      .parentElement!.querySelector("button")!;
+    const choose = async (label: string) => {
+      await act(async () => trigger().click());
+      const option = Array.from(document.querySelectorAll<HTMLSpanElement>("#select-portal-root span"))
+        .find(span => span.textContent === label)!;
+      await act(async () => option.click());
+    };
+    localStorage.setItem(APP_SETTING_KEYS.responseLanguage, "English");
+    await render(char1.id);
+    return { render, commit, choose, trigger, writeRuntime };
+  }
+
+  it("never saves the previous character's response-language draft into a switching or switched character", async () => {
+    const { render, commit, choose, trigger, writeRuntime } = await openResponseLanguageSettings();
+    await choose("日本語 (Japanese)");
+    await render(char2.id); // The new selection can render before the commit event.
+    await saveSettings();
+    expect(writeRuntime).not.toHaveBeenCalled();
+    await commit(char2.id, "中文");
+    expect(trigger().textContent).toBe("中文 (Simplified Chinese)");
+    await saveSettings();
+    expect(writeRuntime).not.toHaveBeenCalled();
+  });
+
+  it("saves the new character's language even if it equals the previous character's baseline", async () => {
+    const { render, commit, choose, writeRuntime } = await openResponseLanguageSettings();
+    await render(char2.id);
+    await commit(char2.id, "中文");
+    await choose("English");
+    await saveSettings();
+    expect(writeRuntime).toHaveBeenCalledExactlyOnceWith({ responseLanguage: "English" });
+  });
+
+  it("preserves a dirty response language when the same character runtime is refreshed", async () => {
+    const { commit, choose, trigger, writeRuntime } = await openResponseLanguageSettings();
+    await choose("日本語 (Japanese)");
+    await commit(char1.id, "English");
+    expect(trigger().textContent).toBe("日本語 (Japanese)");
+    await saveSettings();
+    expect(writeRuntime).toHaveBeenCalledExactlyOnceWith({ responseLanguage: "日本語" });
+  });
+
+  it("preserves the explicit Auto choice for the newly committed character", async () => {
+    const { render, commit, choose, writeRuntime } = await openResponseLanguageSettings();
+    await render(char2.id);
+    await commit(char2.id, "中文");
+    await choose("settings.persona.response_lang.auto");
+    await saveSettings();
+    expect(writeRuntime).toHaveBeenCalledExactlyOnceWith({ responseLanguage: "" });
   });
 
   it.each([false, true])("does not forward character A runtime changes after switching to B while saving A (return to A: %s)", async returnToA => {
