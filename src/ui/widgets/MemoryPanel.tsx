@@ -1,7 +1,7 @@
 // pattern: Mixed (unavoidable)
 // Reason: React 组件同时承载展示逻辑、事件订阅、状态更新与 IPC 调用，当前阶段只做最小前端接线。
 import { events } from "@/lib/generated/ipc";
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useState, useEffect, useCallback, useRef, useLayoutEffect } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { clsx } from "clsx";
 import { useTranslation } from "react-i18next";
@@ -264,18 +264,24 @@ export default function MemoryPanel({ characterId }: MemoryPanelProps) {
         fetchMemories();
     }, [fetchMemories]);
 
+    // Dream actions can outlive a character switch. Refresh only the currently
+    // mounted page, including when the user has switched away and back.
+    const activeView = useRef<{ characterId: string; fetchMemories: typeof fetchMemories } | null>(null);
+    useLayoutEffect(() => {
+        activeView.current = { characterId: selectedCharId, fetchMemories };
+        return () => { activeView.current = null; };
+    }, [selectedCharId, fetchMemories]);
+
     // Auto-refresh when backend writes a new memory (e.g. via Telegram tool call)
-    const fetchMemoriesRef = useRef(fetchMemories);
-    useEffect(() => { fetchMemoriesRef.current = fetchMemories; }, [fetchMemories]);
     useEffect(() => {
         const unlisten = events.memoryUpdated.listen((event) => {
-            // Only refresh if the updated character matches the currently viewed one
-            if (!event.payload || event.payload === selectedCharId) {
-                fetchMemoriesRef.current();
+            const current = activeView.current;
+            if (current && (!event.payload || event.payload === current.characterId)) {
+                void current.fetchMemories();
             }
         });
         return () => { unlisten.then(fn => fn()); };
-    }, [selectedCharId]);
+    }, []);
 
     // Filter client-side by search query (simple text match)
     const filtered = searchQuery.trim()
@@ -340,14 +346,21 @@ export default function MemoryPanel({ characterId }: MemoryPanelProps) {
         }
     };
 
+    const refreshAfterDream = async () => {
+        const current = activeView.current;
+        if (current?.characterId !== selectedCharId) return;
+        await Promise.all([fetchDreaming(), current.fetchMemories()]);
+    };
+
     const handleRunDream = async () => {
         if (!selectedCharId) return;
         setDreamRunning(true);
         setDreamError(null);
         try {
             await runDreamNow(selectedCharId);
-            await Promise.all([fetchDreaming(), fetchMemories()]);
+            await refreshAfterDream();
         } catch (e) {
+            if (activeView.current?.characterId !== selectedCharId) return;
             setDreamError(typeof e === "string" ? e : ((e as any)?.message ?? JSON.stringify(e)));
         } finally {
             setDreamRunning(false);
@@ -363,11 +376,12 @@ export default function MemoryPanel({ characterId }: MemoryPanelProps) {
             } else {
                 await rejectDreamProposal(id);
             }
-            await Promise.all([fetchDreaming(), fetchMemories()]);
+            await refreshAfterDream();
         } catch (e) {
+            if (activeView.current?.characterId !== selectedCharId) return;
             setDreamError(typeof e === "string" ? e : ((e as any)?.message ?? JSON.stringify(e)));
         } finally {
-            setDreamActionId(null);
+            setDreamActionId((pending) => pending === id ? null : pending);
         }
     };
 
