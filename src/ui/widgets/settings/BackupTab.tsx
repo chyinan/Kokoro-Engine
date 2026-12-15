@@ -1,6 +1,6 @@
 // pattern: Imperative Shell
 
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import { motion } from 'framer-motion';
 import { clsx } from 'clsx';
 import { Download, Upload, Loader2, Check, AlertTriangle, Database, FileJson, Clock, FolderOpen, Trash2, Play } from 'lucide-react';
@@ -55,11 +55,12 @@ export function BackupTab({
     const [backupResourceMode, setBackupResourceMode] = useState<BackupResourceMode>('data-only');
 
     // Import state
-    const [preview, setPreview] = useState<ImportPreview | null>(null);
+    const selectionId = useRef(0);
+    const [selection, setSelection] = useState<{ path: string; preview: ImportPreview } | null>(null);
+    const preview = selection?.preview;
     const [importing, setImporting] = useState(false);
     const [importDone, setImportDone] = useState<{ message: string; reloadRequired: boolean } | null>(null);
     const [importError, setImportError] = useState<string | null>(null);
-    const [importFilePath, setImportFilePath] = useState<string | null>(null);
 
     // Import options
     const [importDb, setImportDb] = useState(true);
@@ -197,7 +198,9 @@ export function BackupTab({
     };
 
     const handleSelectImport = async () => {
-        setPreview(null);
+        // Opening a new picker supersedes every pending step, even if it is cancelled.
+        const id = ++selectionId.current;
+        setSelection(null);
         setImportDone(null);
         setImportError(null);
         try {
@@ -205,27 +208,30 @@ export function BackupTab({
                 filters: [{ name: 'Kokoro Backup', extensions: ['kokoro'] }],
                 multiple: false,
             });
-            if (!filePath) return;
+            if (!filePath || id !== selectionId.current) return;
             const path = typeof filePath === 'string' ? filePath : filePath[0];
-            setImportFilePath(path);
             const p = await previewImport(path);
-            setPreview(p);
-            setImportDb(p.has_database);
-            setImportConfigs(p.has_configs);
+            if (id !== selectionId.current) return;
 
-            // Character instance ids are per machine, so the backup can never match
-            // a local id. Offer the choice instead of guessing.
-            const characters = await listCharacters().catch(() => []);
+            // Only expose confirmation once this backup's mapping is ready.
+            const characters = p.has_database && p.characters?.length
+                ? await listCharacters().catch(() => [])
+                : [];
+            if (id !== selectionId.current) return;
             setLocalCharacters(characters);
             setCharacterTargets(defaultCharacterTargets(p.characters ?? [], characters));
+            setImportDb(p.has_database);
+            setImportConfigs(p.has_configs);
+            setSelection({ path, preview: p });
         } catch (e: any) {
+            if (id !== selectionId.current) return;
             const msg = typeof e === 'string' ? e : (e?.message ?? JSON.stringify(e));
             setImportError(msg);
         }
     };
 
     const handleImport = async () => {
-        if (!importFilePath) return;
+        if (!selection || importing) return;
         setImporting(true);
         setImportError(null);
         setImportDone(null);
@@ -243,7 +249,7 @@ export function BackupTab({
             const plan = importDb
                 ? buildCharacterPlan(characterTargets)
                 : { merges: [], ignored: [] };
-            const result = await importData(importFilePath, {
+            const result = await importData(selection.path, {
                 import_database: importDb,
                 import_configs: importConfigs,
                 conflict_strategy: conflictStrategy,
@@ -277,7 +283,7 @@ export function BackupTab({
                 message: notes.length > 0 ? `${summary}\n\n${notes.join('\n')}` : summary,
                 reloadRequired: Boolean(legacyTelegramSkip && (importDb || result.imported_configs > 0)),
             });
-            setPreview(null);
+            setSelection(null);
             if (!legacyTelegramSkip) setTimeout(() => window.location.reload(), 1500);
         } catch (e: any) {
             const msg = typeof e === 'string' ? e : (e?.message ?? JSON.stringify(e));
@@ -488,7 +494,7 @@ export function BackupTab({
                     whileHover={{ scale: 1.02 }}
                     whileTap={{ scale: 0.98 }}
                     onClick={handleSelectImport}
-                    disabled={importDone?.reloadRequired}
+                    disabled={importing || importDone?.reloadRequired}
                     className={clsx(
                         "flex items-center gap-2 px-4 py-2.5 rounded-lg text-sm font-heading font-semibold tracking-wider",
                         "border border-[var(--color-border)] text-[var(--color-text-secondary)]",
