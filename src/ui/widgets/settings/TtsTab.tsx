@@ -209,9 +209,12 @@ export default function TtsTab({
     }, []);
 
     const stopPreview = () => {
+        const requestId = previewId.current;
         previewId.current = null;
         setTestError(null);
-        window.dispatchEvent(new Event("kokoro-tts-stop"));
+        if (requestId) {
+            window.dispatchEvent(new CustomEvent("kokoro-tts-stop", { detail: { request_id: requestId } }));
+        }
     };
 
     const addProvider = (type: string) => {

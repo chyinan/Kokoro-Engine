@@ -50,6 +50,25 @@ describe("Test Voice feedback", () => {
         act(() => { callback({ event, id: 1, payload: { request_id: requestId, error: "Playback failed" } }); });
     }
 
+    it("does not request a stop before listening, then stops only its own preview", async () => {
+        const requests = vi.fn();
+        window.addEventListener("kokoro-tts-stop", requests);
+        try {
+            await click("stop_test");
+            expect(requests).not.toHaveBeenCalled();
+            await click("test");
+            const ownPreview = getLatestTtsRequestId();
+            await click("stop_test");
+            expect(requests).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+                detail: { request_id: ownPreview },
+            }));
+            await click("stop_test");
+            expect(requests).toHaveBeenCalledOnce();
+        } finally {
+            window.removeEventListener("kokoro-tts-stop", requests);
+        }
+    });
+
     it("only displays playback failures for its current preview", async () => {
         playbackError("chat_turn");
         expect(container.querySelector('[role="alert"]')).toBeNull();
