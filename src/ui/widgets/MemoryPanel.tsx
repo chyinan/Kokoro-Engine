@@ -102,6 +102,8 @@ const DREAM_PROPOSAL_TYPE_IMPACT_KEYS: Record<string, string> = {
     llm_discovery_update_review: "settings.memory.dream.proposal_impacts.llm_discovery_review",
 };
 
+const PAGE_SIZE = 50;
+
 const DREAM_HOUR_OPTIONS = Array.from({ length: 24 }, (_, hour) => ({
     value: String(hour),
     label: `${hour.toString().padStart(2, "0")}:00`,
@@ -119,7 +121,8 @@ export default function MemoryPanel({ characterId }: MemoryPanelProps) {
     const [editContentPrefix, setEditContentPrefix] = useState<string | null>(null);
     const [editImportance, setEditImportance] = useState(0.5);
     const [deletingId, setDeletingId] = useState<number | null>(null);
-    const [page, setPage] = useState(0);
+    const memoryLimit = useRef(PAGE_SIZE);
+    const memoryRequest = useRef(0);
     const [memoryEnabled, setMemoryEnabledState] = useState(true);
     const [togglingMemory, setTogglingMemory] = useState(false);
     const [dreamingSummary, setDreamingSummary] = useState<MemoryDreamingSummary | null>(null);
@@ -133,7 +136,6 @@ export default function MemoryPanel({ characterId }: MemoryPanelProps) {
     const [dreamConfigLoading, setDreamConfigLoading] = useState(false);
     const [dreamConfigSaving, setDreamConfigSaving] = useState(false);
     const [dreamConfigSaved, setDreamConfigSaved] = useState(false);
-    const pageSize = 50; // Load more for graph/timeline
     const requestEpochRef = useRef(0);
 
     // ── Character selector state ──
@@ -145,7 +147,8 @@ export default function MemoryPanel({ characterId }: MemoryPanelProps) {
         setMemories([]);
         setTotal(0);
         setLoading(false);
-        setPage(0);
+        memoryRequest.current += 1;
+        memoryLimit.current = PAGE_SIZE;
         setSearchQuery("");
         setEditingId(null);
         setDeletingId(null);
@@ -239,26 +242,25 @@ export default function MemoryPanel({ characterId }: MemoryPanelProps) {
             .finally(() => setDreamConfigLoading(false));
     }, []);
 
-    const fetchMemories = useCallback(async () => {
-        console.log("[MemoryPanel] fetchMemories called with selectedCharId:", selectedCharId);
+    const fetchMemories = useCallback(async (limit = memoryLimit.current) => {
         if (!selectedCharId) return;
-        const requestedCharacterId = selectedCharId;
-        const requestEpoch = requestEpochRef.current;
+        const request = ++memoryRequest.current;
+        memoryLimit.current = limit;
         setLoading(true);
         try {
-            const res = await listMemories(selectedCharId, pageSize, page * pageSize);
-            if (requestEpochRef.current !== requestEpoch || selectedCharId !== requestedCharacterId) return;
+            // Refresh the visible prefix so edits, deletes and incoming memories
+            // cannot shift offset pages into gaps or duplicate entries.
+            const res = await listMemories(selectedCharId, limit, 0);
+            if (request !== memoryRequest.current) return;
             setMemories(res.memories);
             setTotal(res.total);
         } catch (e) {
-            if (requestEpochRef.current !== requestEpoch || selectedCharId !== requestedCharacterId) return;
+            if (request !== memoryRequest.current) return;
             console.error("[MemoryPanel] Failed to load memories:", e);
         } finally {
-            if (requestEpochRef.current === requestEpoch && selectedCharId === requestedCharacterId) {
-                setLoading(false);
-            }
+            if (request === memoryRequest.current) setLoading(false);
         }
-    }, [selectedCharId, page]);
+    }, [selectedCharId]);
 
     useEffect(() => {
         fetchMemories();
@@ -331,7 +333,7 @@ export default function MemoryPanel({ characterId }: MemoryPanelProps) {
         }
     };
 
-    const hasMore = (page + 1) * pageSize < total;
+    const hasMore = memories.length < total;
 
     const handleToggleMemory = async () => {
         const next = !memoryEnabled;
@@ -985,7 +987,8 @@ export default function MemoryPanel({ characterId }: MemoryPanelProps) {
                         {/* Load More */}
                         {hasMore && !searchQuery && (
                             <button
-                                onClick={() => setPage((p) => p + 1)}
+                                disabled={loading}
+                                onClick={() => void fetchMemories(memories.length + PAGE_SIZE)}
                                 className="w-full py-2 text-xs text-[var(--color-text-muted)] hover:text-[var(--color-accent)] transition-colors flex items-center justify-center gap-1"
                             >
                                 <ChevronDown size={12} />
