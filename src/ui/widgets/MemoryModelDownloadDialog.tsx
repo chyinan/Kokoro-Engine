@@ -92,18 +92,16 @@ export default function MemoryModelDownloadDialog({
 
     const stageLabel = status?.installed
         ? t("onboarding.memory_model.status.ready")
-        : progress?.stage === "checking"
-            ? t("onboarding.memory_model.status.checking")
-            : progress?.stage === "verifying"
-                ? t("onboarding.memory_model.status.verifying")
-                : progress?.stage === "complete"
-                    ? isPartialFileComplete
-                        ? t("onboarding.memory_model.status.downloading")
-                        : t("onboarding.memory_model.status.complete")
-                    : progress?.stage === "downloading"
-                        ? t("onboarding.memory_model.status.downloading")
-                        : error
-                            ? t("onboarding.memory_model.status.error")
+        : error
+            ? t("onboarding.memory_model.status.error")
+            : progress?.stage === "checking"
+                ? t("onboarding.memory_model.status.checking")
+                : progress?.stage === "verifying"
+                    ? t("onboarding.memory_model.status.verifying")
+                    : progress?.stage === "complete" && !isPartialFileComplete
+                        ? t("onboarding.memory_model.status.complete")
+                        : progress?.stage === "downloading" || isPartialFileComplete
+                            ? t("onboarding.memory_model.status.downloading")
                             : t("onboarding.memory_model.status.pending");
 
     const primaryLabel = status?.installed
