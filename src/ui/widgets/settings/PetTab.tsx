@@ -36,6 +36,10 @@ export default function PetTab({ isActive }: { isActive: boolean }) {
     const isPresent = useIsPresent();
     const [config, setConfig] = useState<PetConfig | null>(null);
     const [loadError, setLoadError] = useState<string | null>(null);
+    const [windowBusy, setWindowBusy] = useState(false);
+    const [windowError, setWindowError] = useState<string | null>(null);
+    const mounted = useRef(false);
+    const lastUpdate = useRef<PetConfig | null>(null);
     const recordingKeys = useRef(new Set<string>());
     const [saved, setSaved] = useState(false);
     const [recording, setRecording] = useState(false);
@@ -109,6 +113,7 @@ export default function PetTab({ isActive }: { isActive: boolean }) {
     }, []);
 
     useEffect(() => {
+        mounted.current = true;
         loadConfig();
 
         const unlistenClosed = events.petWindowClosed.listen(() => {
@@ -117,10 +122,12 @@ export default function PetTab({ isActive }: { isActive: boolean }) {
         });
 
         const unlistenConfig = events.petConfigUpdated.listen((event) => {
+            lastUpdate.current = event.payload;
             setConfig(event.payload);
         });
 
         return () => {
+            mounted.current = false;
             unlistenClosed.then(fn => fn()).catch(console.error);
             unlistenConfig.then(fn => fn()).catch(console.error);
         };
@@ -138,27 +145,44 @@ export default function PetTab({ isActive }: { isActive: boolean }) {
         );
     }
 
-    const handleToggle = async (enabled: boolean) => {
-        const newCfg = { ...config, enabled };
-        await persistConfig(newCfg);
-        if (enabled) {
-            console.log("[PetTab] Calling show_pet_window...");
-            try {
-                const result = await commands.showPetWindow();
-                console.log("[PetTab] show_pet_window result:", result);
-            } catch (e) {
-                console.error("[PetTab] show_pet_window error:", e);
-            }
-        } else {
-            console.log("[PetTab] Calling hide_pet_window...");
-            await commands.hidePetWindow().catch(console.error);
-        }
-    };
+    const handleWindowAction = async (action: "show" | "hide" | "reset") => {
+        setWindowBusy(true);
+        setWindowError(null);
+        const before = lastUpdate.current;
+        try {
+            if (action === "reset") await commands.movePetWindow(100, 100);
+            else if (action === "show") await commands.showPetWindow();
+            else await commands.hidePetWindow();
 
-    const handleResetPosition = async () => {
-        await commands.movePetWindow(100, 100).catch(console.error);
-        const newCfg = { ...config, position_x: 100, position_y: 100 };
-        await persistConfig(newCfg);
+            // Native show/hide already persist visibility and broadcast the full config.
+            // A later event (including another window hiding the pet) wins over this action.
+            const superseded = () => !mounted.current || before !== lastUpdate.current;
+            if (action !== "reset" && superseded()) return;
+
+            const beforeRead = lastUpdate.current;
+            const snapshot = await commands.getPetConfig();
+            const latest = lastUpdate.current;
+            const current = latest && latest !== beforeRead ? latest : snapshot;
+            let next: PetConfig;
+            if (action === "reset") {
+                next = { ...current, position_x: 100, position_y: 100 };
+            } else {
+                if (superseded()) return;
+                // Hide can succeed without an existing window to update the saved flag.
+                const enabled = action === "show";
+                if (current.enabled === enabled) {
+                    setConfig(current);
+                    return;
+                }
+                next = { ...current, enabled };
+            }
+            await commands.savePetConfig(next);
+            if (latest === lastUpdate.current) setConfig(next);
+        } catch (error) {
+            setWindowError(getKokoroErrorMessage(error));
+        } finally {
+            setWindowBusy(false);
+        }
     };
 
     const labelStyle: React.CSSProperties = {
@@ -197,7 +221,8 @@ export default function PetTab({ isActive }: { isActive: boolean }) {
                     role="switch"
                     aria-label={t("settings.pet.title")}
                     aria-checked={config.enabled}
-                    onClick={() => handleToggle(!config.enabled)}
+                    disabled={windowBusy}
+                    onClick={() => handleWindowAction(config.enabled ? "hide" : "show")}
                     style={{
                         width: "44px", height: "24px", borderRadius: "12px", border: "none",
                         background: config.enabled ? "var(--color-accent)" : "var(--color-border)",
@@ -212,6 +237,8 @@ export default function PetTab({ isActive }: { isActive: boolean }) {
                     }} />
                 </button>
             </div>
+
+            {windowError && <p role="alert">{windowError}</p>}
 
             {/* Shortcut */}
             <div>
@@ -231,7 +258,7 @@ export default function PetTab({ isActive }: { isActive: boolean }) {
                     </div>
                     <button
                         onClick={startRecording}
-                        disabled={recording}
+                        disabled={recording || windowBusy}
                         style={{
                             padding: "8px 14px", borderRadius: "8px",
                             border: "1px solid var(--color-border)",
@@ -253,7 +280,8 @@ export default function PetTab({ isActive }: { isActive: boolean }) {
             <div>
                 <div style={labelStyle}>{t("settings.pet.position_label")}</div>
                 <button
-                    onClick={handleResetPosition}
+                    disabled={windowBusy}
+                    onClick={() => handleWindowAction("reset")}
                     style={{
                         padding: "8px 16px", borderRadius: "8px", border: "1px solid var(--color-border)",
                         background: "var(--color-bg-surface-soft)", color: "var(--color-text-secondary)",
