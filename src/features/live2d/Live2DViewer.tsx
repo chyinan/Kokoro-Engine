@@ -135,41 +135,26 @@ const Live2DViewer = forwardRef<Live2DViewerHandle, Live2DViewerProps>(
                 || modelPath.startsWith("/")
             );
             if (modelSource === "package" || absoluteModelPath) return;
-            void ctrl.loadProfileForModel(modelPath).then(() => {
-                const cached = readJsonSetting<AppliedCharacterCueProfile>(
-                    APP_SETTING_KEYS.characterCueProfileCache,
-                    { cueMap: {}, semanticCueMap: {} },
-                );
-                const profile = ctrl.getModelProfile();
-                if (!profile) return;
-                ctrl.setProfile({
-                    ...profile,
-                    cue_map: { ...profile.cue_map, ...cached.cueMap },
-                    semantic_cue_map: { ...profile.semantic_cue_map, ...cached.semanticCueMap },
-                });
-            });
+            void ctrl.loadProfileForModel(modelPath);
         }, [getActiveController, modelPath, modelSource]);
 
         useEffect(() => {
-            const applyCharacterCues = (event: Event): void => {
-                const ctrl = getActiveController();
-                const profile = ctrl?.getModelProfile();
-                if (!ctrl || !profile) return;
-                const detail = (event as CustomEvent<AppliedCharacterCueProfile>).detail;
-                ctrl.setProfile({
-                    ...profile,
-                    cue_map: { ...profile.cue_map, ...(detail?.cueMap ?? {}) },
-                    semantic_cue_map: {
-                        ...profile.semantic_cue_map,
-                        ...(detail?.semanticCueMap ?? {}),
-                    },
-                });
-            };
-            window.addEventListener("kokoro-character-cue-profile-changed", applyCharacterCues);
-            return () => window.removeEventListener(
-                "kokoro-character-cue-profile-changed",
-                applyCharacterCues,
+            const readCachedCues = () => getActiveController()?.setCharacterCues(
+                readJsonSetting<AppliedCharacterCueProfile | null>(APP_SETTING_KEYS.characterCueProfileCache, null),
             );
+            const applyCharacterCues = (event: Event) => {
+                getActiveController()?.setCharacterCues((event as CustomEvent<AppliedCharacterCueProfile>).detail);
+            };
+            const onStorage = (event: StorageEvent) => {
+                if (event.key === APP_SETTING_KEYS.characterCueProfileCache || event.key === null) readCachedCues();
+            };
+            readCachedCues();
+            window.addEventListener("kokoro-character-cue-profile-changed", applyCharacterCues);
+            window.addEventListener("storage", onStorage);
+            return () => {
+                window.removeEventListener("kokoro-character-cue-profile-changed", applyCharacterCues);
+                window.removeEventListener("storage", onStorage);
+            };
         }, [getActiveController]);
 
         useEffect(() => {
@@ -375,11 +360,7 @@ const Live2DViewer = forwardRef<Live2DViewerHandle, Live2DViewerProps>(
                             // Clear any library profile from the previous
                             // model before deriving native capabilities.
                             ctrl.setProfile(null);
-                            const cached = readJsonSetting<AppliedCharacterCueProfile>(
-                                APP_SETTING_KEYS.characterCueProfileCache,
-                                { cueMap: {}, semanticCueMap: {} },
-                            );
-                            const profile = ctrl.getModelProfile() ?? {
+                            ctrl.setProfile({
                                 version: 1,
                                 model_path: modelPath ?? modelUrl,
                                 available_expressions: ctrl.getAvailableExpressions(),
@@ -387,11 +368,6 @@ const Live2DViewer = forwardRef<Live2DViewerHandle, Live2DViewerProps>(
                                 available_hit_areas: [],
                                 cue_map: {},
                                 semantic_cue_map: {},
-                            };
-                            ctrl.setProfile({
-                                ...profile,
-                                cue_map: { ...profile.cue_map, ...cached.cueMap },
-                                semantic_cue_map: { ...profile.semantic_cue_map, ...cached.semanticCueMap },
                             });
                         }
                     }
