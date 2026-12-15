@@ -2228,6 +2228,84 @@ describe("SettingsPanel persona lifecycle and isolation", () => {
     container.remove();
   });
 
+  describe("image generation settings", () => {
+    const initial = {
+      enabled: false, default_provider: "sd",
+      providers: [{ id: "sd", provider_type: "stable_diffusion", enabled: true }],
+    };
+    const render = (isOpen: boolean, loaded = true) =>
+      act(async () => root.render(createElement(SettingsPanel, {
+        isOpen, onClose: vi.fn(), activeTab: "imagegen", imageGenConfig: loaded ? initial : undefined,
+        backgroundControls: { ...dummyBackgroundControls(), config: DEFAULT_BACKGROUND_CONFIG },
+        displayMode: "full", onDisplayModeChange: vi.fn(), customModelPath: null,
+        onCustomModelChange: vi.fn(), renderFps: 60, onRenderFpsChange: vi.fn(),
+        onActivateCharacter: vi.fn(), onCharacterRuntimeChange: vi.fn(),
+      })));
+    const writes = () => vi.mocked(invoke).mock.calls
+      .filter(([command]) => command === "save_imagegen_config").map(([, args]) => args);
+    const toggle = () => act(async () => {
+      const title = Array.from(container.querySelectorAll("h3"))
+        .find(node => node.textContent === "settings.image_gen.enable.title")!;
+      title.parentElement!.parentElement!.querySelector("button")!.click();
+    });
+    async function reopen() {
+      await act(async () => container.querySelector<HTMLButtonElement>('[data-onboarding-id="settings-cancel-button"]')!.click());
+      await render(false);
+      await render(true);
+    }
+
+    it("persists reverting a saved change to the startup value after reopening", async () => {
+      await render(true);
+      await toggle();
+      await saveSettings();
+      expect(writes()).toEqual([{ config: { ...initial, enabled: true } }]);
+      await reopen();
+      await toggle();
+      await saveSettings();
+      expect(writes()).toEqual([{ config: { ...initial, enabled: true } }, { config: initial }]);
+    });
+
+    it("does not resave a committed image config on an unchanged reopen", async () => {
+      await render(true);
+      await toggle();
+      await saveSettings();
+      await reopen();
+      await saveSettings();
+      expect(writes()).toHaveLength(1);
+    });
+
+    it("does not mark a late initial image config as an edit", async () => {
+      await render(true, false);
+      await render(true);
+      await saveSettings();
+      expect(writes()).toEqual([]);
+    });
+
+    it("restores the last committed config after cancelling a failed edit", async () => {
+      await render(true);
+      await toggle();
+      await saveSettings();
+      await reopen();
+      await toggle();
+      vi.mocked(invoke).mockRejectedValueOnce(new Error("Image settings unavailable"));
+      await saveSettings();
+      expect(container.textContent).toContain("Image settings unavailable");
+      await reopen();
+      await saveSettings();
+      expect(writes()).toEqual([{ config: { ...initial, enabled: true } }, { config: initial }]);
+    });
+
+    it("keeps a failed save retryable without advancing the committed baseline", async () => {
+      await render(true);
+      await toggle();
+      vi.mocked(invoke).mockRejectedValueOnce(new Error("Image settings unavailable"));
+      await saveSettings();
+      expect(container.textContent).toContain("Image settings unavailable");
+      await saveSettings();
+      expect(writes()).toEqual(Array(2).fill({ config: { ...initial, enabled: true } }));
+    });
+  });
+
   describe("desktop pet settings", () => {
     const stored = {
       enabled: false, shortcut: "CmdOrCtrl+Shift+K", position_x: 485, position_y: 230,
