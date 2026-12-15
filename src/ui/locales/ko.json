@@ -469,6 +469,8 @@
             "export": {
                 "button": "Live2D 내보내기",
                 "loading": "내보내는 중...",
+                "success": "“{{name}}” 모델을 내보냈습니다.",
+                "error": "“{{name}}” 모델을 내보내지 못했습니다: {{error}}",
                 "hint": "내보낸 패키지에는 모델 파일과 Kokoro의 cue 매핑이 함께 포함됩니다."
             },
             "gaze_tracking": {

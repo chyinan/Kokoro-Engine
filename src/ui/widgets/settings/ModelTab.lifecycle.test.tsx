@@ -5,10 +5,15 @@ import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { deferred } from "@/lib/chat/__tests__/harness";
+import { save as pickExportPath } from "@tauri-apps/plugin-dialog";
 import * as bridge from "@/lib/kokoro-bridge";
 import ModelTab from "./ModelTab";
 
-vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn(), save: vi.fn() }));
+vi.mock("react-i18next", () => ({ useTranslation: () => ({
+    t: (key: string, args?: { name?: string; error?: string }) => args?.name
+        ? [key, args.name, args.error].filter(Boolean).join(":") : key,
+}) }));
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const a = "Anna/Anna.model3.json";
@@ -37,6 +42,7 @@ beforeEach(() => {
   vi.spyOn(bridge, "listLive2dModels").mockResolvedValue([{ path: a, name: "Anna" }, { path: b, name: "Beta" }]);
   vi.spyOn(bridge, "getLive2dModelProfile").mockImplementation(async path => profile(path));
   vi.spyOn(bridge, "saveLive2dModelProfile").mockImplementation(async value => value);
+  vi.mocked(pickExportPath).mockReset().mockResolvedValue(null);
 });
 
 afterEach(() => {
@@ -52,6 +58,57 @@ const click = (label: string) => act(async () => {
   expect(target?.disabled).toBe(false);
   target!.click();
 });
+const exportLabel = "settings.model.export.button";
+
+it("does not reopen the export picker until the pending one is cancelled", async () => {
+  const choice = deferred<string | null>();
+  vi.mocked(pickExportPath).mockReturnValueOnce(choice.promise);
+  const write = vi.spyOn(bridge, "exportLive2dModel").mockResolvedValue("unused.zip");
+  await render();
+  const button = Array.from(container.querySelectorAll("button"))
+    .find(element => element.textContent?.startsWith(exportLabel))!;
+  await act(async () => { button.click(); button.click(); });
+  expect(pickExportPath).toHaveBeenCalledOnce();
+  expect(button.disabled).toBe(true);
+
+  await act(async () => choice.resolve(null));
+  expect(button.disabled).toBe(false);
+  expect(container.querySelector('[role="alert"], [role="status"]')).toBeNull();
+  expect(write).not.toHaveBeenCalled();
+});
+
+it("reports a destination picker failure without writing an archive", async () => {
+  vi.mocked(pickExportPath).mockRejectedValueOnce(new Error("Destination unavailable"));
+  const write = vi.spyOn(bridge, "exportLive2dModel").mockResolvedValue("unused.zip");
+  await render();
+  await click(exportLabel);
+  expect(container.querySelector('[role="alert"]')?.textContent)
+    .toBe("settings.model.export.error:Anna:Destination unavailable");
+  expect(write).not.toHaveBeenCalled();
+});
+
+it("reports the original model's failed export and confirms a real retry only after it completes", async () => {
+  const failed = deferred<string>();
+  const next = deferred<string>();
+  vi.mocked(pickExportPath).mockResolvedValueOnce("anna.zip").mockResolvedValueOnce("beta.zip");
+  const write = vi.spyOn(bridge, "exportLive2dModel")
+    .mockReturnValueOnce(failed.promise).mockReturnValueOnce(next.promise);
+  await render();
+  await click(exportLabel);
+  expect(write).toHaveBeenNthCalledWith(1, a, "anna.zip");
+  expect(container.querySelector('[role="status"]')).toBeNull();
+  await click("Beta");
+  await act(async () => failed.reject(new Error("Disk full")));
+  expect(container.querySelector('[role="alert"]')?.textContent)
+    .toBe("settings.model.export.error:Anna:Disk full");
+
+  await click(exportLabel);
+  expect(write).toHaveBeenNthCalledWith(2, b, "beta.zip");
+  expect(container.querySelector('[role="alert"], [role="status"]')).toBeNull();
+  await act(async () => next.resolve("beta.zip"));
+  expect(container.querySelector('[role="status"]')?.textContent).toBe("settings.model.export.success:Beta");
+});
+
 const edit = "common.actions.edit";
 const save = "settings.model.mapping.actions.save_cue";
 

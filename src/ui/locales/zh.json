@@ -477,6 +477,8 @@
             "export": {
                 "button": "导出 Live2D",
                 "loading": "导出中...",
+                "success": "已导出「{{name}}」。",
+                "error": "无法导出「{{name}}」：{{error}}",
                 "hint": "导出的压缩包会包含模型文件以及 Kokoro 的 cue 映射。"
             },
             "gaze_tracking": {

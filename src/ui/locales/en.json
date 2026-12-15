@@ -477,6 +477,8 @@
             "export": {
                 "button": "Export Live2D",
                 "loading": "Exporting...",
+                "success": "Exported “{{name}}”.",
+                "error": "Could not export “{{name}}”: {{error}}",
                 "hint": "Exported packages include the model files and Kokoro cue mappings."
             },
             "gaze_tracking": {

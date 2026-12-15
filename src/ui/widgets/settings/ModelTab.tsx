@@ -10,6 +10,7 @@ import {
     importLive2dZip,
     importLive2dFolder,
     exportLive2dModel,
+    getKokoroErrorMessage,
     listLive2dModels,
     deleteLive2dModel,
     renameLive2dModel,
@@ -87,7 +88,11 @@ export default function ModelTab({
         return translated === `settings.model.mapping.areas.${key}` ? value : translated;
     };
     const [isImporting, setIsImporting] = useState(false);
+    const exportInFlight = useRef(false);
     const [isExporting, setIsExporting] = useState(false);
+    const [exportFeedback, setExportFeedback] = useState<
+        { name: string; error?: string } | null
+    >(null);
     const [models, setModels] = useState<Live2dModelInfo[]>([]);
     const [isLoadingModels, setIsLoadingModels] = useState(false);
     const listRevision = useRef(0);
@@ -232,19 +237,24 @@ export default function ModelTab({
     const selectedImportedModel = models.find((model) => model.path === customModelPath) ?? null;
 
     const handleExportModel = async () => {
-        if (!selectedImportedModel) return;
+        if (!selectedImportedModel || exportInFlight.current) return;
+        const { path, name } = selectedImportedModel;
+        exportInFlight.current = true;
+        setIsExporting(true);
+        setExportFeedback(null);
         try {
             const filePath = await save({
-                defaultPath: `${selectedImportedModel.name}.zip`,
+                defaultPath: `${name}.zip`,
                 filters: [{ name: "Live2D Package", extensions: ["zip"] }],
             });
             if (!filePath) return;
 
-            setIsExporting(true);
-            await exportLive2dModel(selectedImportedModel.path, filePath);
+            await exportLive2dModel(path, filePath);
+            setExportFeedback({ name });
         } catch (error) {
-            console.error("Failed to export Live2D model:", error);
+            setExportFeedback({ name, error: getKokoroErrorMessage(error) });
         } finally {
+            exportInFlight.current = false;
             setIsExporting(false);
         }
     };
@@ -680,6 +690,15 @@ export default function ModelTab({
                         {isExporting ? t("settings.model.export.loading") : t("settings.model.export.button")}
                     </span>
                 </motion.button>
+                {exportFeedback && (
+                    <p role={exportFeedback.error === undefined ? "status" : "alert"}
+                        className={clsx("mt-2 break-words text-xs", exportFeedback.error === undefined
+                            ? "text-[var(--color-accent)]" : "text-red-400")}>
+                        {exportFeedback.error === undefined
+                            ? t("settings.model.export.success", { name: exportFeedback.name })
+                            : t("settings.model.export.error", { name: exportFeedback.name, error: exportFeedback.error })}
+                    </p>
+                )}
             </div>
 
             <div className="space-y-3 rounded-xl border border-[var(--color-border)] bg-black/10 p-4">
