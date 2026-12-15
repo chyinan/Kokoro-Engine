@@ -3,6 +3,7 @@
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
+import { deferred } from "@/lib/chat/__tests__/harness";
 import { useWakeWord } from "./useWakeWord";
 
 vi.mock("../../utils/env", () => ({ isTauriEnvironment: () => false }));
@@ -42,4 +43,39 @@ it("review_r10 releases microphone permission granted after wake-word unmount", 
   stopped();
   expect(released).toBe(1);
   expect(contextCreated).not.toHaveBeenCalled();
+});
+
+it("keeps the new session's stream while the previous context is closing", async () => {
+  const oldStop = vi.fn();
+  const newStop = vi.fn();
+  const closing = deferred<void>();
+  const close = vi.fn().mockReturnValueOnce(closing.promise).mockResolvedValue(undefined);
+  const getUserMedia = vi.fn()
+    .mockResolvedValueOnce({ getTracks: () => [{ stop: oldStop }] })
+    .mockResolvedValueOnce({ getTracks: () => [{ stop: newStop }] });
+  Object.defineProperty(navigator, "mediaDevices", { configurable: true, value: { getUserMedia } });
+  vi.stubGlobal("AudioContext", class {
+    destination = {};
+    createMediaStreamSource() { return { connect: vi.fn(), disconnect: vi.fn() }; }
+    createScriptProcessor() { return { connect: vi.fn(), disconnect: vi.fn(), onaudioprocess: null }; }
+    close = close;
+  });
+  function Harness({ sessionGeneration }: { sessionGeneration: number }) {
+    useWakeWord({ enabled: true, mode: "speech", sessionGeneration, onWakeWordDetected: vi.fn() });
+    return null;
+  }
+  const root = createRoot(document.createElement("div"));
+  const render = (sessionGeneration: number) => act(async () => root.render(createElement(Harness, { sessionGeneration })));
+  try {
+    await render(1);
+    await render(2);
+    expect(oldStop).toHaveBeenCalledOnce();
+    expect(getUserMedia).toHaveBeenCalledTimes(2);
+    await act(async () => closing.resolve());
+    expect(newStop).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => root.unmount());
+  }
+  expect(newStop).toHaveBeenCalledOnce();
+  expect(close).toHaveBeenCalledTimes(2);
 });

@@ -533,6 +533,7 @@ export default function ChatPanel({
         readStringSetting(APP_SETTING_KEYS.wakeWord, "")
     );
     useWakeWord({
+        sessionGeneration: view.generation,
         enabled:
             sttEnabled &&
             !isBusy &&

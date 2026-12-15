@@ -10,6 +10,8 @@ import { chatViewFixture as chat } from "../../../lib/chat/view-test-fixture";
 import { recoverChatDraftSubmission, type ChatDraftSubmissionStatus } from "../../../lib/kokoro-bridge";
 import { deferred, turn } from "../../../lib/chat/__tests__/harness";
 import { setLatestCameraFrame } from "../../../lib/camera-frame-cache";
+import { invoke } from "@tauri-apps/api/core";
+import { useWakeWord, type WakeWordOptions } from "../../hooks/useWakeWord";
 import { listen } from "@tauri-apps/api/event";
 vi.mock("../../../lib/chat/application", async () => ({ chatApplication: (await import("../../../lib/chat/view-test-fixture")).chatViewFixture }));
 vi.mock("../../../lib/kokoro-bridge", async original => ({
@@ -49,6 +51,9 @@ let capturedOnWakeWordDetected: ((text?: string) => void) | null = null;
 let voiceInputState = "idle";
 const startVoice = vi.fn();
 
+vi.mock("../../../utils/env", () => ({ isTauriEnvironment: () => true }));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+
 // Mock hooks
 vi.mock("../../hooks", () => ({
     VoiceState: { Idle: "idle", Listening: "listening", Processing: "processing", Speaking: "speaking", Error: "error" },
@@ -62,9 +67,9 @@ vi.mock("../../hooks", () => ({
             stop: vi.fn(),
         };
     },
-    useWakeWord: ({ onWakeWordDetected }: any = {}) => {
-        capturedOnWakeWordDetected = onWakeWordDetected;
-        return { state: "idle", isListening: false, start: vi.fn(), stop: vi.fn() };
+    useWakeWord: (options: WakeWordOptions) => {
+        capturedOnWakeWordDetected = options.onWakeWordDetected;
+        return useWakeWord(options);
     },
     useTypingReveal: ({ onReveal }: any) => ({
         pushDelta: (delta: string) => onReveal?.(delta),
@@ -325,6 +330,32 @@ describe("ChatPanel draft preservation", () => {
         await act(async () => window.dispatchEvent(new Event("kokoro-stt-settings-changed")));
         record(); await finish("review me"); expect(chat.send).not.toHaveBeenCalled();
         expect(loadSavedCharacterDraft("char-1")).toBe("review me");
+    });
+    it.each([
+        { character_id: "char-2", conversation_id: "conv-2", generation: 2, overlap: false },
+        { character_id: "char-1", conversation_id: "conv-1", generation: 3, overlap: true },
+    ])("does not send pending continuous speech to another chat generation ($generation)", async ({ overlap, ...selection }) => {
+        const stop = deferred<null>();
+        vi.mocked(invoke).mockImplementation(async command => command === "stop_native_wake_word" ? stop.promise : null);
+        localStorage.setItem("kokoro_stt_continuous_listening", "true");
+        await act(async () => window.dispatchEvent(new Event("kokoro-stt-settings-changed")));
+        const event = "stt:wake-word-detected";
+        const listener = () => vi.mocked(listen).mock.calls.filter(([name]) => name === event).slice(-1)[0][1];
+        await act(async () => listener()({ event, id: 1, payload: "old speech" }));
+        expect(vi.mocked(invoke).mock.calls.some(([name]) => name === "stop_native_wake_word")).toBe(true);
+        await act(async () => chat.set(selection));
+        const speak = () => act(async () => listener()({ event, id: 2, payload: "new speech" }));
+        if (overlap) await speak();
+        await act(async () => stop.resolve(null));
+        if (!overlap) {
+            expect(chat.send).not.toHaveBeenCalled();
+            expect(container.querySelector("textarea")?.value).toBe("");
+            await speak();
+        }
+        expect(chat.send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            message: "new speech", character_id: selection.character_id,
+            conversation_id: selection.conversation_id, conversation_generation: selection.generation,
+        }));
     });
     it("wake-word recording captures the original session", async () => {
         await act(async () => capturedOnWakeWordDetected?.());
