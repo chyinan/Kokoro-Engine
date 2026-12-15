@@ -12,7 +12,7 @@ import { motion, AnimatePresence } from "framer-motion";
 import { inputClasses, labelClasses, sectionHeadingClasses } from "../../styles/settings-primitives";
 import { Select } from "@/components/ui/select";
 import { createTtsRequestId, getKokoroErrorMessage, synthesize, listGptSovitsModels, listOpenAITtsModels, onTtsPlaybackError } from "../../../lib/kokoro-bridge";
-import { isOpenAITtsModelVoiceSupported, stripTtsProviderVoiceId as stripProviderVoiceId } from "./tts-voice";
+import { isOpenAITtsModelVoiceSupported, normalizeTtsVoice, stripTtsProviderVoiceId as stripProviderVoiceId } from "./tts-voice";
 import type { GptSovitsModels } from "../../../lib/kokoro-bridge";
 import type { ProviderStatus, VoiceProfile, TtsSystemConfig } from "../../../lib/kokoro-bridge";
 import type { ProviderConfigData } from "../../../core/types/mod";
@@ -366,6 +366,8 @@ export default function TtsTab({
                         onChange={providerId => {
                             if (providerId !== ttsProviderId) {
                                 stopPreview();
+                                setCustomVoiceProviderId(null);
+                                onTtsVoiceChange(normalizeTtsVoice(providerId, "", voices, ttsConfig));
                             }
                             onTtsProviderIdChange(providerId);
                         }}

@@ -8,6 +8,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
 import type { CharacterRecord, VisionConfig, SttConfig, TtsSystemConfig, BotConfig } from "@/lib/kokoro-bridge";
+import { APP_SETTING_KEYS } from "@/lib/app-settings";
 import { emptyCharacterDetails } from "@/features/characters/character-record";
 import { DEFAULT_BACKGROUND_CONFIG } from "../hooks/useBackgroundSlideshow";
 import {
@@ -15,6 +16,8 @@ import {
   saveSttConfig,
   getSttConfig,
   getTtsConfig,
+  listTtsProviders,
+  listTtsVoices,
   getBotConfig,
   saveBotConfig,
   getJailbreakPrompt,
@@ -863,6 +866,73 @@ describe("SettingsPanel persona lifecycle and isolation", () => {
     expect(saveBotConfig).toHaveBeenCalledTimes(3);
     expect(vi.mocked(invoke).mock.calls.filter(([command]) => command === "start_telegram_bot")).toHaveLength(1);
     expect(container.textContent).not.toContain("Cannot persist Bot settings");
+  });
+
+  it.each([
+    ["openai", "nova", "nova"],
+    ["openai_realtime", "marin", "marin"],
+    ["omnivoice", null, null],
+    ["azure", null, null],
+  ] as const)("uses the next %s provider voice for both Test and Save", async (providerType, defaultVoice, expectedVoice) => {
+    const savedVoice = "zh-CN-YunxiNeural";
+    const oldId = "edge";
+    const newId = "target";
+    localStorage.setItem(APP_SETTING_KEYS.ttsProvider, oldId);
+    localStorage.setItem(APP_SETTING_KEYS.ttsVoice, savedVoice);
+    vi.mocked(getTtsConfig).mockResolvedValueOnce({
+      cache: { enabled: true, max_entries: 100, ttl_secs: 3600 },
+      queue: { max_concurrent: 2 },
+      providers: [
+        { id: oldId, provider_type: "edge_tts", enabled: true, extra: {} },
+        {
+          id: newId, provider_type: providerType, enabled: true, default_voice: defaultVoice, extra: {},
+          model: providerType === "openai_realtime" ? "gpt-realtime-2.1-mini" : providerType === "openai" ? "gpt-4o-mini-tts" : null,
+        },
+      ],
+    });
+    vi.mocked(listTtsProviders).mockResolvedValueOnce([oldId, newId].map(id => ({
+      id, available: true, capabilities: {
+        supports_streaming: true, supports_emotions: false, supports_speed: true,
+        supports_pitch: false, supports_cloning: false, supports_ssml: false,
+      },
+    })));
+    vi.mocked(listTtsVoices).mockResolvedValueOnce([{
+      voice_id: oldId + "_" + savedVoice, name: savedVoice, language: "zh-CN", gender: "male",
+      engine: "cloud", provider_id: oldId, extra_params: {},
+    }]);
+    const onCharacterRuntimeChange = vi.fn(async () => undefined);
+    await act(async () => root.render(createElement(SettingsPanel, {
+      isOpen: true, onClose: vi.fn(), activeTab: "tts", activeCharacterId: char1.id, characters: [char1],
+      backgroundControls: { ...dummyBackgroundControls(), config: DEFAULT_BACKGROUND_CONFIG },
+      displayMode: "full", onDisplayModeChange: vi.fn(), customModelPath: null,
+      onCustomModelChange: vi.fn(), renderFps: 60, onRenderFpsChange: vi.fn(),
+      onActivateCharacter: vi.fn(), onCharacterRuntimeChange,
+    })));
+
+    const chooseFrom = async (current: string, next: string) => {
+      const trigger = Array.from(container.querySelectorAll("button")).find(button => button.textContent === current)!;
+      await act(async () => trigger.click());
+      const item = Array.from(document.querySelectorAll<HTMLSpanElement>("#select-portal-root span")).find(span => span.textContent === next)!;
+      await act(async () => item.click());
+    };
+    const testVoice = () => clickBotButton("settings.tts.active_settings.test");
+    const preview = () => vi.mocked(invoke).mock.calls.filter(([command]) => command === "synthesize").pop()?.[1];
+    await chooseFrom("EDGE", "EDGE");
+    await testVoice();
+    expect(preview()).toMatchObject({ config: { provider_id: oldId, voice: savedVoice } });
+
+    await chooseFrom("EDGE", "TARGET");
+    await testVoice();
+    if (expectedVoice === null) {
+      expect(preview()).toMatchObject({ config: { provider_id: newId, voice: undefined } });
+    } else {
+      expect(preview()).toMatchObject({ config: { provider_id: newId, voice: expectedVoice } });
+    }
+    await saveSettings();
+    expect(onCharacterRuntimeChange).toHaveBeenCalledOnce();
+    expect(onCharacterRuntimeChange).toHaveBeenCalledWith(expect.objectContaining({
+      tts: expect.objectContaining({ providerId: newId, providerType, voice: expectedVoice }),
+    }));
   });
 
   it.each(["success", "failure"])("settles global provider loading after switching characters (%s)", async outcome => {
