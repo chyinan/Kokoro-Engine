@@ -986,11 +986,18 @@ export default function SettingsPanel({ isOpen, onClose, activeTab: activeTabPro
         }
 
         // 10. Commit Image Gen Config
-        const imageGenDirty = isImageGenConfigDirty(baselineImageGenConfigRef.current, localImageGenConfig);
+        const previousImageConfig = baselineImageGenConfigRef.current;
+        const imageGenDirty = isImageGenConfigDirty(previousImageConfig, localImageGenConfig);
         if (imageGenDirty && localImageGenConfig) {
             try {
                 await saveImageGenConfig(localImageGenConfig);
-                baselineImageGenConfigRef.current = { ...localImageGenConfig };
+                if (baselineImageGenConfigRef.current === previousImageConfig) {
+                    // A panel reopened during this write may still show the old baseline.
+                    // Only advance that exact draft; preserve edits made after reopening.
+                    const committed = { ...localImageGenConfig };
+                    baselineImageGenConfigRef.current = committed;
+                    setLocalImageGenConfig(current => current === previousImageConfig ? committed : current);
+                }
             } catch (e) {
                 console.error("[SettingsPanel] Failed to save Image Gen config:", e);
                 saveErrors.push(getKokoroErrorMessage(e));

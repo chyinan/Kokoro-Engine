@@ -2274,6 +2274,29 @@ describe("SettingsPanel persona lifecycle and isolation", () => {
       expect(writes()).toHaveLength(1);
     });
 
+    it.each([false, true])("reconciles a save completed after reopening (new edit: %s)", async edited => {
+      await render(true);
+      await toggle();
+      let finish!: () => void;
+      const pending = new Promise<void>(resolve => { finish = resolve; });
+      vi.mocked(invoke).mockReturnValueOnce(pending);
+      await saveSettings();
+      expect(writes()).toEqual([{ config: { ...initial, enabled: true } }]);
+      await reopen();
+      expect(saveButton().disabled).toBe(true);
+      if (edited) {
+        // Explicitly returning to the old value is not an untouched draft.
+        await toggle();
+        await toggle();
+      }
+      await act(async () => finish());
+      expect(saveButton().disabled).toBe(false);
+      await saveSettings();
+      const expected = [{ config: { ...initial, enabled: true } }];
+      if (edited) expected.push({ config: initial });
+      expect(writes()).toEqual(expected);
+    });
+
     it("does not mark a late initial image config as an edit", async () => {
       await render(true, false);
       await render(true);
