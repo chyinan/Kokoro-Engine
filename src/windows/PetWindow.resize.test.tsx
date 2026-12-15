@@ -71,6 +71,82 @@ async function openResize() {
 const tick = () => act(async () => { await vi.advanceTimersByTimeAsync(200); });
 const saved = () => vi.mocked(invoke).mock.calls.filter(([name]) => name === "save_pet_config");
 
+const savedModel = (modelPath: string, revision = 1) => ({
+    revision, runtime: { live2d_model: { source: "library", model_id: modelPath } },
+});
+
+it.each(["live2d-model-selection-updated", "character-runtime-committed"] as const)(
+    "does not overwrite %s with an older startup model snapshot",
+    async name => {
+        const recovered = deferred<ReturnType<typeof savedModel>>();
+        const getSnapshot = vi.mocked(invoke).getMockImplementation()!;
+        vi.mocked(invoke).mockImplementation((command, ...rest) => command === "get_committed_character_runtime"
+            ? recovered.promise : getSnapshot(command, ...rest));
+        await act(async () => root.render(<PetWindow />));
+        expect(invoke).toHaveBeenCalledWith("get_committed_character_runtime", undefined, undefined);
+        const handle = vi.mocked(listen).mock.calls.find(([event]) => event === name)![1];
+        const modelPath = "Beta/Beta.model3.json";
+        await act(async () => handle({
+            event: name, id: 1,
+            payload: name === "character-runtime-committed"
+                ? savedModel(modelPath, 2)
+                : { modelPath, modelUrl: "live2d://localhost/" + modelPath, modelSource: "user" },
+        }));
+        expect(viewer.modelPath).toBe(modelPath);
+        await act(async () => recovered.resolve(savedModel("Alpha/Alpha.model3.json")));
+        expect(viewer.modelPath).toBe(modelPath);
+    },
+);
+
+it("waits for the model listener before taking a fallback snapshot", async () => {
+    const register = deferred<() => void>();
+    vi.mocked(listen).mockImplementation((event) => event === "character-runtime-committed"
+        ? register.promise : Promise.resolve(() => {}));
+    const mock = vi.mocked(invoke).getMockImplementation()!;
+    vi.mocked(invoke).mockImplementation((command, ...rest) => command === "get_committed_character_runtime"
+        ? Promise.resolve(savedModel("Saved/Saved.model3.json")) : mock(command, ...rest));
+    try {
+        await act(async () => root.render(<PetWindow />));
+        expect(vi.mocked(invoke).mock.calls.some(([name]) => name === "get_committed_character_runtime")).toBe(false);
+        await act(async () => register.resolve(() => {}));
+        expect(viewer.modelPath).toBe("Saved/Saved.model3.json");
+    } finally {
+        register.resolve(() => {});
+        vi.mocked(listen).mockResolvedValue(() => {});
+    }
+});
+
+it.each(["committed", "display"] as const)(
+    "only overrides an earlier %s update with a provably newer snapshot",
+    async kind => {
+        const register = deferred<() => void>();
+        const delayed = kind === "committed" ? "live2d-model-selection-updated" : "character-runtime-committed";
+        vi.mocked(listen).mockImplementation((event) => event === delayed
+            ? register.promise : Promise.resolve(() => {}));
+        const mock = vi.mocked(invoke).getMockImplementation()!;
+        let latest = savedModel("Alpha/Alpha.model3.json", 1);
+        vi.mocked(invoke).mockImplementation((command, ...rest) => command === "get_committed_character_runtime"
+            ? Promise.resolve(latest) : mock(command, ...rest));
+        try {
+            await act(async () => root.render(<PetWindow />));
+            const name = kind === "committed" ? "character-runtime-committed" : "live2d-model-selection-updated";
+            const handle = vi.mocked(listen).mock.calls.find(([event]) => event === name)![1];
+            const modelPath = "Beta/Beta.model3.json";
+            await act(async () => handle({
+                event: name, id: 1, payload: kind === "committed" ? savedModel(modelPath, 2)
+                    : { modelPath, modelUrl: "live2d://localhost/" + modelPath, modelSource: "user" },
+            }));
+            expect(viewer.modelPath).toBe(modelPath);
+            if (kind === "committed") latest = savedModel("Gamma/Gamma.model3.json", 3);
+            await act(async () => register.resolve(() => {}));
+            expect(viewer.modelPath).toBe(kind === "committed" ? "Gamma/Gamma.model3.json" : modelPath);
+        } finally {
+            register.resolve(() => {});
+            vi.mocked(listen).mockResolvedValue(() => {});
+        }
+    },
+);
+
 it("keeps the latest logical size when leaving resize mode before the debounce", async () => {
     const resize = await openResize();
     await resize(600, 800);
