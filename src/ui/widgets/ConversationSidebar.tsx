@@ -36,6 +36,7 @@ export default function ConversationSidebar({
 }: ConversationSidebarProps) {
     const { t } = useTranslation();
     const [conversations, setConversations] = useState<Conversation[]>([]);
+    const [listStatus, setListStatus] = useState<"loading" | "ready" | "failed">("loading");
     const [isCreating, setIsCreating] = useState(false);
     const isActionBlocked = isCreating || isSwitchingConversation;
     const [editingId, setEditingId] = useState<string | null>(null);
@@ -90,10 +91,15 @@ export default function ConversationSidebar({
     const refresh = useCallback(async () => {
         if (activeDrawer.current !== drawer) return;
         const read = ++latestRead.current;
+        setListStatus("loading");
         try {
             const list = await listConversations(characterId);
-            if (activeDrawer.current === drawer && read === latestRead.current) setConversations(list);
+            if (activeDrawer.current !== drawer || read !== latestRead.current) return;
+            setConversations(list);
+            setListStatus("ready");
         } catch (err) {
+            if (activeDrawer.current !== drawer || read !== latestRead.current) return;
+            setListStatus("failed");
             console.error("[ConversationSidebar] Failed to list conversations:", err);
         }
     }, [characterId, drawer]);
@@ -299,7 +305,20 @@ export default function ConversationSidebar({
 
                     {/* Conversation list */}
                     <div className="flex-1 overflow-y-auto px-2 pb-2 space-y-1 scrollable">
-                        {sortedConversations.length === 0 ? (
+                        {listStatus === "failed" && (
+                            <div role="alert" className="text-center text-xs text-[var(--color-text-muted)] py-3">
+                                <p>{t("chat.history.loadFailed")}</p>
+                                <button type="button" className="mt-2 text-[var(--color-accent)] underline" onClick={() => void refresh()}>
+                                    {t("chat.actions.retry_refresh")}
+                                </button>
+                            </div>
+                        )}
+                        {listStatus === "loading" && sortedConversations.length === 0 && (
+                            <div role="status" className="text-center text-xs text-[var(--color-text-muted)] py-8">
+                                {t("chat.history.loading")}
+                            </div>
+                        )}
+                        {listStatus === "ready" && sortedConversations.length === 0 ? (
                             <div className="text-center text-xs text-[var(--color-text-muted)] py-8">
                                 {t("chat.history.empty")}
                             </div>

@@ -1215,6 +1215,8 @@
             "newChat": "新對話",
             "delete": "刪除對話",
             "rename": "重命名",
+            "loading": "正在載入對話記錄…",
+            "loadFailed": "無法載入對話記錄。",
             "empty": "暫無對話記錄",
             "confirmDelete": "確定刪除這條對話記錄嗎？",
             "pinned": "已釘選",
