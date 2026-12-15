@@ -1,10 +1,10 @@
 import { motion } from "framer-motion";
 import { clsx } from "clsx";
 import { useTranslation } from "react-i18next";
-import { useEffect, useState, useRef } from "react";
+import { useEffect, useState } from "react";
 import { Mic, Languages, Send, HandMetal, Server, Wand2, Radio, Download } from "lucide-react";
 import type { SttConfig, SttProviderConfig, SenseVoiceLocalModelStatus, SenseVoiceLocalDownloadProgress } from "../../../lib/kokoro-bridge";
-import { getSenseVoiceLocalStatus, downloadSenseVoiceLocalModel, onSenseVoiceLocalProgress } from "../../../lib/kokoro-bridge";
+import { getKokoroErrorMessage, getSenseVoiceLocalStatus, downloadSenseVoiceLocalModel, onSenseVoiceLocalProgress } from "../../../lib/kokoro-bridge";
 import { Select } from "@/components/ui/select";
 
 interface SttTabProps {
@@ -32,6 +32,10 @@ function formatBytes(bytes: number): string {
     return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+// The recommended model has one install location. Rust keeps the task alive
+// when settings close or the user switches providers in this webview.
+let pendingInstall: Promise<SenseVoiceLocalModelStatus> | null = null;
+
 function SenseVoiceLocalPanel({ config, onUpdate }: {
     config: SttProviderConfig;
     onUpdate: (update: Partial<SttProviderConfig>) => void;
@@ -39,33 +43,45 @@ function SenseVoiceLocalPanel({ config, onUpdate }: {
     const { t } = useTranslation();
     const [modelStatus, setModelStatus] = useState<SenseVoiceLocalModelStatus | null>(null);
     const [progress, setProgress] = useState<SenseVoiceLocalDownloadProgress | null>(null);
-    const [downloading, setDownloading] = useState(false);
-    const unlistenRef = useRef<(() => void) | null>(null);
+    const [installation, setInstallation] = useState(() => pendingInstall);
+    const [error, setError] = useState<string | null>(null);
 
     useEffect(() => {
-        getSenseVoiceLocalStatus().then(setModelStatus).catch(console.error);
-
-        onSenseVoiceLocalProgress((p) => setProgress(p)).then((unlisten) => {
-            unlistenRef.current = unlisten;
-        });
-
+        let active = true;
+        const subscription = onSenseVoiceLocalProgress(p => {
+            if (active) setProgress(p);
+        }).catch(console.error);
         return () => {
-            unlistenRef.current?.();
+            active = false;
+            void subscription.then(stop => stop?.()).catch(console.error);
         };
     }, []);
 
-    const startDownload = async () => {
-        setDownloading(true);
-        setProgress(null);
-        try {
-            const result = await downloadSenseVoiceLocalModel();
-            setModelStatus(result);
-        } catch (e) {
-            console.error("SenseVoice local model download failed:", e);
-        } finally {
-            setDownloading(false);
-            setProgress(null);
+    useEffect(() => {
+        if (!installation && (modelStatus || error !== null)) return;
+        let active = true;
+        const request = installation ?? getSenseVoiceLocalStatus();
+        request.then(status => {
+            if (!active) return;
+            setModelStatus(status);
+            setInstallation(null);
+        }, reason => {
+            if (!active) return;
+            setError(getKokoroErrorMessage(reason));
+            setInstallation(null);
+        });
+        return () => { active = false; };
+    }, [installation, modelStatus, error]);
+
+    const startDownload = () => {
+        if (!pendingInstall) {
+            pendingInstall = downloadSenseVoiceLocalModel();
+            const clear = () => { pendingInstall = null; };
+            void pendingInstall.then(clear, clear);
         }
+        setProgress(null);
+        setError(null);
+        setInstallation(pendingInstall);
     };
 
     const progressPercent = progress && progress.total_bytes
@@ -101,7 +117,7 @@ function SenseVoiceLocalPanel({ config, onUpdate }: {
 
                 <div className="px-4 py-3 space-y-3">
                     {/* Progress bar or download button */}
-                    {downloading ? (
+                    {installation ? (
                         <div className="space-y-2">
                             <div className="w-full h-1.5 bg-[var(--color-border)] rounded-full overflow-hidden">
                                 <motion.div
@@ -138,6 +154,8 @@ function SenseVoiceLocalPanel({ config, onUpdate }: {
                             {t("settings.stt.sensevoice_local.download")}
                         </button>
                     )}
+
+                    {error && <p role="alert" className="text-xs text-red-400 break-words">{error}</p>}
 
                     {/* Install dir */}
                     {modelStatus?.installed && (
