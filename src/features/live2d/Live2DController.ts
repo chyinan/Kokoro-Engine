@@ -3,6 +3,7 @@ import { LipSyncProcessor } from "./LipSyncProcessor";
 import { audioPlayer } from "../../core/services";
 import type { AudioAnalysis } from "../../lib/audio-player";
 import { getLive2dModelProfile, type Live2dModelProfile } from "../../lib/kokoro-bridge";
+import type { AppliedCharacterCueProfile } from "../characters/character-cue-profile";
 import type { IdleBehavior } from "@/lib/generated/ipc";
 
 export type AnimationState = "Idle" | "Speaking" | "Interactive";
@@ -32,6 +33,8 @@ export class Live2DController {
     private currentCue: CueName | null = null;
     private currentState: AnimationState = "Idle";
     private modelPath: string | null = null;
+    private baseProfile: Live2dModelProfile | null = null;
+    private characterCues: AppliedCharacterCueProfile | null = null;
     private modelProfile: Live2dModelProfile | null = null;
     private profileRequestId = 0;
 
@@ -66,24 +69,37 @@ export class Live2DController {
         const requestId = ++this.profileRequestId;
 
         if (!modelPath) {
-            this.modelProfile = null;
+            this.setProfile(null);
             return;
         }
 
         try {
             const profile = await getLive2dModelProfile(modelPath);
             if (requestId !== this.profileRequestId) return;
-            this.modelProfile = profile;
+            this.setProfile(profile);
         } catch (error) {
             if (requestId !== this.profileRequestId) return;
-            this.modelProfile = null;
+            this.setProfile(null);
             console.warn(`[Live2DController] Failed to load model profile for '${modelPath}':`, error);
         }
     }
 
     public setProfile(profile: Live2dModelProfile | null) {
-        this.modelProfile = profile;
+        ++this.profileRequestId;
+        this.baseProfile = profile;
         this.modelPath = profile?.model_path ?? this.modelPath;
+        this.setCharacterCues(this.characterCues);
+    }
+
+    // A character replaces the previous overlay, not the model's own bindings.
+    public setCharacterCues(cues: AppliedCharacterCueProfile | null) {
+        this.characterCues = cues;
+        const base = this.baseProfile;
+        this.modelProfile = base && cues ? {
+            ...base,
+            cue_map: { ...base.cue_map, ...cues.cueMap },
+            semantic_cue_map: { ...base.semantic_cue_map, ...cues.semanticCueMap },
+        } : base;
     }
 
     public getModelProfile(): Live2dModelProfile | null {

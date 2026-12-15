@@ -5,7 +5,10 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import Live2DViewer from "./Live2DViewer";
 import { audioPlayer } from "../../core/services";
-import { onChatCue, type ChatViewSnapshot } from "../../lib/kokoro-bridge";
+import { Live2DController } from "./Live2DController";
+import { APP_SETTING_KEYS } from "../../lib/app-settings";
+import { parseCharacterCueProfile } from "../characters/character-cue-profile";
+import { getLive2dModelProfile, onChatCue, type ChatViewSnapshot } from "../../lib/kokoro-bridge";
 import { chatApplication } from "../../lib/chat/application";
 import { listen } from "@tauri-apps/api/event";
 
@@ -61,7 +64,7 @@ describe("Live2DViewer subscription lifecycle", () => {
     let deliver: Parameters<typeof onChatCue>[0] = () => {};
     vi.mocked(onChatCue).mockImplementation(async callback => { deliver = callback; return () => {}; });
     const playCue = vi.fn();
-    const controller = { playCue } as unknown as NonNullable<Parameters<typeof Live2DViewer>[0]["controller"]>;
+    const controller = { playCue, setCharacterCues: vi.fn() } as unknown as NonNullable<Parameters<typeof Live2DViewer>[0]["controller"]>;
     const view = { character_id:"a",conversation_id:"session-a",generation:1,turns:[] } as unknown as ChatViewSnapshot;
     vi.mocked(chatApplication.getSnapshot).mockReturnValue(view);
     await act(async () => root.render(createElement(Live2DViewer, {modelUrl:"test.model3.json",modelSource:"package",controller})));
@@ -83,6 +86,64 @@ describe("Live2DViewer subscription lifecycle", () => {
     expect(playCue).toHaveBeenCalledTimes(3);
     deliver({...cue,conversation_id:"reserved",conversation_generation:3});
     expect(playCue).toHaveBeenCalledTimes(3);
+  });
+
+  const binding = (motion_group: string) => ({ expression: null, motion_group, exclude_from_prompt: false });
+  const profile = {
+    version: 3, model_path: "shared.model3.json", available_expressions: [],
+    available_motion_groups: { Tap: 2, FlickUp: 1, Idle: 3 }, available_hit_areas: ["Body"],
+    cue_map: { tap: binding("Tap") }, semantic_cue_map: { "interaction:*_*": "tap" },
+  };
+  const first = parseCharacterCueProfile({
+    schema_version: 1, default: "greet", cues: { tap: binding("FlickUp"), greet: binding("Idle") },
+  });
+  const second = parseCharacterCueProfile({ schema_version: 1, cues: { hello: binding("FlickUp") } });
+
+  async function renderSharedModel() {
+    vi.mocked(listen).mockResolvedValue(() => {});
+    vi.mocked(onChatCue).mockResolvedValue(() => {});
+    vi.mocked(getLive2dModelProfile).mockResolvedValueOnce(profile);
+    localStorage.setItem(APP_SETTING_KEYS.characterCueProfileCache, JSON.stringify(first));
+    const controller = new Live2DController();
+    await act(async () => root.render(createElement(Live2DViewer, {
+      modelUrl: profile.model_path, modelPath: profile.model_path, controller,
+    })));
+    return controller;
+  }
+
+  it("restores shared model defaults and drops only the previous character's cues", async () => {
+    const controller = await renderSharedModel();
+    try {
+      const play = vi.spyOn(controller, "playMotionGroupByName").mockResolvedValue(true);
+      await controller.playCue("tap");
+      expect(play).toHaveBeenLastCalledWith("FlickUp");
+      expect(controller.resolveSemanticCue("default")).toBe("greet");
+      window.dispatchEvent(new CustomEvent("kokoro-character-cue-profile-changed", { detail: second }));
+      await controller.playCue("tap");
+      expect(play).toHaveBeenLastCalledWith("Tap");
+      expect(controller.getModelProfile()?.cue_map).toEqual({ ...profile.cue_map, ...second.cueMap });
+      expect(controller.resolveSemanticCue("default")).toBeNull();
+      expect(controller.resolveSemanticCue("interaction:*_*")).toBe("tap");
+      controller.setProfile({ ...profile, cue_map: { tap: binding("Idle") } });
+      expect(controller.getModelProfile()?.cue_map.hello).toEqual(binding("FlickUp"));
+      window.dispatchEvent(new CustomEvent("kokoro-character-cue-profile-changed", {
+        detail: { cueMap: {}, semanticCueMap: {} },
+      }));
+      expect(controller.getModelProfile()?.cue_map).toEqual({ tap: binding("Idle") });
+    } finally { controller.destroy(); }
+  });
+
+  it("refreshes a mounted shared model on another window's cue cache change and removal", async () => {
+    const controller = await renderSharedModel();
+    try {
+      const key = APP_SETTING_KEYS.characterCueProfileCache;
+      localStorage.setItem(key, JSON.stringify(second));
+      window.dispatchEvent(new StorageEvent("storage", { key }));
+      expect(controller.getModelProfile()?.cue_map).toEqual({ ...profile.cue_map, ...second.cueMap });
+      localStorage.removeItem(key);
+      window.dispatchEvent(new StorageEvent("storage", { key }));
+      expect(controller.getModelProfile()).toEqual(profile);
+    } finally { controller.destroy(); }
   });
 
   it("keeps an amplitude listener active after StrictMode effect remount", async () => {

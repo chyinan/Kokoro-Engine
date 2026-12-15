@@ -632,6 +632,9 @@ function App() {
       } catch (error) {
         console.warn("[CharacterActivation] failed to apply optional cue profile", error);
         removeSetting(APP_SETTING_KEYS.characterCueProfileCache);
+        window.dispatchEvent(new CustomEvent("kokoro-character-cue-profile-changed", {
+          detail: { cueMap: {}, semanticCueMap: {} },
+        }));
       }
     }
     writeStringSetting(
