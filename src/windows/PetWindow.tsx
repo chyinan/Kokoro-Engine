@@ -321,8 +321,9 @@ export default function PetWindow() {
 
     // Right-click: short click for menu, drag for window move
     useEffect(() => {
-        let dragStartPos: { x: number; y: number } | null = null;
-        let windowStartPos: { x: number; y: number } | null = null;
+        let dragStartPos: { x: number; y: number; position: Promise<PhysicalPosition | null> } | null = null;
+        let windowStartPos: PhysicalPosition | null = null;
+        let latestDrop = 0;
         let hasMoved = false;
         let pendingWindowPos: { x: number; y: number } | null = null;
         let moveRafId: number | null = null;
@@ -363,17 +364,21 @@ export default function PetWindow() {
             if (e.button === 2) { // Right button
                 e.preventDefault();
                 e.stopPropagation();
-                dragStartPos = { x: e.screenX, y: e.screenY };
+                const start = {
+                    x: e.screenX, y: e.screenY,
+                    position: currentWindow.outerPosition().catch(error => {
+                        console.error("[PetWindow] Failed to get window position:", error);
+                        return null;
+                    }),
+                };
+                dragStartPos = start;
+                windowStartPos = null;
                 hasMoved = false;
                 rightClickStartRef.current = { x: e.clientX, y: e.clientY };
 
-                // Get current window position
-                try {
-                    const pos = await currentWindow.outerPosition();
-                    windowStartPos = { x: pos.x, y: pos.y };
-                } catch (e) {
-                    console.error("[PetWindow] Failed to get window position:", e);
-                }
+                const pos = await start.position;
+                if (!pos || dragStartPos !== start) return;
+                windowStartPos = pos;
 
                 // Enter drag mode
                 setIsDragMode(true);
@@ -382,13 +387,14 @@ export default function PetWindow() {
         };
 
         const handleMouseMove = (e: MouseEvent) => {
-            if (dragStartPos && windowStartPos && isDragModeRef.current) {
+            if (dragStartPos) {
                 const dx = e.screenX - dragStartPos.x;
                 const dy = e.screenY - dragStartPos.y;
 
                 // If moved more than 5px, consider it a drag
                 if (Math.abs(dx) > 5 || Math.abs(dy) > 5) {
                     hasMoved = true;
+                    if (!windowStartPos) return;
 
                     // Move window
                     const newX = windowStartPos.x + dx;
@@ -403,40 +409,42 @@ export default function PetWindow() {
                 e.preventDefault();
                 e.stopPropagation();
 
-                if (!hasMoved && rightClickStartRef.current) {
-                    // No movement — show menu
-                    const pos = rightClickStartRef.current;
-                    setContextMenu({ visible: true, x: pos.x, y: pos.y });
-                } else if (hasMoved && windowStartPos) {
-                    const dx = e.screenX - dragStartPos!.x;
-                    const dy = e.screenY - dragStartPos!.y;
-                    const finalX = windowStartPos.x + dx;
-                    const finalY = windowStartPos.y + dy;
+                const start = dragStartPos;
+                const click = rightClickStartRef.current;
+                if (!start || !click) return;
 
-                    if (moveRafId !== null) {
-                        cancelAnimationFrame(moveRafId);
-                        moveRafId = null;
-                    }
-                    pendingWindowPos = null;
-
-                    try {
-                        await currentWindow.setPosition(new PhysicalPosition(finalX, finalY));
-                    } catch (err) {
-                        console.error("[PetWindow] Failed to finalize position:", err);
-                    }
-
-                    commands.getPetConfig().then(cfg => {
-                        commands.savePetConfig({ ...cfg, position_x: finalX, position_y: finalY }).catch(console.error);
-                    }).catch(console.error);
-                }
-
-                // Exit drag mode
+                // Release this gesture before any IPC. A new press may arrive
+                // while the origin or final window position is still pending.
                 setIsDragMode(false);
                 isDragModeRef.current = false;
                 dragStartPos = null;
                 windowStartPos = null;
                 pendingWindowPos = null;
                 rightClickStartRef.current = null;
+                if (moveRafId !== null) {
+                    cancelAnimationFrame(moveRafId);
+                    moveRafId = null;
+                }
+
+                if (!hasMoved) {
+                    setContextMenu({ visible: true, x: click.x, y: click.y });
+                    return;
+                }
+
+                const drop = ++latestDrop;
+                const origin = await start.position;
+                if (!origin || drop !== latestDrop || dragStartPos) return;
+                const finalX = origin.x + (e.screenX - start.x);
+                const finalY = origin.y + (e.screenY - start.y);
+                try {
+                    await currentWindow.setPosition(new PhysicalPosition(finalX, finalY));
+                    if (drop !== latestDrop) return;
+                    const cfg = await commands.getPetConfig();
+                    if (drop !== latestDrop) return;
+                    await commands.savePetConfig({ ...cfg, position_x: finalX, position_y: finalY });
+                } catch (error) {
+                    console.error("[PetWindow] Failed to finalize position:", error);
+                }
             }
         };
 
@@ -452,6 +460,9 @@ export default function PetWindow() {
         document.addEventListener("contextmenu", handleContextMenu, true);
 
         return () => {
+            dragStartPos = null;
+            pendingWindowPos = null;
+            latestDrop++;
             if (moveRafId !== null) {
                 cancelAnimationFrame(moveRafId);
             }
