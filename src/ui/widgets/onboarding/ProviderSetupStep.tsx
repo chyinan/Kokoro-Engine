@@ -59,7 +59,10 @@ export function ProviderSetupStep({
     );
 
     const update = (updates: Partial<ProviderSetup>): void => {
-        onChange(normalizeProviderSetup({ ...normalized, ...updates }));
+        // Keep the editable fields as typed. Discovery, testing, and saving
+        // normalize their request; doing so here prevents clearing defaults or
+        // typing the first slash of a new URL.
+        onChange({ ...setup, ...updates });
     };
 
     const handlePresetChange = (presetId: string): void => {
@@ -77,7 +80,7 @@ export function ProviderSetupStep({
     };
 
     const handleProviderTypeChange = (providerType: SupportedProviderType): void => {
-        update({ providerType, presetId: null, endpoint: "", model: "", apiKey: null });
+        onChange(normalizeProviderSetup({ providerType, presetId: null, endpoint: "", model: "", apiKey: null }));
     };
 
     return (
@@ -120,10 +123,10 @@ export function ProviderSetupStep({
                 <input
                     id="onboarding-provider-endpoint"
                     type="url"
-                    value={normalized.endpoint}
+                    value={setup.endpoint}
                     onChange={(event) => update({ endpoint: event.target.value, presetId: null })}
                     className={clsx(inputClasses, "font-mono")}
-                    placeholder={normalized.providerType === "ollama" ? "http://localhost:11434" : "https://api.openai.com/v1"}
+                    placeholder={normalized.endpoint}
                     required
                 />
             </div>
@@ -136,7 +139,7 @@ export function ProviderSetupStep({
                     <input
                         id="onboarding-provider-key"
                         type="password"
-                        value={normalized.apiKey ?? ""}
+                        value={setup.apiKey ?? ""}
                         onChange={(event) => update({ apiKey: event.target.value })}
                         className={clsx(inputClasses, "font-mono")}
                         autoComplete="off"
@@ -166,7 +169,8 @@ export function ProviderSetupStep({
                 <input
                     id="onboarding-provider-model"
                     type="text"
-                    value={normalized.model}
+                    value={setup.model}
+                    placeholder={normalized.model}
                     onChange={(event) => update({ model: event.target.value })}
                     className={clsx(inputClasses, "font-mono")}
                     list="onboarding-provider-model-list"
