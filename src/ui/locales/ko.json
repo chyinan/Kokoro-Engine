@@ -1079,6 +1079,7 @@
             "auto_keep_prefix": "최근",
             "auto_keep_suffix": "일 이내 백업 유지",
             "auto_run_now": "지금 백업",
+            "auto_save_first": "백업을 실행하기 전에 변경 사항을 저장하세요.",
             "auto_run_success": "백업 완료: {{path}}",
             "export_title": "데이터 내보내기",
             "export_desc": "모든 데이터(대화, 기억, 캐릭터, 설정)를 단일 백업 파일로 내보냅니다.",

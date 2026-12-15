@@ -68,7 +68,10 @@ const char2: CharacterRecord = {
   updated_at: 200,
 };
 
-vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn(async () => "sample.zip") }));
+vi.mock("@tauri-apps/plugin-dialog", () => ({
+  open: vi.fn(async (options?: { directory?: boolean }) => options?.directory ? "/new" : "sample.zip"),
+  save: vi.fn(),
+}));
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(async () => ({})),
@@ -167,6 +170,111 @@ describe("SettingsPanel persona lifecycle and isolation", () => {
     vi.mocked(invoke).mockReset();
     vi.mocked(saveBotConfig).mockReset();
     vi.clearAllMocks();
+  });
+
+  describe("manual run of automatic backups", () => {
+    const stored = { enabled: true, backup_dir: "/old", interval_days: 1, auto_cleanup: true, keep_days: 30 };
+    const run = () => botButton("settings.backup.auto_run_now");
+    const tabSave = () => run().previousElementSibling as HTMLButtonElement;
+    const pick = () => clickBotButton("settings.backup.auto_dir_pick");
+
+    afterEach(() => {
+      vi.mocked(getAutoBackupConfig).mockReset();
+    });
+
+    async function openBackup(commit: () => Promise<void> = async () => {}) {
+      let config = stored;
+      const runs: string[] = [];
+      const write = vi.fn(async (next: typeof stored) => {
+        await commit();
+        config = next;
+      });
+      vi.mocked(getAutoBackupConfig).mockResolvedValue(stored);
+      vi.mocked(invoke).mockImplementation(async (name, args) => {
+        if (name === "save_auto_backup_config") return write((args as { config: typeof stored }).config);
+        if (name === "run_auto_backup_now") {
+          runs.push(config.backup_dir);
+          return config.backup_dir + "/test.kokoro";
+        }
+        return {};
+      });
+      await act(async () => root.render(createElement(SettingsPanel, {
+        isOpen: true, onClose: vi.fn(), activeTab: "backup",
+        backgroundControls: { ...dummyBackgroundControls(), config: DEFAULT_BACKGROUND_CONFIG },
+        displayMode: "full", onDisplayModeChange: vi.fn(), customModelPath: null,
+        onCustomModelChange: vi.fn(), renderFps: 60, onRenderFpsChange: vi.fn(),
+        onActivateCharacter: vi.fn(), onCharacterRuntimeChange: vi.fn(),
+      })));
+      return { runs, write };
+    }
+
+    it("does not run against an unsaved cleanup policy", async () => {
+      await openBackup();
+      const cleanup = container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')[1];
+      await act(async () => cleanup.click());
+      expect(run().disabled).toBe(true);
+      await act(async () => cleanup.click());
+      expect(run().disabled).toBe(false);
+    });
+
+    it("does not run against a previous destination while the new one is unsaved", async () => {
+      const { runs, write } = await openBackup();
+      await act(async () => run().click());
+      expect(runs).toEqual(["/old"]);
+      await pick();
+      expect(container.querySelector<HTMLInputElement>("input[readonly]")?.value).toBe("/new");
+      await act(async () => run().click());
+      expect(runs).toEqual(["/old"]);
+      expect(write).not.toHaveBeenCalled();
+      expect(container.textContent).toContain("settings.backup.auto_save_first");
+      expect(container.textContent).not.toContain("settings.backup.auto_run_success");
+    });
+
+    it.each(["tab", "footer"])("serializes %s save with the other save button and Run Now", async first => {
+      let done!: () => void;
+      const { runs, write } = await openBackup(() => new Promise(resolve => { done = resolve; }));
+      await pick();
+      const primary = first === "tab" ? tabSave() : saveButton();
+      const alternate = first === "tab" ? saveButton() : tabSave();
+      await act(async () => {
+        primary.click();
+        primary.click();
+        alternate.click();
+      });
+      expect(write).toHaveBeenCalledExactlyOnceWith({ ...stored, backup_dir: "/new" });
+      expect(saveButton().disabled).toBe(true);
+      expect(tabSave().disabled).toBe(true);
+      expect(run().disabled).toBe(true);
+      await act(async () => done());
+      expect(run().disabled).toBe(false);
+      await act(async () => run().click());
+      expect(runs).toEqual(["/new"]);
+    });
+
+    it("does not treat edits made during a pending save as committed", async () => {
+      let done!: () => void;
+      await openBackup(() => new Promise(resolve => { done = resolve; }));
+      await pick();
+      await act(async () => tabSave().click());
+      const cleanup = container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')[1];
+      await act(async () => cleanup.click());
+      await act(async () => done());
+      expect(tabSave().textContent).toBe("common.actions.save");
+      expect(run().disabled).toBe(true);
+      await act(async () => cleanup.click());
+      expect(run().disabled).toBe(false);
+    });
+
+    it("keeps Run Now blocked after a failed save until a successful retry", async () => {
+      const { runs } = await openBackup(vi.fn(async () => {}).mockRejectedValueOnce(new Error("Disk full")));
+      await pick();
+      await act(async () => tabSave().click());
+      expect(container.textContent).toContain("Disk full");
+      expect(run().disabled).toBe(true);
+      await act(async () => tabSave().click());
+      await act(async () => run().click());
+      expect(runs).toEqual(["/new"]);
+    });
   });
 
   async function openModCatalog(initiallyInstalled = false) {
