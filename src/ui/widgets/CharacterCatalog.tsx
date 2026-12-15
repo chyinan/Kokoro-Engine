@@ -213,7 +213,8 @@ export function compareCharacterTemplateVersions(left: string, right: string): n
     const rightIsNumber = Number.isInteger(rightNumber) && /^\d+$/.test(rightIdentifier);
     if (leftIsNumber && rightIsNumber) return leftNumber - rightNumber;
     if (leftIsNumber !== rightIsNumber) return leftIsNumber ? -1 : 1;
-    return leftIdentifier.localeCompare(rightIdentifier);
+    // SemVer orders nonnumeric prerelease identifiers by ASCII, not locale.
+    return leftIdentifier < rightIdentifier ? -1 : 1;
   }
   return 0;
 }
