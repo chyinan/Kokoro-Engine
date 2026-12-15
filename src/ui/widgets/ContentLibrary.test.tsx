@@ -3,6 +3,7 @@
 
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { deferred } from "@/lib/chat/__tests__/harness";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { RegistryEntry } from "@/lib/kokoro-bridge";
@@ -232,6 +233,54 @@ describe("ContentLibrary", () => {
     expect(listRegistry).toHaveBeenCalledTimes(2);
     expect(container.textContent).toContain("Kokoro");
     act(() => root.unmount());
+  });
+
+  it("keeps a late registry success from hiding an installed-list retry", async () => {
+    const registry = deferred<Awaited<ReturnType<ContentLibraryDependencies["listRegistry"]>>>();
+    const listRegistry = vi.fn(() => registry.promise);
+    const listInstalled = vi.fn()
+      .mockRejectedValueOnce(new Error("inventory read timeout"))
+      .mockResolvedValueOnce([{ content_type: "character", id: "kokoro", version: "1.0.0" }]);
+    const { container, root } = renderLibrary({ dependencies: deps({ listRegistry, listInstalled }) });
+    try {
+      await act(async () => { await Promise.resolve(); });
+      expect(container.querySelector('[role="alert"]')).not.toBeNull();
+      await act(async () => registry.resolve({ schema_version: 1, registry_version: 1, generated_at: null, entries: [character] }));
+      expect(container.querySelector('[role="alert"]')).not.toBeNull();
+      click(container, '[data-content-action="retry"]');
+      await act(async () => { await Promise.resolve(); });
+      expect(listInstalled).toHaveBeenCalledTimes(2);
+      expect(listRegistry).toHaveBeenCalledTimes(1);
+      expect(container.querySelector('[data-content-action="remove:kokoro"]')).not.toBeNull();
+      expect(container.querySelector('[role="alert"]')).toBeNull();
+    } finally {
+      act(() => root.unmount());
+    }
+  });
+
+  it("keeps a pending install owned by the package when refresh fails", async () => {
+    const install = deferred<Awaited<ReturnType<ContentLibraryDependencies["installCharacter"]>>>();
+    const index = { schema_version: 1, registry_version: 1, generated_at: null, entries: [character] };
+    const listRegistry = vi.fn().mockResolvedValueOnce(index)
+      .mockRejectedValueOnce(new Error("network timeout")).mockResolvedValueOnce(index);
+    const installCharacter = vi.fn(() => install.promise);
+    const { container, root } = renderLibrary({ dependencies: deps({ listRegistry, installCharacter }) });
+    try {
+      await act(async () => { await Promise.resolve(); });
+      click(container, '[data-content-action="install:kokoro"]');
+      click(container, '[data-content-action="refresh"]');
+      await act(async () => { await Promise.resolve(); });
+      expect(container.querySelector<HTMLButtonElement>('[data-content-action="install:kokoro"]')?.disabled).toBe(true);
+      await act(async () => install.resolve({ id: "kokoro", version: "1.0.0", name: "Kokoro", trust: "official", package_dir: "" }));
+      expect(container.querySelector('[data-content-action="remove:kokoro"]')).not.toBeNull();
+      expect(container.querySelector('[role="alert"]')).not.toBeNull();
+      click(container, '[data-content-action="retry"]');
+      await act(async () => { await Promise.resolve(); });
+      expect(listRegistry).toHaveBeenCalledTimes(3);
+      expect(installCharacter).toHaveBeenCalledTimes(1);
+    } finally {
+      act(() => root.unmount());
+    }
   });
 
   it("requires explicit permission confirmation before installing a registry MOD", async () => {
