@@ -7,6 +7,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { deferred } from "@/lib/chat/__tests__/harness";
 import type { Live2DViewerProps } from "@/features/live2d/Live2DViewer";
+import { APP_SETTING_KEYS } from "@/lib/app-settings";
 import type { PetConfig_Serialize } from "@/lib/generated/ipc";
 import PetWindow from "./PetWindow";
 
@@ -146,6 +147,45 @@ it.each(["committed", "display"] as const)(
         }
     },
 );
+
+it("keeps the user's model on a role with no model and uses the next explicit selection", async () => {
+    const modelPath = "Custom/Custom.model3.json";
+    localStorage.setItem(APP_SETTING_KEYS.customModelPath, modelPath);
+    localStorage.setItem(APP_SETTING_KEYS.characterLive2dSource, "user");
+    const snapshot = vi.mocked(invoke).getMockImplementation()!;
+    const noModel = { revision: 2, runtime: { live2d_model: null } };
+    vi.mocked(invoke).mockImplementation((command, ...rest) => command === "get_committed_character_runtime"
+        ? Promise.resolve(noModel) : snapshot(command, ...rest));
+    try {
+        await act(async () => root.render(<PetWindow />));
+        expect(viewer.modelPath).toBe(modelPath);
+        expect(viewer.modelSource).toBe("user");
+        const committed = vi.mocked(listen).mock.calls.find(([name]) => name === "character-runtime-committed")![1];
+        const commit = (payload: unknown) => act(async () => committed({ event: "character-runtime-committed", id: 1, payload }));
+        await commit({ ...noModel, revision: 3 });
+        expect(viewer.modelPath).toBe(modelPath);
+        await commit(savedModel("Other/Other.model3.json", 4));
+        expect(viewer.modelPath).toBe("Other/Other.model3.json");
+    } finally {
+        localStorage.removeItem(APP_SETTING_KEYS.customModelPath);
+        localStorage.removeItem(APP_SETTING_KEYS.characterLive2dSource);
+    }
+});
+
+it("does not use a previous package model as a user choice", async () => {
+    localStorage.setItem(APP_SETTING_KEYS.customModelPath, "/package/old.model3.json");
+    localStorage.setItem(APP_SETTING_KEYS.characterLive2dSource, "package");
+    const snapshot = vi.mocked(invoke).getMockImplementation()!;
+    vi.mocked(invoke).mockImplementation((command, ...rest) => command === "get_committed_character_runtime"
+        ? Promise.resolve({ revision: 2, runtime: { live2d_model: null } }) : snapshot(command, ...rest));
+    try {
+        await act(async () => root.render(<PetWindow />));
+        expect(viewer.modelSource).toBe("builtin");
+    } finally {
+        localStorage.removeItem(APP_SETTING_KEYS.customModelPath);
+        localStorage.removeItem(APP_SETTING_KEYS.characterLive2dSource);
+    }
+});
 
 it("keeps the latest logical size when leaving resize mode before the debounce", async () => {
     const resize = await openResize();

@@ -12,6 +12,8 @@ import type { Live2DViewerHandle } from "../features/live2d/Live2DViewer";
 import "../ui/i18n";
 import { live2dUrl } from "../lib/utils";
 import { getCommittedCharacterRuntime, BUILTIN_LIVE2D_MODEL_PATH } from "../lib/kokoro-bridge";
+import { APP_SETTING_KEYS, readStringSetting } from "../lib/app-settings";
+import { resolveFrontendAssetSource } from "../features/characters/character-runtime-profile";
 import { mapLive2dModelUrl } from "../features/live2d/live2d-model-url";
 import { selectPetModelSelection } from "./pet-runtime-selection";
 
@@ -40,7 +42,12 @@ export default function PetWindow() {
         let modelUpdateRevision = 0;
         let lastCommittedRevision: number | null = null;
         const applyCommittedSelection = (committed: Awaited<ReturnType<typeof getCommittedCharacterRuntime>>) => {
-            const next = selectPetModelSelection(committed, BUILTIN_LIVE2D_MODEL_PATH);
+            // Match the main stage's fallback: user model choices survive a
+            // character without a model, unlike the previous package's assets.
+            const modelPath = readStringSetting(APP_SETTING_KEYS.customModelPath, "") || null;
+            const marker = readStringSetting(APP_SETTING_KEYS.characterLive2dSource, "");
+            const userModel = resolveFrontendAssetSource(marker, modelPath) === "user" ? modelPath : null;
+            const next = selectPetModelSelection(committed, BUILTIN_LIVE2D_MODEL_PATH, userModel);
             setModelSelection({
                 modelPath: next.modelPath,
                 modelUrl: mapLive2dModelUrl(next.modelPath, next.source, convertFileSrc, live2dUrl),
