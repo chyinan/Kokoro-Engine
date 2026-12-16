@@ -354,6 +354,9 @@ async fn write_archive(
     }
 
     for name in CONFIG_FILES {
+        if super::ignore_backup_config(name) {
+            continue;
+        }
         let cfg_path = app_data.join(name);
         if let Some(mut input) = open_regular_non_redirected_file(&cfg_path, "config")? {
             let content = String::from_utf8(read_limited_bytes(

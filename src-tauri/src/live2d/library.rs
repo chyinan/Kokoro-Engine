@@ -1,7 +1,8 @@
 use super::{
     ensure_profile_for_model, load_saved_model_profile, normalize_relative_model_path,
-    profile_path_for_model, save_model_profile, Live2dStore,
+    profile_path_for_model, require_custom_live2d, save_model_profile, Live2dStore,
 };
+use crate::distribution::ALLOW_CUSTOM_LIVE2D;
 use crate::error::KokoroError;
 use serde::Serialize;
 use std::fs;
@@ -36,6 +37,7 @@ impl Live2dStore {
     ///
     /// Extract outside the visible library so failed imports leave no partial model.
     pub(crate) fn import_zip(&self, zip_path: String) -> Result<String, KokoroError> {
+        require_custom_live2d().map_err(KokoroError::Validation)?;
         let file = fs::File::open(zip_path).map_err(|error| match error.kind() {
             io::ErrorKind::NotFound => KokoroError::NotFound("Zip file does not exist".into()),
             _ => error.into(),
@@ -70,6 +72,7 @@ impl Live2dStore {
 
     /// Import the selected entry point, even if the same folder has other models.
     pub(crate) fn import_folder(&self, model_json_path: String) -> Result<String, KokoroError> {
+        require_custom_live2d().map_err(KokoroError::Validation)?;
         let model_json = Path::new(&model_json_path);
         if !model_json.is_file() || !model_json_path.ends_with(".model3.json") {
             return Err(KokoroError::NotFound(
@@ -169,6 +172,9 @@ impl Live2dStore {
     /// Each top-level subdirectory is treated as a separate model. We search for a
     /// `.model3.json` file inside each subdirectory.
     pub(crate) fn list_models(&self) -> Result<Vec<Live2dModelInfo>, KokoroError> {
+        if !ALLOW_CUSTOM_LIVE2D {
+            return Ok(Vec::new());
+        }
         let models_dir = self.models_dir();
 
         if !models_dir.exists() {
@@ -211,6 +217,7 @@ impl Live2dStore {
 
     /// Delete an imported Live2D model by its folder name.
     pub(crate) fn delete_model(&self, model_name: String) -> Result<(), KokoroError> {
+        require_custom_live2d().map_err(KokoroError::Validation)?;
         let model_path = resolve_owned_model(&self.app_data, &model_name)?;
 
         if model_path.is_dir() {
@@ -231,6 +238,7 @@ impl Live2dStore {
         model_path: String,
         new_name: String,
     ) -> Result<String, String> {
+        require_custom_live2d()?;
         let models_dir = self.models_dir();
         let normalized = normalize_relative_model_path(&model_path)?;
         let old_root = normalized
@@ -299,6 +307,7 @@ impl Live2dStore {
         model_path: String,
         export_path: String,
     ) -> Result<String, String> {
+        require_custom_live2d()?;
         let models_dir = self.models_dir();
         let normalized = normalize_relative_model_path(&model_path)?;
         let root = normalized
@@ -596,11 +605,49 @@ mod tests {
         zip.finish().unwrap();
     }
 
+    #[cfg(feature = "steam")]
+    #[test]
+    fn fixed_model_edition_protects_the_shared_library() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Live2dStore::new(temp.path().join("app"));
+        let library = store.models_dir().join("pico");
+        fs::create_dir_all(&library).unwrap();
+        let entry = library.join("pico.model3.json");
+        fs::write(&entry, "{}").unwrap();
+        fs::write(library.join("pico.moc3"), "original").unwrap();
+        let archive = temp.path().join("model.zip");
+        write_zip(
+            &archive,
+            &[("pico.model3.json", "{}"), ("pico.moc3", "new")],
+        );
+        assert!(store.list_models().unwrap().is_empty());
+        assert!(matches!(
+            store.import_zip(archive.to_string_lossy().into_owned()),
+            Err(KokoroError::Validation(_))
+        ));
+        assert!(matches!(
+            store.import_folder(entry.to_string_lossy().into_owned()),
+            Err(KokoroError::Validation(_))
+        ));
+        let model = "pico/pico.model3.json";
+        assert!(store.rename_model(model.into(), "new".into()).is_err());
+        assert!(store
+            .export_model(model.into(), archive.to_string_lossy().into_owned())
+            .is_err());
+        assert!(store.delete_model("pico".into()).is_err());
+        assert_eq!(
+            fs::read_to_string(library.join("pico.moc3")).unwrap(),
+            "original"
+        );
+    }
+
+    #[cfg(not(feature = "steam"))]
     fn assert_workspace_clean(store: &Live2dStore) {
         assert_eq!(fs::read_dir(&store.app_data).unwrap().count(), 1);
         assert_eq!(store.list_models().unwrap().len(), 1);
     }
 
+    #[cfg(not(feature = "steam"))]
     #[test]
     fn rejected_folder_and_zip_reimports_preserve_the_installed_model() {
         let temp = tempfile::tempdir().unwrap();
@@ -657,6 +704,7 @@ mod tests {
         assert_workspace_clean(&store);
     }
 
+    #[cfg(not(feature = "steam"))]
     #[test]
     fn zip_refresh_keeps_custom_cues_and_rebuilds_capabilities_before_replacement() {
         let temp = tempfile::tempdir().unwrap();

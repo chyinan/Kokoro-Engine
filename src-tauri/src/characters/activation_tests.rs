@@ -516,7 +516,11 @@ async fn prepare_includes_validated_template_asset_references() {
     };
     assert_eq!(
         json!(token.resolved_runtime.live2d_model),
-        expected("models/template.model3.json")
+        if cfg!(feature = "steam") {
+            json!(null)
+        } else {
+            expected("models/template.model3.json")
+        }
     );
     assert_eq!(
         json!(token.resolved_runtime.background),
@@ -762,9 +766,16 @@ async fn committed_runtime_recovery_retains_template_asset_references() {
         )
         .await
         .unwrap();
-    coordinator.commit(&pool, token, &backend).await.unwrap();
-
+    let committed = coordinator.commit(&pool, token, &backend).await.unwrap();
     let recovered = coordinator.get_committed(&pool).await.unwrap().unwrap();
+    assert_eq!(committed, recovered);
+    assert_eq!(backend.snapshot().await.unwrap(), recovered.runtime);
+    let persisted: String = sqlx::query_scalar(
+        "SELECT runtime_json FROM character_activation_runtime WHERE singleton = 1",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
 
     let expected = |relative: &str| {
         json!({
@@ -774,15 +785,72 @@ async fn committed_runtime_recovery_retains_template_asset_references() {
             "path": package_dir.join(relative).canonicalize().unwrap(),
         })
     };
+    // Both editions retain the original selection for the next community launch.
+    let raw: serde_json::Value = serde_json::from_str(&persisted).unwrap();
+    assert_eq!(
+        raw["runtime"]["live2d_model"],
+        expected("models/recovered.model3.json")
+    );
     assert_eq!(
         json!(recovered.runtime.live2d_model),
-        expected("models/recovered.model3.json")
+        if cfg!(feature = "steam") {
+            json!(null)
+        } else {
+            expected("models/recovered.model3.json")
+        }
     );
     assert_eq!(
         json!(recovered.runtime.background),
         expected("backgrounds/recovered.webp")
     );
     assert_eq!(json!(recovered.runtime.cue_profile), expected("cues.json"));
+}
+
+#[tokio::test]
+async fn library_model_follows_the_channel_without_replacing_the_role_override() {
+    let pool = pool().await;
+    let model = "custom/avatar.model3.json";
+    insert_character(&pool, "with-model", "", json!({"live2d_model": model})).await;
+    let root = tempfile::tempdir().unwrap();
+    let library = root.path().join("live2d_models");
+    fs::create_dir_all(library.join("custom")).unwrap();
+    fs::write(library.join(model), "{}").unwrap();
+    let packages = root.path().join("characters");
+    let backend = TestBackend::default();
+    let coordinator = ActivationCoordinator::default();
+    let token = coordinator
+        .prepare_with_package_root(
+            &pool,
+            &packages,
+            "with-model",
+            &config(vec![], None),
+            &[],
+            &backend,
+        )
+        .await
+        .unwrap();
+    let (execution, _) = super::activation::read_execution_runtime(&pool, &packages, "with-model")
+        .await
+        .unwrap();
+    assert_eq!(token.resolved_runtime.live2d_model, execution.live2d_model);
+    let committed = coordinator.commit(&pool, token, &backend).await.unwrap();
+    assert_eq!(committed.runtime.live2d_model, execution.live2d_model);
+    let recovered = coordinator
+        .recover_committed(&pool, &backend)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(recovered.runtime.live2d_model, execution.live2d_model);
+    assert_eq!(execution.live2d_model.is_some(), !cfg!(feature = "steam"));
+    let saved: String =
+        sqlx::query_scalar("SELECT runtime_profile_json FROM characters WHERE id = 'with-model'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&saved).unwrap()["live2d_model"],
+        model
+    );
 }
 
 #[tokio::test]
@@ -1259,14 +1327,20 @@ async fn failed_activation_preserves_conversation_selected_since_previous_activa
         .prepare(&pool, "old", &config(vec![], None), &[], &backend)
         .await
         .unwrap();
-    let committed = coordinator.commit(&pool, old_token, &backend).await.unwrap();
+    let committed = coordinator
+        .commit(&pool, old_token, &backend)
+        .await
+        .unwrap();
 
     sqlx::query("INSERT INTO conversations (id, character_id, title, topic, pinned_state, created_at, updated_at) VALUES ('selected-later', 'old', '', '', '{}', '', '')")
         .execute(&pool)
         .await
         .unwrap();
     backend
-        .set_conversation_history("selected-later", vec!["current conversation history".into()])
+        .set_conversation_history(
+            "selected-later",
+            vec!["current conversation history".into()],
+        )
         .await;
     // load_conversation updates the live selection, independently of the activation snapshot.
     backend.state.lock().await.current_conversation_id = Some("selected-later".into());
@@ -1278,11 +1352,25 @@ async fn failed_activation_preserves_conversation_selected_since_previous_activa
         .await
         .unwrap();
     *backend.fail_next_apply.lock().await = true;
-    coordinator.commit(&pool, next_token, &backend).await.unwrap_err();
+    coordinator
+        .commit(&pool, next_token, &backend)
+        .await
+        .unwrap_err();
 
     assert_eq!(backend.state.lock().await.character_id, "old");
-    assert_eq!(backend.state.lock().await.current_conversation_id.as_deref(), Some("selected-later"));
-    assert_eq!(*backend.history.lock().await, vec!["current conversation history".to_string()]);
+    assert_eq!(
+        backend
+            .state
+            .lock()
+            .await
+            .current_conversation_id
+            .as_deref(),
+        Some("selected-later")
+    );
+    assert_eq!(
+        *backend.history.lock().await,
+        vec!["current conversation history".to_string()]
+    );
 }
 
 #[tokio::test]
@@ -1352,6 +1440,69 @@ async fn transaction_commit_failure_restores_previous_conversation_history_and_m
         vec!["remember me".to_string()]
     );
     assert_eq!(*backend.history_boundary.lock().await, 1);
+}
+
+#[tokio::test]
+async fn history_rollback_preserves_the_stored_model_only_for_the_same_role() {
+    let pool = pool().await;
+    insert_character(&pool, "old", "", json!({})).await;
+    insert_character(&pool, "other", "", json!({})).await;
+    insert_character(&pool, "next", "", json!({})).await;
+    let backend = TestBackend::default();
+    let coordinator = ActivationCoordinator::default();
+    let token = coordinator
+        .prepare(&pool, "old", &config(vec![], None), &[], &backend)
+        .await
+        .unwrap();
+    let committed = coordinator.commit(&pool, token, &backend).await.unwrap();
+    let mut raw = json!(committed);
+    let model = json!({"source":"library", "model_id":"community/avatar.model3.json"});
+    raw["runtime"]["live2d_model"] = model.clone();
+    sqlx::query("UPDATE character_activation_runtime SET runtime_json = ? WHERE singleton = 1")
+        .bind(raw.to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    for (current, expected) in [("old", model), ("other", json!(null))] {
+        let live = BackendRuntimeSnapshot {
+            character_id: current.into(),
+            current_conversation_id: Some(format!("latest-{current}")),
+            ..Default::default()
+        };
+        *backend.state.lock().await = live.clone();
+        let token = coordinator
+            .prepare(&pool, "next", &config(vec![], None), &[], &backend)
+            .await
+            .unwrap();
+        assert_eq!(token.previous_committed, live);
+        *backend.fail_next_sync_history.lock().await = true;
+        let error = coordinator
+            .commit(&pool, token, &backend)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("sync"));
+        assert_eq!(backend.snapshot().await.unwrap(), live);
+
+        let stored: String = sqlx::query_scalar(
+            "SELECT runtime_json FROM character_activation_runtime WHERE singleton = 1",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let stored: serde_json::Value = serde_json::from_str(&stored).unwrap();
+        assert_eq!(stored["runtime"]["character_id"], current);
+        assert_eq!(
+            stored["target_conversation_id"],
+            format!("latest-{current}")
+        );
+        assert_eq!(stored["runtime"]["live2d_model"], expected);
+        let restored = coordinator.get_committed(&pool).await.unwrap().unwrap();
+        assert_eq!(
+            restored.runtime.live2d_model.is_some(),
+            current == "old" && !cfg!(feature = "steam")
+        );
+    }
 }
 
 #[tokio::test]

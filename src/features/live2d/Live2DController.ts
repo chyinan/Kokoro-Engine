@@ -1,6 +1,6 @@
 import { Live2DModel } from "pixi-live2d-display/cubism4";
 import { LipSyncProcessor } from "./LipSyncProcessor";
-import { audioPlayer } from "../../core/services";
+import type { AvatarPerformer } from "../avatar/useAvatarPerformance";
 import type { AudioAnalysis } from "../../lib/audio-player";
 import { getLive2dModelProfile, type Live2dModelProfile } from "../../lib/kokoro-bridge";
 import type { AppliedCharacterCueProfile } from "../characters/character-cue-profile";
@@ -27,9 +27,9 @@ type ExpressionDefinition = {
     file?: string;
 };
 
-export class Live2DController {
+export class Live2DController implements AvatarPerformer {
     private model: Live2DModel | null = null;
-    private lipSync: LipSyncProcessor;
+    private readonly lipSync = new LipSyncProcessor();
     private currentCue: CueName | null = null;
     private currentState: AnimationState = "Idle";
     private modelPath: string | null = null;
@@ -41,19 +41,13 @@ export class Live2DController {
     public onModelLoaded?: (model: Live2DModel) => void;
     public onCueChange?: (cue: CueName | null) => void;
 
-    private amplitudeHandler: (data: AudioAnalysis) => void;
-
-    constructor() {
-        this.lipSync = new LipSyncProcessor();
-        this.amplitudeHandler = (data) => {
-            this.lipSync.updateAudio(data.amplitude, data.lowFreqEnergy, data.highFreqEnergy);
-            if (data.amplitude > 0.1 && this.currentState !== "Speaking") {
-                this.startSpeaking();
-            } else if (data.amplitude <= 0.01 && this.currentState === "Speaking") {
-                this.stopSpeaking();
-            }
-        };
-        audioPlayer.addAmplitudeListener(this.amplitudeHandler);
+    public updateSpeech(data: AudioAnalysis) {
+        this.lipSync.updateAudio(data.amplitude, data.lowFreqEnergy, data.highFreqEnergy);
+        if (data.amplitude > 0.1 && this.currentState !== "Speaking") {
+            this.startSpeaking();
+        } else if (data.amplitude <= 0.01 && this.currentState === "Speaking") {
+            this.stopSpeaking();
+        }
     }
 
     public setModel(model: Live2DModel) {
@@ -109,6 +103,11 @@ export class Live2DController {
 
     public getModel(): Live2DModel | null {
         return this.model;
+    }
+
+    public detachModel(model: Live2DModel) {
+        // Events can still arrive while the next model loads asynchronously.
+        if (this.model === model) this.model = null;
     }
 
     public getLipSync(): LipSyncProcessor {
@@ -391,7 +390,9 @@ export class Live2DController {
 
         return [];
     }
+
     public destroy() {
-        audioPlayer.removeAmplitudeListener(this.amplitudeHandler);
+        this.model = null;
+        this.setProfile(null);
     }
 }

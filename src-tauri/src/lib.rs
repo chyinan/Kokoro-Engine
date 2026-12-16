@@ -11,6 +11,7 @@ pub mod commands;
 pub mod config;
 mod desktop_chat;
 mod desktop_heartbeat;
+mod distribution;
 pub mod error;
 pub mod hooks;
 pub mod imagegen;
@@ -37,6 +38,13 @@ use tauri::Manager;
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     init_logging();
+    let _profile_lock = match crate::utils::paths::lock_app_data_dir() {
+        Ok(lock) => lock,
+        Err(error) => {
+            app_startup::report_profile_lock_error(&error);
+            return;
+        }
+    };
 
     // Pin the ONNX Runtime dylib to the copy we ship, so the ort crate
     // never accidentally loads an incompatible system-wide library
@@ -71,6 +79,7 @@ pub fn run() {
     let lifecycle = AppLifecycle::with_runtime(tauri::async_runtime::handle().inner().clone());
     let exit_completion = app_shutdown::ExitCompletion::default();
     let application = tauri::Builder::default()
+        .plugin(distribution::plugin())
         .manage(lifecycle)
         .manage(exit_completion.clone())
         .manage(crate::characters::activation::ActivationCoordinator::default())

@@ -16,10 +16,9 @@ import { Live2DModel } from "pixi-live2d-display/cubism4";
 import { Live2DController } from "./Live2DController";
 import { APP_SETTING_KEYS, readJsonSetting } from "../../lib/app-settings";
 import type { AppliedCharacterCueProfile } from "../characters/character-cue-profile";
+import type { AvatarModelSource, AvatarViewProps } from "../avatar/AvatarStage";
+import { useAvatarPerformance } from "../avatar/useAvatarPerformance";
 import { drawableHitTest, estimateRegionByY, REGION_DESCRIPTIONS } from "./DrawableHitTest";
-import { onChatCue } from "../../lib/kokoro-bridge";
-import { chatApplication } from "../../lib/chat/application";
-import { chatEventMatchesView } from "../../lib/chat/projection";
 import { interactionService, type GestureEvent } from "../../core/services/interaction-service";
 import { Application, clearTextureCache, Ticker, type InteractionEvent } from "./pixi-runtime";
 
@@ -38,7 +37,7 @@ export interface Live2DViewerHandle {
     fitToView: () => void;
 }
 
-export type Live2DDisplayMode = "full" | "upper" | "upper-thigh";
+export type { AvatarDisplayMode as Live2DDisplayMode } from "../avatar/AvatarStage";
 
 const RIGHT_DRAG_HOLD_MS = 250;
 const RIGHT_DRAG_MOVE_THRESHOLD_PX = 3;
@@ -56,38 +55,16 @@ function saveStoredHorizontalOffset(storageKey: string | undefined, offset: numb
     window.localStorage.setItem(storageKey, String(Math.round(offset)));
 }
 
-export interface Live2DViewerProps {
+export interface Live2DViewerProps extends AvatarViewProps {
     /** URL to the .model3.json file */
     modelUrl: string;
     /** Relative imported-model path used for cue profile loading. */
     modelPath?: string | null;
     /** Source of modelPath; package paths are absolute filesystem assets. */
-    modelSource?: "user" | "package" | "builtin" | "none";
+    modelSource?: AvatarModelSource;
     /** Optional controller instance to manage the model state.
      * Chat cue events are routed through this controller when provided. */
     controller?: Live2DController;
-    /** Called when a hit area on the model is tapped (legacy) */
-    onHitAreaTap?: (hitArea: string) => void;
-    /** CSS class for the container */
-    className?: string;
-    /** Background alpha (0-1), default 0 */
-    backgroundAlpha?: number;
-    /** Display mode: full body, upper body, upper body + thighs */
-    displayMode?: Live2DDisplayMode;
-    /** Whether the model's eyes follow the mouse cursor (default true) */
-    gazeTracking?: boolean;
-    /** Fixed canvas size (disables auto-resize), useful for pet window */
-    fixedSize?: { width: number; height: number };
-    /** Optional user scale multiplier applied on top of auto-fit */
-    scaleMultiplier?: number;
-    /** Max render FPS. Use 0 for unlimited. */
-    maxFps?: number;
-    /** Callback when model is loaded and sized */
-    onModelLoaded?: (bounds: { width: number; height: number }) => void;
-    /** Enables right-button long-press horizontal model dragging. */
-    enableHorizontalDrag?: boolean;
-    /** Optional localStorage key used to persist horizontal drag offset. */
-    horizontalOffsetStorageKey?: string;
 }
 
 // ── Component ──────────────────────────────────────
@@ -187,20 +164,7 @@ const Live2DViewer = forwardRef<Live2DViewerHandle, Live2DViewerProps>(
             fitToView: () => fitModelRef.current?.(),
         }), [getActiveController]);
 
-        // Both the main stage and the pet route cues to their current controller.
-        useEffect(() => {
-            const subscriptions = createEventSubscriptions();
-            subscriptions.listen(onChatCue, data => {
-                if (chatEventMatchesView(chatApplication.getSnapshot(), data)) {
-                    void getActiveController()?.playCue(data.cue);
-                }
-            });
-            subscriptions.listen(events.idleBehavior.listen, ({ payload }) => {
-                if (payload?.character_id && payload.character_id !== chatApplication.getSnapshot().character_id) return;
-                if (payload?.behavior) getActiveController()?.playIdleBehavior(payload.behavior);
-            });
-            return subscriptions.dispose;
-        }, [getActiveController]);
+        useAvatarPerformance(getActiveController);
 
         // Sync gazeTracking prop to ref (avoids recreating handlePointerMove)
         useEffect(() => {
@@ -664,6 +628,7 @@ const Live2DViewer = forwardRef<Live2DViewerHandle, Live2DViewerProps>(
                 clearLongPress();
                 const model = modelRef.current;
                 if (model) {
+                    getActiveController()?.detachModel(model);
                     model.destroy();
                     modelRef.current = null;
                 }

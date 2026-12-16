@@ -8,6 +8,8 @@ import { listen } from "@tauri-apps/api/event";
 import { deferred } from "@/lib/chat/__tests__/harness";
 import type { Live2DViewerProps } from "@/features/live2d/Live2DViewer";
 import { APP_SETTING_KEYS } from "@/lib/app-settings";
+import * as distributionModule from "@/lib/distribution";
+import { BUILTIN_LIVE2D_MODEL_PATH } from "@/features/live2d/live2d-model-url";
 import type { PetConfig_Serialize } from "@/lib/generated/ipc";
 import PetWindow from "./PetWindow";
 
@@ -73,6 +75,25 @@ const saved = () => vi.mocked(invoke).mock.calls.filter(([name]) => name === "sa
 
 const savedModel = (modelPath: string, revision = 1) => ({
     revision, runtime: { live2d_model: { source: "library", model_id: modelPath } },
+});
+
+it("keeps a saved community model untouched when the Steam pet opens", async () => {
+    const policy = vi.spyOn(distributionModule, "distribution", "get").mockReturnValue({
+        channel: "steam", allowCustomLive2d: false, allowJailbreak: false, restrictExplicitContent: true,
+    });
+    const path = "custom/character.model3.json";
+    localStorage.setItem(APP_SETTING_KEYS.customModelPath, path);
+    try {
+        await act(async () => root.render(<PetWindow />));
+        expect(viewer.modelPath).toBe(BUILTIN_LIVE2D_MODEL_PATH);
+        expect(viewer.modelSource).toBe("builtin");
+        expect(vi.mocked(invoke).mock.calls.some(([name]) => name === "get_committed_character_runtime")).toBe(false);
+        expect(vi.mocked(listen).mock.calls.some(([name]) => name === "live2d-model-selection-updated")).toBe(false);
+        expect(localStorage.getItem(APP_SETTING_KEYS.customModelPath)).toBe(path);
+    } finally {
+        policy.mockRestore();
+        localStorage.removeItem(APP_SETTING_KEYS.customModelPath);
+    }
 });
 
 it.each(["live2d-model-selection-updated", "character-runtime-committed"] as const)(

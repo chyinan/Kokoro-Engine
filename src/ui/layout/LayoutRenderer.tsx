@@ -70,8 +70,8 @@ const LayoutNodeRenderer = memo(({
             </div>
         );
 
-        // Live2D Stage — full-bleed background layer
-        if (node.component === "Live2DStage") {
+        // Keep the original Mod slot and the shared avatar stage full-bleed.
+        if (node.component === "AvatarStage" || node.component === "Live2DStage") {
             return (
                 <div
                     style={{ ...node.style, zIndex: node.zIndex || 0 }}
@@ -169,7 +169,7 @@ export const LayoutRenderer = ({
             "w-screen h-screen overflow-hidden text-[var(--color-text-primary)] font-body relative",
             transparent ? "bg-transparent" : "bg-[var(--color-bg-primary)]"
         )}>
-            {/* Background image layer — sits behind Live2D */}
+            {/* Background image layer — sits behind the avatar */}
             {backgroundLayer}
 
             {/* Noise texture overlay — §2.3 */}

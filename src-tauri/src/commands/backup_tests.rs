@@ -422,6 +422,30 @@ fn config_import_rejects_nested_unknown_and_database_names() {
 }
 
 #[test]
+fn cross_channel_backup_preserves_shared_settings_and_respects_prompt_policy() {
+    let tmp = tempfile::tempdir().unwrap();
+    let backup = tmp.path().join("community.kokoro");
+    write_config_archive(
+        &backup,
+        &[
+            (
+                "configs/jailbreak_prompt.json",
+                br#"{"prompt":"community"}"#,
+            ),
+            ("configs/user_profile.json", br#"{"user_name":"Kokoro"}"#),
+        ],
+    );
+    let configs = stage_backup_configs(&backup).unwrap();
+    assert_eq!(
+        configs
+            .iter()
+            .any(|(name, _)| name == "jailbreak_prompt.json"),
+        !cfg!(feature = "steam")
+    );
+    assert!(configs.iter().any(|(name, _)| name == "user_profile.json"));
+}
+
+#[test]
 fn config_import_ignores_removed_emotion_state_config() {
     let tmp = tempfile::tempdir().unwrap();
     let backup = tmp.path().join("legacy-emotion.kokoro");

@@ -80,6 +80,10 @@
       "generic": "콘텐츠 작업에 실패했습니다. 패키지를 확인한 후 다시 시도하세요."
     }
   },
+    "startup": {
+        "profile_in_use": "다른 Kokoro Engine이 이 데이터를 사용하고 있습니다. 먼저 해당 프로그램을 종료한 후 버전을 전환하세요.",
+        "profile_unavailable": "Kokoro Engine 데이터 폴더를 열 수 없습니다. 폴더 권한을 확인하세요."
+    },
     "common": {
         "actions": {
             "save": "저장",
@@ -139,8 +143,12 @@
             "github_desc": "소스 코드, 이슈, 문서 보기",
             "telegram": "Telegram 커뮤니티",
             "telegram_desc": "공식 토론 그룹 참여",
-            "updates_title": "Release 업데이트",
+            "updates_title": "업데이트",
+            "sample_notice": "This content uses sample data owned and copyrighted by Live2D Inc.",
             "updates_desc": "GitHub Releases에서 새 버전이 있는지 확인합니다.",
+            "steam_updates": "이 버전의 업데이트는 Steam에서 관리합니다.",
+            "model_credits": "일러스트 Kani Biimu · 모델링 Live2D",
+            "sample_terms": "Live2D 샘플 데이터 이용약관",
             "check_updates": "업데이트 확인",
             "checking": "확인 중...",
             "open_releases": "Releases 열기",

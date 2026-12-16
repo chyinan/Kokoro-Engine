@@ -4,7 +4,8 @@ import { events } from "@/lib/generated/ipc";
 import { APP_SETTING_KEYS, readStringSetting } from "@/lib/app-settings";
 import { BUILTIN_LIVE2D_MODEL_PATH, setActiveLive2dModel } from "@/lib/kokoro-bridge";
 import { live2dUrl } from "@/lib/utils";
-import type { Live2DDisplayMode } from "@/features/live2d/Live2DViewer";
+import { distribution } from "@/lib/distribution";
+import type { AvatarDisplayMode, AvatarModel } from "@/features/avatar/AvatarStage";
 import { mapLive2dModelUrl, type Live2dModelSource } from "@/features/live2d/live2d-model-url";
 import type { LayoutConfig } from "../layout/types";
 import { shouldEnableChatPanel } from "../layout/layout-interaction";
@@ -33,10 +34,8 @@ function applyChatPanelWidth(width: number): number {
 
 // Build layout config as a function of displayMode
 function createLayout(options: {
-  mode: Live2DDisplayMode;
-  modelUrl: string;
-  modelPath: string | null;
-  modelSource: Live2dModelSource;
+  mode: AvatarDisplayMode;
+  model: AvatarModel;
   gazeTracking: boolean;
   renderFps: number;
   chatPanelWidth: number;
@@ -52,12 +51,13 @@ function createLayout(options: {
         {
           id: "stage",
           type: "component",
+          // Preserve the original slot name and flat props for community themes.
           component: "Live2DStage",
           zIndex: 0,
           props: {
-            modelUrl: options.modelUrl,
-            modelPath: options.modelPath,
-            modelSource: options.modelSource,
+            modelUrl: options.model.url,
+            modelPath: options.model.path,
+            modelSource: options.model.source,
             displayMode: options.mode,
             gazeTracking: options.gazeTracking,
             maxFps: options.renderFps,
@@ -103,14 +103,15 @@ function createLayout(options: {
 }
 
 interface HomeLayoutOptions {
-  displayMode: Live2DDisplayMode;
+  displayMode: AvatarDisplayMode;
   customModelPath: string | null;
   gazeTracking: boolean;
   renderFps: number;
   onboardingOpen: boolean;
 }
 
-export function useHomeLayout({ displayMode, customModelPath, gazeTracking, renderFps, onboardingOpen }: HomeLayoutOptions) {
+export function useHomeLayout({ displayMode, customModelPath: savedModel, gazeTracking, renderFps, onboardingOpen }: HomeLayoutOptions) {
+  const customModelPath = distribution.allowCustomLive2d ? savedModel : null;
   const [chatPanelWidth, setChatPanelWidth] = useState(CHAT_PANEL_MIN_WIDTH);
   const activeLive2dModelPath = customModelPath ?? BUILTIN_LIVE2D_MODEL_PATH;
 
@@ -128,6 +129,7 @@ export function useHomeLayout({ displayMode, customModelPath, gazeTracking, rend
   }, [chatPanelWidth]);
 
   const activeModelSource: Live2dModelSource = (() => {
+    if (!distribution.allowCustomLive2d) return "builtin";
     const rawSource = readStringSetting(APP_SETTING_KEYS.characterLive2dSource, "builtin");
     return rawSource === "package" || rawSource === "user" ? rawSource : "builtin";
   })();
@@ -157,9 +159,7 @@ export function useHomeLayout({ displayMode, customModelPath, gazeTracking, rend
   return useMemo(
     () => createLayout({
       mode: displayMode,
-      modelUrl,
-      modelPath: activeLive2dModelPath,
-      modelSource: activeModelSource,
+      model: { kind: "live2d", url: modelUrl, path: activeLive2dModelPath, source: activeModelSource },
       gazeTracking,
       renderFps,
       chatPanelWidth,

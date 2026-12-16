@@ -141,8 +141,8 @@ pub(crate) fn model_search_roots() -> Vec<PathBuf> {
         }
     }
 
-    if let Some(app_data) = crate::utils::paths::data_dir() {
-        candidates.push(app_data.join("com.chyin.kokoro"));
+    if let Ok(app_data) = crate::utils::paths::try_app_data_dir() {
+        candidates.push(app_data);
     }
 
     candidates

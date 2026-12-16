@@ -484,10 +484,7 @@ struct DreamMemoryVersion {
 }
 
 pub fn memory_upgrade_config_path() -> std::path::PathBuf {
-    crate::utils::paths::data_dir()
-        .unwrap_or_else(|| std::path::PathBuf::from("."))
-        .join("com.chyin.kokoro")
-        .join("memory_upgrade_config.json")
+    crate::utils::paths::app_data_dir().join("memory_upgrade_config.json")
 }
 
 pub fn build_periodic_memory_write_observation(

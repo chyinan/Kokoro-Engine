@@ -80,6 +80,10 @@
       "generic": "Content operation failed. Review the package and retry."
     }
   },
+    "startup": {
+        "profile_in_use": "Another instance of Kokoro Engine is using this data. Quit it before switching versions.",
+        "profile_unavailable": "Kokoro Engine couldn’t open the data folder. Check the folder permissions."
+    },
     "common": {
         "actions": {
             "save": "SAVE",
@@ -139,8 +143,12 @@
             "github_desc": "View source code, issues, and docs",
             "telegram": "Telegram Community",
             "telegram_desc": "Join the official discussion group",
-            "updates_title": "Release Updates",
+            "updates_title": "Updates",
+            "sample_notice": "This content uses sample data owned and copyrighted by Live2D Inc.",
             "updates_desc": "Check GitHub Releases to see whether a newer version is available.",
+            "steam_updates": "Steam manages updates for this version.",
+            "model_credits": "Illustration by Kani Biimu · Modeling by Live2D",
+            "sample_terms": "Live2D sample data terms",
             "check_updates": "Check Updates",
             "checking": "Checking...",
             "open_releases": "Open Releases",

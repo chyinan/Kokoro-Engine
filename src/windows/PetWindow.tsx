@@ -5,15 +5,15 @@ import { ttsService } from "../core/services";
 import { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { getCurrentWindow, PhysicalPosition } from "@tauri-apps/api/window";
-import Live2DViewer from "../features/live2d/Live2DViewerLoader";
+import { AvatarStage, type AvatarModel } from "../features/avatar/AvatarStage";
 import PetContextMenu from "../features/pet/PetContextMenu";
 import { usePetChat } from "../features/pet/usePetChat";
-import type { Live2DViewerHandle } from "../features/live2d/Live2DViewer";
 import { live2dUrl } from "../lib/utils";
-import { getCommittedCharacterRuntime, BUILTIN_LIVE2D_MODEL_PATH } from "../lib/kokoro-bridge";
+import { getCommittedCharacterRuntime } from "../lib/kokoro-bridge";
+import { distribution } from "../lib/distribution";
 import { APP_SETTING_KEYS, readStringSetting } from "../lib/app-settings";
 import { resolveFrontendAssetSource } from "../features/characters/character-runtime-profile";
-import { mapLive2dModelUrl } from "../features/live2d/live2d-model-url";
+import { BUILTIN_LIVE2D_MODEL_PATH, mapLive2dModelUrl } from "../features/live2d/live2d-model-url";
 import { selectPetModelSelection } from "./pet-runtime-selection";
 
 type ResizeDirection = "East" | "North" | "NorthEast" | "NorthWest" | "South" | "SouthEast" | "SouthWest" | "West";
@@ -24,19 +24,12 @@ export default function PetWindow() {
     const currentWindowRef = useRef(getCurrentWindow());
     const currentWindow = currentWindowRef.current;
 
-    const [{ modelUrl, modelPath, modelSource }, setModelSelection] = useState<{
-        modelPath: string;
-        modelUrl: string;
-        modelSource: "user" | "package" | "builtin" | "none";
-    }>(() => ({
-        modelPath: BUILTIN_LIVE2D_MODEL_PATH,
-        modelUrl: live2dUrl(BUILTIN_LIVE2D_MODEL_PATH),
-        modelSource: "builtin" as const,
-    }));
+    const [model, setModelSelection] = useState<AvatarModel>();
 
     // Subscribe before recovering the initial snapshot so we cannot miss a
     // model change while this auxiliary window is starting.
     useEffect(() => {
+        if (!distribution.allowCustomLive2d) return;
         let disposed = false;
         let modelUpdateRevision = 0;
         let lastCommittedRevision: number | null = null;
@@ -48,9 +41,10 @@ export default function PetWindow() {
             const userModel = resolveFrontendAssetSource(marker, modelPath) === "user" ? modelPath : null;
             const next = selectPetModelSelection(committed, BUILTIN_LIVE2D_MODEL_PATH, userModel);
             setModelSelection({
-                modelPath: next.modelPath,
-                modelUrl: mapLive2dModelUrl(next.modelPath, next.source, convertFileSrc, live2dUrl),
-                modelSource: next.source,
+                kind: "live2d",
+                path: next.modelPath,
+                url: mapLive2dModelUrl(next.modelPath, next.source, convertFileSrc, live2dUrl),
+                source: next.source,
             });
         };
         const registrations = [
@@ -59,9 +53,10 @@ export default function PetWindow() {
                 modelUpdateRevision++;
                 lastCommittedRevision = null; // Display selections can precede their commit.
                 setModelSelection({
-                    modelPath: event.payload.modelPath,
-                    modelUrl: event.payload.modelUrl,
-                    modelSource: event.payload.modelSource ?? (event.payload.customModelPath ? "user" : "builtin"),
+                    kind: "live2d",
+                    path: event.payload.modelPath,
+                    url: event.payload.modelUrl,
+                    source: event.payload.modelSource ?? (event.payload.customModelPath ? "user" : "builtin"),
                 });
             }),
             events.characterRuntimeCommitted.listen((event) => {
@@ -103,7 +98,6 @@ export default function PetWindow() {
     const [chatInputVisible, setChatInputVisible] = useState(false);
     const [chatInput, setChatInput] = useState("");
     const [canvasSize, setCanvasSize] = useState<{ width: number; height: number } | null>(null);
-    const viewerRef = useRef<Live2DViewerHandle>(null);
     const inputRef = useRef<HTMLInputElement>(null);
     const isDragModeRef = useRef(false);
     const isResizeModeRef = useRef(false);
@@ -644,13 +638,10 @@ export default function PetWindow() {
                 </>
             )}
 
-            {/* Live2D layer — only render after config is loaded to avoid scale race condition */}
+            {/* Wait for the saved scale before mounting the avatar. */}
             <div style={{ position: "absolute", inset: 0, pointerEvents: isDragMode ? "none" : "auto" }}>
-                {configLoaded && <Live2DViewer
-                    ref={viewerRef}
-                    modelUrl={modelUrl}
-                    modelPath={modelPath}
-                    modelSource={modelSource}
+                {configLoaded && <AvatarStage
+                    model={model}
                     backgroundAlpha={0}
                     displayMode="full"
                     gazeTracking={true}

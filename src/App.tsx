@@ -47,7 +47,8 @@ import {
   type CharacterCapabilityRecommendations,
 } from "./ui/widgets/CharacterRecommendationDialog";
 import { useBackgroundSlideshow } from "./ui/hooks/useBackgroundSlideshow";
-import type { Live2DDisplayMode } from "./features/live2d/Live2DViewer";
+import type { AvatarDisplayMode } from "./features/avatar/AvatarStage";
+import { distribution } from "./lib/distribution";
 import { migrateLegacyCharactersToSqlite } from "./lib/legacy-character-migration";
 import {
   APP_SETTING_KEYS,
@@ -227,8 +228,8 @@ function App() {
     const saved = readStringSetting(APP_SETTING_KEYS.settingsActiveTab, "");
     return normalizeSettingsTabId(saved);
   });
-  const [displayMode, setDisplayMode] = useState<Live2DDisplayMode>(
-    () => readStringSetting(APP_SETTING_KEYS.displayMode, "full") as Live2DDisplayMode
+  const [displayMode, setDisplayMode] = useState<AvatarDisplayMode>(
+    () => readStringSetting(APP_SETTING_KEYS.displayMode, "full") as AvatarDisplayMode
   );
   const bgSlideshow = useBackgroundSlideshow();
   const [generatedImage, setGeneratedImage] = useState<string | null>(null);
@@ -237,7 +238,7 @@ function App() {
   useSyncExternalStore(_subscribeFn, _getSnap);
 
   const [customModelPath, setCustomModelPath] = useState<string | null>(
-    () => readStringSetting(APP_SETTING_KEYS.customModelPath, "") || null
+    () => distribution.allowCustomLive2d ? readStringSetting(APP_SETTING_KEYS.customModelPath, "") || null : null
   );
   const [characterBackground, setCharacterBackground] = useState<string | null>(
     () => readStringSetting(APP_SETTING_KEYS.characterBackground, "") || null
@@ -352,15 +353,18 @@ function App() {
       writeStringSetting(APP_SETTING_KEYS.activeCharacterId, runtime.activeCharacterId);
       setActiveCharacterIdState(runtime.activeCharacterId);
     }
-    if (runtime.live2dModel === null) {
-      removeSetting(APP_SETTING_KEYS.customModelPath);
-    } else {
-      writeStringSetting(APP_SETTING_KEYS.customModelPath, runtime.live2dModel);
+    if (distribution.allowCustomLive2d) {
+      if (runtime.live2dModel === null) {
+        removeSetting(APP_SETTING_KEYS.customModelPath);
+      } else {
+        writeStringSetting(APP_SETTING_KEYS.customModelPath, runtime.live2dModel);
+      }
+      writeStringSetting(
+        APP_SETTING_KEYS.characterLive2dSource,
+        runtime.live2dModelSource ?? (runtime.live2dModel === null ? "none" : "user"),
+      );
+      setCustomModelPath(runtime.live2dModel);
     }
-    writeStringSetting(
-      APP_SETTING_KEYS.characterLive2dSource,
-      runtime.live2dModelSource ?? (runtime.live2dModel === null ? "none" : "user"),
-    );
     if (runtime.background === null) {
       removeSetting(APP_SETTING_KEYS.characterBackground);
     } else {
@@ -403,7 +407,6 @@ function App() {
     writeStringSetting(APP_SETTING_KEYS.ttsVoice, runtime.tts.voice ?? "");
     writeStringSetting(APP_SETTING_KEYS.ttsSpeed, String(runtime.tts.speed));
     writeStringSetting(APP_SETTING_KEYS.ttsPitch, String(runtime.tts.pitch));
-    setCustomModelPath(runtime.live2dModel);
     setCharacterBackground(runtime.background);
   }
 
@@ -607,12 +610,13 @@ function App() {
     registry.setModPermissions(modPermissions);
   }, [modPermissions]);
 
-  const handleDisplayModeChange = (mode: Live2DDisplayMode) => {
+  const handleDisplayModeChange = (mode: AvatarDisplayMode) => {
     setDisplayMode(mode);
     writeStringSetting(APP_SETTING_KEYS.displayMode, mode);
   };
 
   const handleCustomModelChange = (path: string | null) => {
+    if (!distribution.allowCustomLive2d) return;
     void updateActiveCharacterRuntime({ live2dModel: path }).catch((error) => {
       console.error("[App] Failed to update active character model:", error);
     });
@@ -731,9 +735,11 @@ function App() {
       .catch(err => console.error("[App] Failed to restore user profile:", err));
 
     // These may be slower (file system scans, network)
-    listLive2dModels()
-      .then(models => setAvailableModels(models))
-      .catch(err => console.error("[App] Failed to list Live2D models:", err));
+    if (distribution.allowCustomLive2d) {
+      listLive2dModels()
+        .then(models => setAvailableModels(models))
+        .catch(err => console.error("[App] Failed to list Live2D models:", err));
+    }
     listTtsProviders()
       .then(prov => setTtsProviders(prov))
       .catch(err => console.error("[App] Failed to list TTS providers:", err));
@@ -799,7 +805,7 @@ function App() {
       if (data && typeof data === "object") {
         const mode = (data as { mode?: unknown }).mode;
         if (mode) {
-          handleDisplayModeChange(String(mode) as Live2DDisplayMode);
+          handleDisplayModeChange(String(mode) as AvatarDisplayMode);
         }
       }
     },
@@ -911,6 +917,12 @@ function App() {
   };
 
   const handleLegacyModAction = (detail: LegacyModActionEnvelope) => {
+    if (!distribution.allowJailbreak &&
+      (detail.action === "export_jailbreak_prompt" || detail.action === "import_jailbreak_prompt")) return;
+    if (!distribution.allowCustomLive2d && [
+      "set_model", "set_custom_model", "import_model", "export_live2d_model",
+      "delete_live2d_model", "rename_live2d_model", "refresh_live2d_models", "refresh_models",
+    ].includes(detail.action)) return;
     if (detail.action === 'send_message' && detail.data?.message) {
       const message = detail.data.message;
       void (async () => {

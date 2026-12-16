@@ -1,0 +1,14 @@
+{
+  "build": {
+    "beforeBuildCommand": "npm run build -- --mode steam"
+  },
+  "bundle": {
+    "active": false,
+    "resources": {
+      "../mods": null,
+      "../public/live2d": null,
+      "../public/live2d/hiyori": "live2d/hiyori",
+      "../LICENSE": "LICENSE"
+    }
+  }
+}

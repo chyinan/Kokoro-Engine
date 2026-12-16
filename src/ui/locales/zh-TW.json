@@ -80,6 +80,10 @@
       "generic": "內容操作失敗。請檢查內容包後重試。"
     }
   },
+    "startup": {
+        "profile_in_use": "另一個 Kokoro Engine 正在使用這份資料。請先結束該程式，再切換版本。",
+        "profile_unavailable": "無法開啟 Kokoro Engine 資料夾，請檢查資料夾權限。"
+    },
     "common": {
         "actions": {
             "save": "儲存",
@@ -139,8 +143,12 @@
             "github_desc": "查看原始碼、議題和說明文件",
             "telegram": "Telegram 社群",
             "telegram_desc": "加入官方討論群",
-            "updates_title": "Release 更新",
+            "updates_title": "版本更新",
+            "sample_notice": "This content uses sample data owned and copyrighted by Live2D Inc.",
             "updates_desc": "檢查 GitHub Releases，確認是否有新版本可用。",
+            "steam_updates": "此版本由 Steam 管理更新。",
+            "model_credits": "原畫 Kani Biimu · 建模 Live2D",
+            "sample_terms": "Live2D 範例資料使用條款",
             "check_updates": "檢查更新",
             "checking": "檢查中...",
             "open_releases": "打開 Releases",

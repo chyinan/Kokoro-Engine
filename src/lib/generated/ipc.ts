@@ -1307,6 +1307,15 @@ export type DiscordBotConfig_Serialize = {
 	character_id: string | null,
 };
 
+export type Distribution = {
+	channel: DistributionChannel,
+	allowCustomLive2d: boolean,
+	allowJailbreak: boolean,
+	restrictExplicitContent: boolean,
+};
+
+export type DistributionChannel = "community" | "steam";
+
 export type DreamCharacterRequest = {
 	character_id: string,
 };
@@ -1386,6 +1395,7 @@ export type EngineInfo = {
 	name: string,
 	version: string,
 	platform: string,
+	distribution: Distribution,
 };
 
 export type ExportOptions = ExportOptions_Serialize | ExportOptions_Deserialize;

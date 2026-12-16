@@ -17,6 +17,7 @@ name = "tauri_appkokoro_engine_lib"
 crate-type = ["rlib"]
 
 [build-dependencies]
+serde_json = "1"
 tauri-build = { version = "2", features = [] }
 ureq = "3"
 zip = { version = "2", default-features = false, features = ["deflate"] }
@@ -84,6 +85,9 @@ ort = { version = "2.0.0-rc.9", default-features = false, features = ["ndarray",
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
 
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+rfd = { version = "0.16", default-features = false }
+
 [target.'cfg(windows)'.dependencies]
 which = "8"
 windows-sys = { version = "0.61", features = ["Win32_System_Threading"] }
@@ -93,6 +97,7 @@ libc = "0.2"
 
 [features]
 stress = []
+steam = []
 
 [patch.crates-io]
 # Explicit D-Bus return types for Rust 1.100's never-type fallback.

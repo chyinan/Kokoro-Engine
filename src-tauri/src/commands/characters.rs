@@ -13,12 +13,13 @@ use crate::characters::instance_resource::{
 use crate::characters::manifest::CharacterTemplateManifest;
 use crate::error::KokoroError;
 use crate::ipc::wire::Response;
+use crate::utils::paths::try_app_data_dir;
 use async_trait::async_trait;
 use sqlx::sqlite::SqliteRow;
 use sqlx::{Row, SqlitePool};
 use std::fs;
 use std::path::{Path, PathBuf};
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, State};
 use uuid::Uuid;
 
 pub(crate) struct OrchestratorActivationBackend<'a> {
@@ -242,14 +243,14 @@ pub async fn prepare_character_activation(
     allow_local_preset: Option<bool>,
     coordinator: State<'_, ActivationCoordinator>,
     orchestrator: State<'_, AIOrchestrator>,
-    app: AppHandle,
+    _app: AppHandle,
 ) -> Result<Response<CharacterActivationToken>, KokoroError> {
     let _operation = crate::ipc::admit_in(
         &orchestrator.lifecycle,
         "characters",
         "prepare_character_activation",
     )?;
-    let app_data = resolve_app_data(&app)?;
+    let app_data = try_app_data_dir()?;
     let tts_config = crate::tts::config::load_config(&app_data.join("tts_config.json"));
     let backend = OrchestratorActivationBackend {
         orchestrator: &orchestrator,
@@ -283,7 +284,7 @@ pub async fn commit_character_activation(
     app: AppHandle,
 ) -> Result<Response<CommittedCharacterRuntime>, KokoroError> {
     let _activation = crate::ipc::admit_operation(&app, "characters", "activation-commit")?;
-    let app_data = resolve_app_data(&app)?;
+    let app_data = try_app_data_dir()?;
     let backend = OrchestratorActivationBackend {
         orchestrator: &orchestrator,
         app_data,
@@ -299,7 +300,7 @@ pub async fn commit_character_activation(
 pub async fn get_committed_character_runtime(
     coordinator: State<'_, ActivationCoordinator>,
     orchestrator: State<'_, AIOrchestrator>,
-    app: AppHandle,
+    _app: AppHandle,
 ) -> Result<Response<Option<CommittedCharacterRuntime>>, KokoroError> {
     let _operation = crate::ipc::admit_in(
         &orchestrator.lifecycle,
@@ -308,7 +309,7 @@ pub async fn get_committed_character_runtime(
     )?;
     let backend = OrchestratorActivationBackend {
         orchestrator: &orchestrator,
-        app_data: resolve_app_data(&app)?,
+        app_data: try_app_data_dir()?,
     };
     coordinator
         .recover_committed(&orchestrator.db, &backend)
@@ -371,14 +372,14 @@ pub async fn create_character_with_avatar(
     request: CreateCharacterRequest,
     avatar_bytes: Vec<u8>,
     orchestrator: State<'_, AIOrchestrator>,
-    app: AppHandle,
+    _app: AppHandle,
 ) -> Result<(), KokoroError> {
     let _operation = crate::ipc::admit_in(
         &orchestrator.lifecycle,
         "characters",
         "create_character_with_avatar",
     )?;
-    let app_data = resolve_app_data(&app)?;
+    let app_data = try_app_data_dir()?;
     create_character_with_avatar_in_pool(&orchestrator.db, &app_data, request, &avatar_bytes).await
 }
 
@@ -388,14 +389,14 @@ pub async fn update_character_with_avatar(
     request: UpdateCharacterRequest,
     avatar_bytes: Vec<u8>,
     orchestrator: State<'_, AIOrchestrator>,
-    app: AppHandle,
+    _app: AppHandle,
 ) -> Result<(), KokoroError> {
     let _operation = crate::ipc::admit_in(
         &orchestrator.lifecycle,
         "characters",
         "update_character_with_avatar",
     )?;
-    let app_data = resolve_app_data(&app)?;
+    let app_data = try_app_data_dir()?;
     update_character_with_avatar_in_pool(&orchestrator.db, &app_data, request, &avatar_bytes).await
 }
 
@@ -404,11 +405,11 @@ pub async fn update_character_with_avatar(
 pub async fn update_character(
     request: UpdateCharacterRequest,
     orchestrator: State<'_, AIOrchestrator>,
-    app: AppHandle,
+    _app: AppHandle,
 ) -> Result<(), KokoroError> {
     let _operation =
         crate::ipc::admit_in(&orchestrator.lifecycle, "characters", "update_character")?;
-    let app_data = resolve_app_data(&app)?;
+    let app_data = try_app_data_dir()?;
     update_character_with_resources_in_pool(&orchestrator.db, &app_data, request).await
 }
 
@@ -417,13 +418,13 @@ pub async fn update_character(
 pub async fn delete_character(
     id: String,
     orchestrator: State<'_, AIOrchestrator>,
-    app: AppHandle,
+    _app: AppHandle,
 ) -> Result<(), KokoroError> {
     let _operation =
         crate::ipc::admit_in(&orchestrator.lifecycle, "characters", "delete_character")?;
     let _memory_commit = orchestrator.owners.memory_commit.write().await;
     let _selection = orchestrator.selection.conversation_switch_lock.lock().await;
-    let app_data = resolve_app_data(&app)?;
+    let app_data = try_app_data_dir()?;
     delete_character_with_resources_in_pool(&orchestrator.db, &app_data, &id).await?;
     orchestrator.forget_character(&id).await;
     Ok(())
@@ -434,11 +435,11 @@ pub async fn delete_character(
 pub async fn duplicate_character(
     request: DuplicateCharacterRequest,
     orchestrator: State<'_, AIOrchestrator>,
-    app: AppHandle,
+    _app: AppHandle,
 ) -> Result<(), KokoroError> {
     let _operation =
         crate::ipc::admit_in(&orchestrator.lifecycle, "characters", "duplicate_character")?;
-    let app_data = resolve_app_data(&app)?;
+    let app_data = try_app_data_dir()?;
     duplicate_character_with_resources_in_pool(&orchestrator.db, &app_data, request).await
 }
 
@@ -447,14 +448,14 @@ pub async fn duplicate_character(
 pub async fn restore_character_defaults(
     request: RestoreCharacterDefaultsRequest,
     orchestrator: State<'_, AIOrchestrator>,
-    app: AppHandle,
+    _app: AppHandle,
 ) -> Result<(), KokoroError> {
     let _operation = crate::ipc::admit_in(
         &orchestrator.lifecycle,
         "characters",
         "restore_character_defaults",
     )?;
-    let app_data = resolve_app_data(&app)?;
+    let app_data = try_app_data_dir()?;
     restore_character_defaults_with_resources_in_pool(&orchestrator.db, &app_data, request).await
 }
 
@@ -504,14 +505,14 @@ pub async fn apply_character_template_reconciliation(
     request: ApplyCharacterTemplateReconciliationRequest,
     orchestrator: State<'_, AIOrchestrator>,
     catalog: State<'_, CharacterCatalog>,
-    app: AppHandle,
+    _app: AppHandle,
 ) -> Result<(), KokoroError> {
     let _operation = crate::ipc::admit_in(
         &orchestrator.lifecycle,
         "characters",
         "apply_character_template_reconciliation",
     )?;
-    let app_data = resolve_app_data(&app)?;
+    let app_data = try_app_data_dir()?;
     apply_character_template_reconciliation_with_resources_in_pool(
         &orchestrator.db,
         &catalog,
@@ -1432,12 +1433,6 @@ pub(crate) fn persist_character_avatar(
         fs::rename(&temporary, &target).map_err(|error| error.to_string())?;
     }
     instance_avatar_reference(instance_id).map_err(|error| error.to_string())
-}
-
-fn resolve_app_data(app: &AppHandle) -> Result<std::path::PathBuf, KokoroError> {
-    app.path()
-        .app_data_dir()
-        .map_err(|error| KokoroError::Internal(format!("failed to resolve app data: {error}")))
 }
 
 #[cfg(test)]

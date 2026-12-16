@@ -1,6 +1,7 @@
 import { ComponentType } from "react";
 import { IframeSandbox } from "../mods/IframeSandbox";
 import { modUrl } from "../../lib/utils";
+import { distribution } from "../../lib/distribution";
 
 // Props are unknown at registration time; consumers cast as needed
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -33,6 +34,10 @@ export class ComponentRegistry {
      * that renders the mod's HTML inside an IframeSandbox.
      */
     registerModComponent(slotName: string, modId: string, src: string) {
+        // An existing community theme may still expose its own model importer
+        // or prompt editor. Keep these controls in the Steam host.
+        if (distribution.channel === "steam" &&
+            ["SettingsPanel", "Live2DStage", "AvatarStage"].includes(slotName)) return;
         this.modComponents.set(slotName, { modId, src });
 
         // Convert mod:// URL to platform-appropriate format

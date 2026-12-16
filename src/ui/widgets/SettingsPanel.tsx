@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useRef, type ReactNode } from "react";
 import { clsx } from "clsx";
+import { distribution } from "@/lib/distribution";
 import { ModList } from "../mods/ModList";
 import ContentLibrary from "./ContentLibrary";
 import CharacterManager, { type CharacterManagerRef, type CharacterSaveResult } from "./CharacterManager";
@@ -145,7 +146,7 @@ export default function SettingsPanel(props: SettingsPanelProps) {
         const saved = readStringSetting(APP_SETTING_KEYS.settingsActiveTab, "");
         return normalizeSettingsTabId(saved);
     });
-    const activeTab = activeTabProp ?? internalActiveTab;
+    const activeTab = normalizeSettingsTabId(activeTabProp ?? internalActiveTab);
     const handleActiveTabChange = (tab: SettingsTabId) => {
         if (activeTabProp === undefined) {
             setInternalActiveTab(tab);
@@ -234,22 +235,24 @@ export default function SettingsPanel(props: SettingsPanelProps) {
             baselineUserLangRef.current = uLang;
 
             const currentRevision = ++openRevisionRef.current;
-            setIsJailbreakLoading(true);
             setIsAutoBackupLoading(true);
             setSaveError(null);
             pendingRuntimePersonaRef.current = null;
-            getJailbreakPrompt()
-                .then((loaded) => {
-                    if (openRevisionRef.current !== currentRevision) return;
-                    setLocalJailbreakPrompt(loaded);
-                    baselineJailbreakPromptRef.current = loaded;
-                })
-                .catch((e) => console.error("[SettingsPanel] Failed to fetch jailbreak prompt:", e))
-                .finally(() => {
-                    if (openRevisionRef.current === currentRevision) {
-                        setIsJailbreakLoading(false);
-                    }
-                });
+            if (distribution.allowJailbreak) {
+                setIsJailbreakLoading(true);
+                getJailbreakPrompt()
+                    .then((loaded) => {
+                        if (openRevisionRef.current !== currentRevision) return;
+                        setLocalJailbreakPrompt(loaded);
+                        baselineJailbreakPromptRef.current = loaded;
+                    })
+                    .catch((e) => console.error("[SettingsPanel] Failed to fetch jailbreak prompt:", e))
+                    .finally(() => {
+                        if (openRevisionRef.current === currentRevision) {
+                            setIsJailbreakLoading(false);
+                        }
+                    });
+            }
 
             getAutoBackupConfig()
                 .then((cfg) => {
@@ -493,7 +496,7 @@ export default function SettingsPanel(props: SettingsPanelProps) {
         await saveSection("TTS config", () => speech.saveTts(speechRead));
 
         // Track Live2D Model & Response Language changes
-        const modelDirty = localCustomModelPath !== baselineCustomModelPathRef.current;
+        const modelDirty = distribution.allowCustomLive2d && localCustomModelPath !== baselineCustomModelPathRef.current;
         const responseLangDirty = responseLanguageDraft.characterId === saveCharacterId
             && responseLang !== responseLanguageDraft.baseline;
 
@@ -549,7 +552,7 @@ export default function SettingsPanel(props: SettingsPanelProps) {
         }
 
         await saveSection("LLM config", providers.saveLlm);
-        if (isJailbreakPromptDirty(baselineJailbreakPromptRef.current, localJailbreakPrompt)) {
+        if (distribution.allowJailbreak && isJailbreakPromptDirty(baselineJailbreakPromptRef.current, localJailbreakPrompt)) {
             await saveSection("Jailbreak prompt", async () => {
                 await setJailbreakPrompt(localJailbreakPrompt);
                 baselineJailbreakPromptRef.current = localJailbreakPrompt;
@@ -712,7 +715,7 @@ export default function SettingsPanel(props: SettingsPanelProps) {
                         onBotConfigChange={bot.update}
                     />
                 ))}
-                {renderTab("jailbreak", () => (
+                {distribution.allowJailbreak && renderTab("jailbreak", () => (
                     <JailbreakTab
                         value={localJailbreakPrompt}
                         loading={isJailbreakLoading}

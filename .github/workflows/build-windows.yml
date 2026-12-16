@@ -6,6 +6,11 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      build_steam:
+        description: Build only the Windows Steam test artifact
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -13,6 +18,7 @@ permissions:
 jobs:
   build-windows:
     name: Build Windows App
+    if: github.event_name != 'workflow_dispatch' || !inputs.build_steam
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -88,3 +94,40 @@ jobs:
             src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*-windows.exe
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  build-steam:
+    name: Build Windows Steam test artifact
+    if: github.event_name == 'workflow_dispatch' && inputs.build_steam
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20.x
+          cache: 'npm'
+      - uses: dtolnay/rust-toolchain@1.95.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: steam
+      - name: Validate Sherpa-ONNX cache
+        shell: bash
+        run: bash .github/scripts/validate-sherpa-onnx-cache.sh
+      - run: npm ci
+      - name: Check Steam settings, avatar slots and packaging
+        run: >-
+          npm test -- --mode steam scripts/package-steam-windows.test.mjs
+          src/ui/registry/ComponentRegistry.test.ts
+          src/ui/widgets/SettingsPanel.steam.test.tsx src/features/avatar
+      - name: Build Steam directory
+        env:
+          CARGO_PROFILE_RELEASE_OPT_LEVEL: "0"
+        run: npm run build:steam
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Kokoro-Engine-windows-steam
+          path: src-tauri/target/steam-windows/
+          if-no-files-found: error
+          retention-days: 7

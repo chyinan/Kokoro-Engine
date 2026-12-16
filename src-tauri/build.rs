@@ -18,6 +18,7 @@ fn main() {
     println!("cargo:rerun-if-env-changed=ORT_LIB_LOCATION");
     println!("cargo:rerun-if-env-changed=ORT_SKIP_DOWNLOAD");
     println!("cargo:rerun-if-changed=migrations");
+    write_native_messages();
 
     // --- Auto-download ONNX Runtime shared library for `ort` (load-dynamic) ---
     let project_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
@@ -92,6 +93,37 @@ fn main() {
         println!("cargo:rustc-link-arg-examples=/MANIFESTDEPENDENCY:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'");
     }
     copy_to_binary_dir(&dest, lib_name);
+}
+
+// Only embed messages consumed by Rust. UI catalogs also contain settings
+// and prompt examples which belong to the frontend's distribution policy.
+fn write_native_messages() {
+    let out_dir = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    for locale in ["en", "zh", "zh-TW", "ja", "ko", "ru"] {
+        let path = format!("../src/ui/locales/{locale}.json");
+        println!("cargo:rerun-if-changed={path}");
+        let catalog: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).expect("read locale")).expect("parse locale");
+        let required = |key: &str| {
+            catalog
+                .pointer(key)
+                .and_then(|value| value.as_str())
+                .filter(|value| !value.trim().is_empty())
+                .unwrap_or_else(|| panic!("missing {key} in {path}"))
+        };
+        let native = serde_json::json!({
+            "chat": { "tool_only_completion": required("/chat/tool_only_completion") },
+            "startup": {
+                "profile_in_use": required("/startup/profile_in_use"),
+                "profile_unavailable": required("/startup/profile_unavailable")
+            }
+        });
+        fs::write(
+            out_dir.join(format!("native-{locale}.json")),
+            native.to_string(),
+        )
+        .expect("write native messages");
+    }
 }
 
 fn is_usable_dylib(path: &Path) -> bool {

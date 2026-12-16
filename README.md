@@ -98,8 +98,18 @@ Tauri 启动入口会在当前 PATH 找不到 Cargo 时，自动查找 `CARGO_HO
 #### 构建发行版
 
 ```bash
+# 社区版
 npm run tauri build
+
+# Steam 渠道测试包（Windows x64）
+npm run build:steam
 ```
+
+两个渠道共用代码、数据库迁移和 `.kokoro` 备份格式。切换渠道前请退出正在使用同一份数据的程序。Steam 版保留社区版的模型选择和破限提示词文件，运行时只加载随包的 Hiyori，导入旧备份时跳过破限提示词配置。切回社区版后可继续使用原有设置。
+
+Steam 构建命令同时启用 Cargo 的 `steam` 特性、Tauri 资源配置和前端 Steam 模式。默认输出为 `src-tauri/target/steam-windows/`，测试时请使用整个目录。也可手动运行 Windows 工作流并勾选 `build_steam` 获取测试包。发布到 Steam 和接入 Steamworks 服务另行处理。
+
+Steam 版的聊天与图像生成请求带有面向一般受众的内容约束。实际生成结果仍取决于模型和服务商。上架前请验证各服务商的输入、流式输出及图片审核，并根据 [Steam 内容调查](https://partner.steamgames.com/doc/gettingstarted/contentsurvey) 说明实时生成内容的防护措施。
 
 ### 路径三：Nix / Flakes（仅 Linux）
 
@@ -293,7 +303,7 @@ flowchart LR
 - [Live2D Proprietary Software License Agreement](https://www.live2d.com/eula/live2d-proprietary-software-license-agreement_en.html)
 - [Live2D Open Software License Agreement](https://www.live2d.com/eula/live2d-open-software-license-agreement_en.html)
 
-> 若您属于年营业额超过 1000 万日元的中大型企业，可能需要与 Live2D Inc. 签署单独商业授权协议。
+发行前请按 [SDK 发行许可](https://www.live2d.com/en/sdk/license/) 核对应用类别和发行主体。支持导入任意模型、组合素材或提供多项作品入口的应用需要重点核对[可扩展应用条款](https://www.live2d.com/en/sdk/license/expandable/)。一旦归入该类，个人和小规模企业也需要事先获批并签订专门的发行协议。两个渠道应分别核对。
 
 ### ⚠️ 内置 Live2D 样本模型声明
 
@@ -301,6 +311,7 @@ flowchart LR
 
 - [Live2D Sample Data](https://www.live2d.com/en/learn/sample/)
 - [Live2D Sample Model Terms](https://www.live2d.com/en/learn/sample/model-terms/)
+- [Live2D Free Material License Agreement](https://www.live2d.com/eula/live2d-free-material-license-agreement_en.html)
 
 版权信息：Illustration: Kani Biimu / Modeling: Live2D。请勿修改 Hiyori Momose 的角色设计。非一般用户或小规模企业用户使用时，请自行确认是否需要 Live2D Inc. 的额外许可。
 

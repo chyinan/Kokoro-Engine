@@ -22,6 +22,7 @@ use crate::ipc::wire::Response;
 use crate::lifecycle::WorkLease;
 use crate::registry::client::verify_registry_entry_archive;
 use crate::registry::manifest::{RegistryEntry, RegistryIndex, OFFICIAL_REGISTRY_URL};
+use crate::utils::paths::try_app_data_dir as app_data_dir;
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use sqlx::sqlite::SqliteConnectOptions;
@@ -61,9 +62,13 @@ const CONFIG_FILES: &[&str] = &[
     "current_conversation_id.json",
     "user_profile.json",
 ];
-/// Config entries produced by removed subsystems. They remain importable as
-/// no-ops so old backups can still be opened without restoring dead state.
-const LEGACY_IGNORED_CONFIG_FILES: &[&str] = &["emotion_state.json"];
+
+// Accept cross-channel archives without overwriting a community-only setting
+// in the shared profile. Use the same rule for preview, import and export.
+fn ignore_backup_config(filename: &str) -> bool {
+    filename == "emotion_state.json"
+        || (!crate::distribution::ALLOW_JAILBREAK && filename == "jailbreak_prompt.json")
+}
 
 /// Tables whose rows carry an integer reference into `memories.id`. A restore
 /// that replaces `memories` must clear these even when the backup predates them,
@@ -440,17 +445,6 @@ pub struct ImportResult {
 }
 
 // ── Helpers ──────────────────────────────────────────
-
-pub(super) fn app_data_dir(app: &AppHandle) -> Result<PathBuf, KokoroError> {
-    // Native acceptance uses the same explicit debug data root as the live DB.
-    #[cfg(debug_assertions)]
-    if std::env::var_os("KOKORO_TEST_DATA_ROOT").is_some() {
-        return Ok(crate::utils::paths::app_data_dir());
-    }
-    app.path()
-        .app_data_dir()
-        .map_err(|e| KokoroError::Internal(format!("Failed to resolve app data dir: {}", e)))
-}
 
 fn db_path(app_data: &Path) -> PathBuf {
     app_data.join("kokoro.db")
@@ -973,7 +967,7 @@ pub(crate) fn stage_backup_configs(
                 "duplicate config filename: {filename}"
             )));
         }
-        if LEGACY_IGNORED_CONFIG_FILES.contains(&filename) {
+        if ignore_backup_config(filename) {
             continue;
         }
         if !allowed.contains(filename) {
@@ -3344,7 +3338,7 @@ pub async fn export_data(
     options: Option<ExportOptions>,
 ) -> Result<Response<ExportResult>, KokoroError> {
     let _export = admit_backup_operation(&app, "manual-export")?;
-    let app_data = app_data_dir(&app)?;
+    let app_data = app_data_dir()?;
     let result = export::write_backup(
         &app_data,
         Path::new(&export_path),
@@ -3406,7 +3400,7 @@ async fn preview_backup(path: &Path) -> Result<ImportPreview, KokoroError> {
             let name = entry.name().to_string();
             if name.starts_with("configs/") && name.len() > 8 {
                 let filename = name.trim_start_matches("configs/");
-                if !LEGACY_IGNORED_CONFIG_FILES.contains(&filename) {
+                if !ignore_backup_config(filename) {
                     config_files.push(filename.to_string());
                 }
             }
@@ -3503,7 +3497,7 @@ pub async fn import_data(
 ) -> Result<Response<ImportResult>, KokoroError> {
     let _import = admit_backup_operation(&app, "import")?;
     let _database_operation_guard = acquire_database_operation_write_guard().await;
-    let app_data = app_data_dir(&app)?;
+    let app_data = app_data_dir()?;
     let runtime = app.try_state::<BotRuntimeService>().ok_or_else(|| {
         KokoroError::Internal("Bot runtime unavailable during backup import".into())
     })?;

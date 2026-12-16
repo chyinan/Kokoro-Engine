@@ -8,10 +8,21 @@ const host = process.env.TAURI_DEV_HOST;
 const desktopBuild = Boolean(process.env.TAURI_ENV_PLATFORM);
 
 // https://vite.dev/config/
-export default defineConfig(async () => ({
+export default defineConfig(async ({ mode }) => ({
   plugins: [
     react(),
     tailwindcss(),
+    mode === "steam" && {
+      name: "steam-locales",
+      enforce: "pre" as const,
+      transform(source, id) {
+        if (!/\/src\/ui\/locales\/[^/]+\.json$/.test(id)) return;
+        const catalog = JSON.parse(source);
+        delete catalog.settings.jailbreak;
+        delete catalog.settings.tabs.jailbreak;
+        return JSON.stringify(catalog);
+      },
+    },
     desktopBuild && {
       name: "desktop-public-assets",
       apply: "build" as const,

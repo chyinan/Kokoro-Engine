@@ -11,6 +11,32 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tauri::Manager;
 
+pub(super) fn report_profile_lock_error(error: &std::io::Error) {
+    tracing::error!(target: "startup", %error, "failed to lock user data directory");
+    #[cfg(desktop)]
+    {
+        // The webview and its language preference are unavailable before startup.
+        let key = if error.kind() == std::io::ErrorKind::WouldBlock {
+            "profile_in_use"
+        } else {
+            "profile_unavailable"
+        };
+        let messages = [
+            include_str!(concat!(env!("OUT_DIR"), "/native-zh.json")),
+            include_str!(concat!(env!("OUT_DIR"), "/native-en.json")),
+        ]
+        .map(|source| {
+            let catalog: serde_json::Value = serde_json::from_str(source).expect("native messages");
+            catalog["startup"][key].as_str().unwrap().to_owned()
+        });
+        rfd::MessageDialog::new()
+            .set_title("Kokoro Engine")
+            .set_description(messages.join("\n\n"))
+            .set_level(rfd::MessageLevel::Error)
+            .show();
+    }
+}
+
 pub(super) fn initialize(app: &tauri::App, desktop: TauriChatDesktop) {
     let startup_begin = Instant::now();
     tracing::info!(target: "startup", "setup begin");

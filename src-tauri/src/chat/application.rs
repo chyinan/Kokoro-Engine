@@ -429,20 +429,24 @@ fn tool_completion_notice_from_catalog(catalog: &str) -> Result<String, KokoroEr
     };
     // A missing translation must not panic after tools have already executed.
     read_notice(catalog)
-        .or_else(|| read_notice(include_str!("../../../src/ui/locales/en.json")))
+        .or_else(|| read_notice(include_str!(concat!(env!("OUT_DIR"), "/native-en.json"))))
         .ok_or_else(|| KokoroError::Llm("Tool completion notice unavailable".into()))
 }
 
 fn tool_only_completion_notice(language: &str) -> Result<String, KokoroError> {
     let catalog = match language.trim().to_lowercase().as_str() {
         "zh" | "zh-cn" | "中文" | "简体中文" => {
-            include_str!("../../../src/ui/locales/zh.json")
+            include_str!(concat!(env!("OUT_DIR"), "/native-zh.json"))
         }
-        "zh-tw" | "zh-hk" | "繁體中文" => include_str!("../../../src/ui/locales/zh-TW.json"),
-        "ja" | "ja-jp" | "日本語" => include_str!("../../../src/ui/locales/ja.json"),
-        "ko" | "ko-kr" | "한국어" => include_str!("../../../src/ui/locales/ko.json"),
-        "ru" | "ru-ru" | "русский" => include_str!("../../../src/ui/locales/ru.json"),
-        _ => include_str!("../../../src/ui/locales/en.json"),
+        "zh-tw" | "zh-hk" | "繁體中文" => {
+            include_str!(concat!(env!("OUT_DIR"), "/native-zh-TW.json"))
+        }
+        "ja" | "ja-jp" | "日本語" => include_str!(concat!(env!("OUT_DIR"), "/native-ja.json")),
+        "ko" | "ko-kr" | "한국어" => include_str!(concat!(env!("OUT_DIR"), "/native-ko.json")),
+        "ru" | "ru-ru" | "русский" => {
+            include_str!(concat!(env!("OUT_DIR"), "/native-ru.json"))
+        }
+        _ => include_str!(concat!(env!("OUT_DIR"), "/native-en.json")),
     };
     tool_completion_notice_from_catalog(catalog)
 }

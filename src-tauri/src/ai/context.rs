@@ -494,11 +494,17 @@ impl AIOrchestrator {
     }
 
     pub async fn set_jailbreak_prompt(&self, prompt: String) {
+        if !crate::distribution::ALLOW_JAILBREAK {
+            return;
+        }
         let mut jp = self.jailbreak_prompt.lock().await;
         *jp = Some(prompt);
     }
 
     pub async fn get_jailbreak_prompt(&self) -> Option<String> {
+        if !crate::distribution::ALLOW_JAILBREAK {
+            return None;
+        }
         let jp = self.jailbreak_prompt.lock().await;
         jp.clone()
     }
@@ -1035,6 +1041,39 @@ mod tests {
     use crate::ai::memory::{MemoryRetrievalMode, MemorySearchResult};
     use crate::chat::persistence::MessageWrite;
     use crate::error::KokoroError;
+
+    #[tokio::test]
+    async fn chat_prompt_applies_edition_rules_to_desktop_and_external_turns() {
+        let state = setup_test_orchestrator().await;
+        state.set_memory_enabled(false).await;
+        state.set_system_prompt("Sample character".into()).await;
+        state.set_user_name("Ada".into()).await;
+        let template = "Community prefix for {{user}}";
+        state.set_jailbreak_prompt(template.into()).await;
+        let steam = cfg!(feature = "steam");
+        assert_eq!(
+            state.get_jailbreak_prompt().await.as_deref(),
+            (!steam).then_some(template)
+        );
+        let mut snapshot = state.prompt_snapshot("default").await.unwrap();
+        assert_eq!(snapshot.jailbreak_prompt.is_empty(), steam);
+        // Even a snapshot carrying a community prefix must respect the active channel.
+        snapshot.jailbreak_prompt = template.into();
+        for desktop in [true, false] {
+            let (messages, _) = state
+                .compose_chat_prompt(
+                    "hello", false, None, desktop, "default", None, None, desktop, &snapshot,
+                )
+                .await
+                .unwrap();
+            let system = &messages[0];
+            assert_eq!(system.role, "system");
+            assert!(system.content.contains("Sample character"));
+            assert_eq!(system.content.contains("Community prefix for Ada"), !steam);
+            assert_eq!(system.content.contains("<content_policy>"), steam);
+            assert_eq!(system.content.contains("explicit sexual content"), steam);
+        }
+    }
 
     #[tokio::test]
     async fn invalid_imported_failures_never_enter_model_or_memory_context() {

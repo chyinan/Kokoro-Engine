@@ -80,6 +80,10 @@
       "generic": "Операция с контентом не выполнена. Проверьте пакет и повторите попытку."
     }
   },
+  "startup": {
+    "profile_in_use": "Эти данные уже используются другим экземпляром Kokoro Engine. Закройте его, прежде чем переключать версию.",
+    "profile_unavailable": "Не удалось открыть папку данных Kokoro Engine. Проверьте права доступа к папке."
+  },
   "common": {
     "actions": {
       "save": "Сохранить",
@@ -139,8 +143,12 @@
       "github_desc": "Исходный код, задачи и документация",
       "telegram": "Сообщество Telegram",
       "telegram_desc": "Присоединиться к официальной группе",
-      "updates_title": "Обновления Release",
+      "updates_title": "Обновления",
+      "sample_notice": "This content uses sample data owned and copyrighted by Live2D Inc.",
       "updates_desc": "Проверьте GitHub Releases, чтобы узнать, доступна ли новая версия.",
+      "steam_updates": "Обновлениями этой версии управляет Steam.",
+      "model_credits": "Иллюстрация — Kani Biimu · Моделирование — Live2D",
+      "sample_terms": "Условия использования образцов данных Live2D",
       "check_updates": "Проверить обновления",
       "checking": "Проверка...",
       "open_releases": "Открыть Releases",

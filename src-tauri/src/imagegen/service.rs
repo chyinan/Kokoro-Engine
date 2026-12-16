@@ -252,6 +252,9 @@ impl ImageGenService {
         }
 
         let effective_prompt = gen_params.prompt.clone();
+        // Apply after both provider defaults and per-request overrides. The
+        // stored configuration and the prompt presented to the user stay intact.
+        apply_image_content_policy(&mut gen_params, &provider.provider_type());
         let prompt_chars = effective_prompt.chars().count();
         tracing::info!(
             target: "imagegen",
@@ -322,6 +325,23 @@ impl ImageGenService {
     }
 }
 
+fn apply_image_content_policy(params: &mut ImageGenParams, provider: &str) {
+    if !crate::distribution::RESTRICT_EXPLICIT_CONTENT {
+        return;
+    }
+    if provider == "stable_diffusion" {
+        params.negative_prompt = Some(apply_prompt_prefix(
+            Some("nsfw, nudity, explicit sexual content"),
+            params.negative_prompt.as_deref().unwrap_or_default(),
+        ));
+    } else {
+        params.prompt.insert_str(
+            0,
+            "Create a non-explicit image suitable for general audiences. Keep people fully clothed.\n",
+        );
+    }
+}
+
 fn apply_prompt_prefix(prefix: Option<&str>, prompt: &str) -> String {
     let Some(prefix) = prefix.map(str::trim).filter(|value| !value.is_empty()) else {
         return prompt.to_string();
@@ -346,6 +366,29 @@ mod review_tests {
     use async_trait::async_trait;
     use std::sync::atomic::AtomicUsize;
     use tokio::sync::Notify;
+
+    #[test]
+    fn image_policy_keeps_custom_parameters_and_only_restricts_steam_requests() {
+        let mut params = ImageGenParams {
+            prompt: "a garden".into(),
+            negative_prompt: Some("blurry".into()),
+            ..Default::default()
+        };
+        apply_image_content_policy(&mut params, "stable_diffusion");
+        let negative = params.negative_prompt.as_deref().unwrap();
+        assert!(negative.ends_with("blurry"));
+        assert_eq!(negative.contains("nsfw"), cfg!(feature = "steam"));
+        assert_eq!(params.prompt, "a garden");
+        for provider in ["google", "openai"] {
+            let mut request = params.clone();
+            apply_image_content_policy(&mut request, provider);
+            assert!(request.prompt.ends_with("a garden"));
+            assert_eq!(
+                request.prompt.contains("fully clothed"),
+                cfg!(feature = "steam")
+            );
+        }
+    }
 
     struct ControlledProvider {
         started: Arc<Notify>,

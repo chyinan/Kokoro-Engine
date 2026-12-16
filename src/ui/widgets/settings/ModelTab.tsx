@@ -6,6 +6,7 @@ import { motion, AnimatePresence } from "framer-motion";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { labelClasses } from "../../styles/settings-primitives";
 import { Select } from "@/components/ui/select";
+import { distribution } from "@/lib/distribution";
 import {
     importLive2dZip,
     importLive2dFolder,
@@ -126,12 +127,14 @@ export default function ModelTab({
     const [cueDraft, setCueDraft] = useState(emptyCueDraft);
     const [excludedPromptCue, setExcludedPromptCue] = useState("");
     const [interactionDraft, setInteractionDraft] = useState(emptyInteractionDraft);
-    const effectiveModelPath = customModelPath ?? BUILTIN_LIVE2D_MODEL_PATH;
+    const effectiveModelPath = distribution.allowCustomLive2d && customModelPath
+        ? customModelPath
+        : BUILTIN_LIVE2D_MODEL_PATH;
     const profileRevision = useRef(0);
 
     // Fetch available models on mount
     useEffect(() => {
-        fetchModels();
+        if (distribution.allowCustomLive2d) void fetchModels();
     }, []);
 
     const persistProfile = async (profile: Live2dModelProfile, finishEdit?: () => void) => {
@@ -525,7 +528,7 @@ export default function ModelTab({
             </div>
 
             {/* Model List Section */}
-            <div>
+            {distribution.allowCustomLive2d && <div>
                 <div className="flex items-center justify-between mb-2">
                     <label className={labelClasses}>{t("settings.model.list.label")}</label>
                     <motion.button
@@ -713,7 +716,7 @@ export default function ModelTab({
                             : t("settings.model.export.error", { name: exportFeedback.name, error: exportFeedback.error })}
                     </p>
                 )}
-            </div>
+            </div>}
 
             <div className="space-y-3 rounded-xl border border-[var(--color-border)] bg-black/10 p-4">
                 <div>

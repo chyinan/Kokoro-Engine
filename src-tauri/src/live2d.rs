@@ -4,6 +4,7 @@ mod library;
 pub use library::Live2dModelInfo;
 
 use crate::characters::activation::{BackendRuntimeSnapshot, PackageAssetReference};
+use crate::distribution::ALLOW_CUSTOM_LIVE2D;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -43,23 +44,11 @@ pub struct Live2dModelProfile {
 
 pub(crate) struct Live2dStore {
     app_data: PathBuf,
-    active_model_state_path: PathBuf,
 }
 
 impl Live2dStore {
     pub(crate) fn new(app_data: PathBuf) -> Self {
-        let active_model_state_path = app_data.join("active_live2d_model.json");
-        Self {
-            app_data,
-            active_model_state_path,
-        }
-    }
-
-    // The desktop adapter can provide the existing selection file separately from
-    // the model library directory resolved by Tauri.
-    pub(crate) fn with_active_model_state_path(mut self, path: PathBuf) -> Self {
-        self.active_model_state_path = path;
-        self
+        Self { app_data }
     }
 
     fn models_dir(&self) -> PathBuf {
@@ -67,7 +56,10 @@ impl Live2dStore {
     }
 
     fn load_active_model_path(&self) -> Option<String> {
-        let content = fs::read_to_string(&self.active_model_state_path).ok()?;
+        if !ALLOW_CUSTOM_LIVE2D {
+            return Some(BUILTIN_LIVE2D_MODEL_PATH.to_owned());
+        }
+        let content = fs::read_to_string(self.app_data.join("active_live2d_model.json")).ok()?;
         let value = serde_json::from_str::<Value>(&content).ok()?;
         value.get("model_path")?.as_str().map(str::to_owned)
     }
@@ -93,12 +85,20 @@ impl Live2dStore {
     }
 
     pub(crate) fn set_active_model(&self, model_path: Option<&str>) -> Result<(), String> {
+        let normalized = model_path.map(normalize_relative_model_path).transpose()?;
+        if !ALLOW_CUSTOM_LIVE2D {
+            // The fixed renderer must never replace the shared community selection.
+            return Ok(());
+        }
         fs::create_dir_all(&self.app_data)
             .map_err(|error| format!("Failed to create app data dir: {error}"))?;
-        let normalized = model_path.map(normalize_relative_model_path).transpose()?;
         let content = serde_json::json!({ "model_path": normalized });
-        crate::config::save_json_config(&self.active_model_state_path, &content, "LIVE2D")
-            .map_err(|error| format!("Failed to persist active Live2D model: {error}"))
+        crate::config::save_json_config(
+            &self.app_data.join("active_live2d_model.json"),
+            &content,
+            "LIVE2D",
+        )
+        .map_err(|error| format!("Failed to persist active Live2D model: {error}"))
     }
 
     /// An explicit role asset owns its cue map, including a missing or empty map.
@@ -426,8 +426,19 @@ fn normalize_relative_model_path(model_path: &str) -> Result<String, String> {
     if normalized == LEGACY_BUILTIN_HARU_MODEL_PATH {
         return Ok(BUILTIN_LIVE2D_MODEL_PATH.to_string());
     }
+    if normalized != BUILTIN_LIVE2D_MODEL_PATH {
+        require_custom_live2d()?;
+    }
 
     Ok(normalized)
+}
+
+fn require_custom_live2d() -> Result<(), String> {
+    if ALLOW_CUSTOM_LIVE2D {
+        Ok(())
+    } else {
+        Err("Custom Live2D models are unavailable in this edition".into())
+    }
 }
 
 fn normalize_semantic_map(map: HashMap<String, String>) -> HashMap<String, String> {
@@ -469,6 +480,7 @@ mod tests {
         assert_eq!(fs::read(path).unwrap(), raw);
     }
 
+    #[cfg(not(feature = "steam"))]
     #[test]
     fn active_selection_reads_and_updates_profiles_in_the_injected_root() {
         let root = tempfile::tempdir().unwrap();
@@ -502,6 +514,37 @@ mod tests {
             serde_json::from_str::<Value>(&raw).unwrap(),
             serde_json::json!({ "model_path": null })
         );
+    }
+
+    #[cfg(feature = "steam")]
+    #[test]
+    fn builtin_selection_leaves_community_models_and_preferences_intact() {
+        let root = tempfile::tempdir().unwrap();
+        let store = Live2dStore::new(root.path().to_path_buf());
+        let model = "user/avatar.model3.json";
+        let model_dir = store.models_dir().join("user");
+        fs::create_dir_all(&model_dir).unwrap();
+        fs::write(store.models_dir().join(model), "{}").unwrap();
+        let selection = root.path().join("active_live2d_model.json");
+        let original = serde_json::json!({"model_path": model}).to_string();
+        fs::write(&selection, &original).unwrap();
+
+        assert_eq!(
+            store.active_profile().unwrap().model_path,
+            BUILTIN_LIVE2D_MODEL_PATH
+        );
+        assert!(store.profile(model).is_err());
+        let mut profile = store.profile(BUILTIN_LIVE2D_MODEL_PATH).unwrap();
+        store.save_profile(profile.clone()).unwrap();
+        profile.model_path = model.into();
+        assert!(store.save_profile(profile).is_err());
+        assert!(store.set_active_model(Some(model)).is_err());
+        store
+            .set_active_model(Some(BUILTIN_LIVE2D_MODEL_PATH))
+            .unwrap();
+        store.set_active_model(None).unwrap();
+        assert_eq!(fs::read_to_string(selection).unwrap(), original);
+        assert_eq!(fs::read_dir(&model_dir).unwrap().count(), 1);
     }
 
     #[test]

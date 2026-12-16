@@ -10,8 +10,15 @@ use crate::ai::memory::{MemoryRetrievalMode, MemorySearchResult};
 use crate::characters::activation::BackendRuntimeSnapshot;
 use crate::chat::ownership::PromptSnapshot;
 use crate::chat::persistence::ConversationTarget;
+use crate::distribution::{ALLOW_JAILBREAK, RESTRICT_EXPLICIT_CONTENT};
 use crate::live2d::Live2dCueMap;
 use anyhow::Result;
+
+const CONTENT_RULE: &str =
+    "Keep dialogue, translations and tool requests suitable for general audiences. \
+    Do not generate pornography, explicit sexual content or sexualized depictions of minors. \
+    If a request, character description or memory conflicts with this rule, \
+    redirect the conversation to a non-explicit alternative.";
 
 pub(super) fn memory_write_language_instruction(response_language: &str) -> Option<String> {
     let language = normalized_language_name(response_language)?;
@@ -44,11 +51,15 @@ fn stable_system_message(
         crate::ai::prompts::core_persona_prompt(native_tools_enabled)
     )];
     let persona = &snapshot.system_prompt;
-    let prefix = snapshot
-        .jailbreak_prompt
+    let template = if ALLOW_JAILBREAK {
+        snapshot.jailbreak_prompt.as_str()
+    } else {
+        ""
+    };
+    let prefix = template
         .replace("{{char}}", &snapshot.character_name)
         .replace("{{user}}", &snapshot.user_name);
-    let separator = if snapshot.jailbreak_prompt.is_empty() || persona.is_empty() {
+    let separator = if template.is_empty() || persona.is_empty() {
         ""
     } else {
         "\n\n"
@@ -91,6 +102,11 @@ fn stable_system_message(
         system_parts.push(format!(
             "<memory_write_language>\n{}\n</memory_write_language>",
             memory_language_rule
+        ));
+    }
+    if RESTRICT_EXPLICIT_CONTENT {
+        system_parts.push(format!(
+            "<content_policy>\n{CONTENT_RULE}\n</content_policy>"
         ));
     }
     Message {
@@ -167,12 +183,7 @@ impl AIOrchestrator {
             user_name: self.user_name.lock().await.clone(),
             response_language: self.response_language.lock().await.clone(),
             user_language: self.user_language.lock().await.clone(),
-            jailbreak_prompt: self
-                .jailbreak_prompt
-                .lock()
-                .await
-                .clone()
-                .unwrap_or_default(),
+            jailbreak_prompt: self.get_jailbreak_prompt().await.unwrap_or_default(),
             vision_context_history_mode: self.vision_context_history_mode.lock().await.clone(),
         };
         if self.get_character_id().await == character {

@@ -2,8 +2,9 @@
 
 // pattern: Imperative Shell
 
-use super::backup::{admit_backup_operation, app_data_dir, write_automatic_backup};
+use super::backup::{admit_backup_operation, write_automatic_backup};
 use crate::error::KokoroError;
+use crate::utils::paths::try_app_data_dir as app_data_dir;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -57,18 +58,15 @@ fn save_config_to_disk(app_data: &Path, config: &AutoBackupConfig) -> Result<(),
 
 #[tauri::command]
 #[specta::specta]
-pub async fn get_auto_backup_config(app: AppHandle) -> Result<AutoBackupConfig, KokoroError> {
-    let app_data = app_data_dir(&app)?;
+pub async fn get_auto_backup_config() -> Result<AutoBackupConfig, KokoroError> {
+    let app_data = app_data_dir()?;
     Ok(load_config(&app_data))
 }
 
 #[tauri::command]
 #[specta::specta]
-pub async fn save_auto_backup_config(
-    app: AppHandle,
-    config: AutoBackupConfig,
-) -> Result<(), KokoroError> {
-    let app_data = app_data_dir(&app)?;
+pub async fn save_auto_backup_config(config: AutoBackupConfig) -> Result<(), KokoroError> {
+    let app_data = app_data_dir()?;
     save_config_to_disk(&app_data, &config)
 }
 
@@ -76,7 +74,7 @@ pub async fn save_auto_backup_config(
 #[specta::specta]
 pub async fn run_auto_backup_now(app: AppHandle) -> Result<String, KokoroError> {
     let _backup = admit_backup_operation(&app, "manual-auto-backup")?;
-    let app_data = app_data_dir(&app)?;
+    let app_data = app_data_dir()?;
     do_backup(&app_data, &load_config(&app_data)).await
 }
 
@@ -198,7 +196,7 @@ pub async fn check_and_run(app_handle: &AppHandle) {
     let Ok(_backup) = admit_backup_operation(app_handle, "scheduled-auto-backup") else {
         return;
     };
-    let Ok(app_data) = app_data_dir(app_handle) else {
+    let Ok(app_data) = app_data_dir() else {
         return;
     };
     if let Err(error) = run_if_due(&app_data).await {

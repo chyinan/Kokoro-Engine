@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 use tauri::Manager;
 
 use crate::characters::instance_resource::parse_instance_avatar_request;
+use crate::distribution::ALLOW_CUSTOM_LIVE2D;
+use crate::live2d::BUILTIN_LIVE2D_MODEL_PATH;
 
 const BUILTIN_MODEL_PREFIX: &str = "__builtin__/";
 
@@ -18,8 +20,7 @@ const BUILTIN_MODEL_PREFIX: &str = "__builtin__/";
 /// URL pattern (macOS/Linux):  `live2d://localhost/{model_name}/runtime/file.ext`
 /// Maps to: `{app_data_dir}/live2d_models/{model_name}/runtime/file.ext`
 ///
-/// Uses `ctx.app_handle().path().app_data_dir()` at request time so the path
-/// is resolved correctly on macOS sandboxed apps (DMG installs).
+/// Both windows use the same profile directory as the desktop model store.
 pub fn handle_live2d_request() -> impl Fn(
     tauri::UriSchemeContext<'_, tauri::Wry>,
     tauri::http::Request<Vec<u8>>,
@@ -28,7 +29,7 @@ pub fn handle_live2d_request() -> impl Fn(
        + Sync
        + 'static {
     move |ctx, request| {
-        let models_dir = match ctx.app_handle().path().app_data_dir() {
+        let models_dir = match crate::utils::paths::try_app_data_dir() {
             Ok(app_data) => app_data.join("live2d_models"),
             Err(e) => {
                 tracing::error!(target: "live2d", "[live2d protocol] Cannot resolve app data dir: {}", e);
@@ -41,15 +42,14 @@ pub fn handle_live2d_request() -> impl Fn(
         let uri = request.uri();
         let path_str = percent_decode(uri.path());
 
-        // Security: block directory traversal
-        if path_str.contains("..") {
+        let clean_path = path_str.strip_prefix('/').unwrap_or(&path_str);
+        if path_str.contains("..") || (!ALLOW_CUSTOM_LIVE2D && !is_hiyori_asset(clean_path)) {
             return tauri::http::Response::builder()
                 .status(403)
                 .body(b"Forbidden".to_vec())
                 .unwrap();
         }
 
-        let clean_path = path_str.strip_prefix('/').unwrap_or(&path_str);
         let file_path = match resolve_live2d_file(ctx.app_handle(), &models_dir, clean_path) {
             Ok(Some(path)) => path,
             Ok(None) => {
@@ -124,8 +124,8 @@ pub fn handle_character_instance_resource_request() -> impl Fn(
        + Send
        + Sync
        + 'static {
-    move |ctx, request| {
-        let app_data = match ctx.app_handle().path().app_data_dir() {
+    move |_ctx, request| {
+        let app_data = match crate::utils::paths::try_app_data_dir() {
             Ok(path) => path,
             Err(error) => {
                 tracing::error!(target: "characters", "[avatar protocol] Cannot resolve app data dir: {}", error);
@@ -209,6 +209,35 @@ pub fn handle_character_instance_resource_request() -> impl Fn(
     }
 }
 
+/// Limit the fixed edition to the shipped model and the files it declares,
+/// even if a different model is placed alongside it in the resources folder.
+fn is_hiyori_asset(clean_path: &str) -> bool {
+    use serde_json::Value;
+    use std::collections::HashSet;
+    use std::sync::LazyLock;
+
+    static ASSETS: LazyLock<HashSet<String>> = LazyLock::new(|| {
+        let model: Value = serde_json::from_str(include_str!(
+            "../../../public/live2d/hiyori/hiyori_pro_t11.model3.json"
+        ))
+        .expect("bundled Hiyori manifest");
+        let mut assets = HashSet::from([BUILTIN_LIVE2D_MODEL_PATH.to_owned()]);
+        let mut pending = vec![&model["FileReferences"]];
+        while let Some(value) = pending.pop() {
+            match value {
+                Value::Object(fields) => pending.extend(fields.values()),
+                Value::Array(items) => pending.extend(items),
+                Value::String(file) if file.contains('.') => {
+                    assets.insert(format!("__builtin__/hiyori/{file}"));
+                }
+                _ => {}
+            }
+        }
+        assets
+    });
+    ASSETS.contains(clean_path)
+}
+
 fn resolve_live2d_file(
     app_handle: &tauri::AppHandle,
     models_dir: &Path,
@@ -249,6 +278,12 @@ fn builtin_live2d_roots(app_handle: &tauri::AppHandle) -> Vec<PathBuf> {
 
     if let Ok(resource_dir) = app_handle.path().resource_dir() {
         roots.push(resource_dir.join("live2d"));
+    }
+
+    if !ALLOW_CUSTOM_LIVE2D {
+        #[cfg(debug_assertions)]
+        roots.push(Path::new(env!("CARGO_MANIFEST_DIR")).join("../public/live2d"));
+        return roots;
     }
 
     if let Ok(cwd) = std::env::current_dir() {
@@ -323,4 +358,29 @@ fn percent_decode(s: &str) -> String {
         i += 1;
     }
     String::from_utf8_lossy(&result).to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fixed_model_protocol_serves_only_the_bundled_hiyori_assets() {
+        for file in [
+            BUILTIN_LIVE2D_MODEL_PATH,
+            "__builtin__/hiyori/hiyori_pro_t11.moc3",
+            "__builtin__/hiyori/motion/hiyori_m10.motion3.json",
+            "__builtin__/hiyori/hiyori_pro_t11.2048/texture_01.png",
+        ] {
+            assert!(is_hiyori_asset(file), "{file}");
+        }
+        for file in [
+            "user/avatar.model3.json",
+            "__builtin__/haru/haru_greeter_t03.model3.json",
+            "__builtin__/hiyori/other.model3.json",
+            "__builtin__/hiyori/motion/custom.motion3.json",
+        ] {
+            assert!(!is_hiyori_asset(file), "{file}");
+        }
+    }
 }

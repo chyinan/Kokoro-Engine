@@ -2,6 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { distribution } from "@/lib/distribution";
 import { getEngineInfo, type EngineInfo } from "../../../lib/kokoro-bridge";
 import AboutTab from "./AboutTab";
 
@@ -18,7 +19,7 @@ function deferred<T>() {
     return { promise, resolve };
 }
 
-const engine = (version: string): EngineInfo => ({ name: "Kokoro Engine", version, platform: "linux" });
+const engine = (version: string): EngineInfo => ({ name: "Kokoro Engine", version, platform: "linux", distribution });
 const release = () => new Response(JSON.stringify({
     tag_name: "v0.5.0",
     html_url: "https://github.com/chyinan/Kokoro-Engine/releases/tag/v0.5.0",

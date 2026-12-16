@@ -4,7 +4,8 @@ use crate::error::KokoroError;
 use crate::ipc::wire::Response;
 use crate::llm::messages::{system_message, user_text_message};
 use crate::llm::provider::{build_openai_client, create_chat};
-use tauri::{AppHandle, Manager, State};
+use crate::utils::paths::try_app_data_dir;
+use tauri::{AppHandle, State};
 
 pub use crate::config::MemoryUpgradeConfig;
 
@@ -27,12 +28,6 @@ impl Default for UserProfileSettings {
             user_persona: String::new(),
         }
     }
-}
-
-fn app_data_dir(app: &AppHandle) -> Result<std::path::PathBuf, KokoroError> {
-    app.path()
-        .app_data_dir()
-        .map_err(|e| KokoroError::Internal(format!("Failed to resolve app data dir: {}", e)))
 }
 
 fn user_profile_settings_path(app_data: &std::path::Path) -> std::path::PathBuf {
@@ -179,6 +174,29 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "steam")]
+    #[test]
+    fn steam_rejects_jailbreak_access_and_leaves_shared_files_untouched() {
+        assert!(matches!(
+            jailbreak_prompt_path(),
+            Err(KokoroError::Unauthorized(_))
+        ));
+        let profile = tempfile::tempdir().unwrap();
+        let path = profile.path().join("jailbreak_prompt.json");
+        let backup = profile.path().join(".jailbreak_prompt.json.backup");
+        let saved = r#"{"prompt":"community only"}"#;
+        std::fs::write(&backup, saved).unwrap();
+        assert_eq!(crate::config::load_jailbreak_prompt(&path), None);
+        assert!(!path.exists());
+        for contents in [saved, "incomplete"] {
+            std::fs::write(&path, contents).unwrap();
+            assert_eq!(crate::config::load_jailbreak_prompt(&path), None);
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), contents);
+            assert_eq!(std::fs::read_to_string(&backup).unwrap(), saved);
+        }
+    }
+
+    #[cfg(not(feature = "steam"))]
     #[tokio::test]
     async fn jailbreak_prompt_recovers_from_backup_when_target_corrupted() {
         let temp_dir = tempfile::tempdir().expect("temp dir");
@@ -230,6 +248,7 @@ mod tests {
         );
     }
 
+    #[cfg(not(feature = "steam"))]
     #[test]
     fn jailbreak_prompt_recovers_from_backup_when_target_missing() {
         let temp_dir = tempfile::tempdir().expect("temp dir");
@@ -282,9 +301,9 @@ pub async fn set_active_character_id(
 #[tauri::command]
 #[specta::specta]
 pub async fn get_user_profile_settings(
-    app: AppHandle,
+    _app: AppHandle,
 ) -> Result<Option<UserProfileSettings>, KokoroError> {
-    let app_data = app_data_dir(&app)?;
+    let app_data = try_app_data_dir()?;
     Ok(load_user_profile_settings_from_app_data(&app_data))
 }
 
@@ -292,12 +311,12 @@ pub async fn get_user_profile_settings(
 #[specta::specta]
 pub async fn set_user_name(
     name: String,
-    app: AppHandle,
+    _app: AppHandle,
     state: State<'_, AIOrchestrator>,
 ) -> Result<(), KokoroError> {
     let _admission = crate::ipc::admit_in(&state.lifecycle, "context", "set user name")?;
     let _activation = state.acquire_activation_lock().await;
-    update_user_profile_settings(&app_data_dir(&app)?, |settings| {
+    update_user_profile_settings(&try_app_data_dir()?, |settings| {
         settings.user_name = name.clone();
     })?;
     state.set_user_name(name).await;
@@ -306,8 +325,8 @@ pub async fn set_user_name(
 
 #[tauri::command]
 #[specta::specta]
-pub async fn set_user_persona(persona: String, app: AppHandle) -> Result<(), KokoroError> {
-    update_user_profile_settings(&app_data_dir(&app)?, |settings| {
+pub async fn set_user_persona(persona: String, _app: AppHandle) -> Result<(), KokoroError> {
+    update_user_profile_settings(&try_app_data_dir()?, |settings| {
         settings.user_persona = persona;
     })?;
     Ok(())
@@ -335,8 +354,13 @@ pub async fn set_user_language(
     Ok(())
 }
 
-pub(crate) fn jailbreak_prompt_path() -> std::path::PathBuf {
-    crate::utils::paths::app_data_dir().join("jailbreak_prompt.json")
+fn jailbreak_prompt_path() -> Result<std::path::PathBuf, KokoroError> {
+    if !crate::distribution::ALLOW_JAILBREAK {
+        return Err(KokoroError::Unauthorized(
+            "Jailbreak prompts are disabled in this edition".into(),
+        ));
+    }
+    Ok(try_app_data_dir()?.join("jailbreak_prompt.json"))
 }
 
 #[tauri::command]
@@ -346,9 +370,9 @@ pub async fn set_jailbreak_prompt(
     state: State<'_, AIOrchestrator>,
 ) -> Result<(), KokoroError> {
     let _admission = crate::ipc::admit_in(&state.lifecycle, "context", "set jailbreak prompt")?;
+    let path = jailbreak_prompt_path()?;
     let _activation = state.acquire_activation_lock().await;
     // Persist to disk first to avoid split-brain if disk write fails
-    let path = jailbreak_prompt_path();
     crate::config::save_json_config(
         &path,
         &crate::config::JailbreakConfig {
@@ -365,13 +389,13 @@ pub async fn set_jailbreak_prompt(
 #[specta::specta]
 pub async fn get_jailbreak_prompt(state: State<'_, AIOrchestrator>) -> Result<String, KokoroError> {
     let _admission = crate::ipc::admit_in(&state.lifecycle, "context", "load jailbreak prompt")?;
+    let path = jailbreak_prompt_path()?;
     let _activation = state.acquire_activation_lock().await;
     if let Some(memory_prompt) = state.get_jailbreak_prompt().await {
         return Ok(memory_prompt);
     }
 
     // Fallback read from disk with backup recovery
-    let path = jailbreak_prompt_path();
     let prompt = crate::config::load_jailbreak_prompt(&path).unwrap_or_default();
     if !prompt.is_empty() {
         state.set_jailbreak_prompt(prompt.clone()).await;
@@ -386,12 +410,7 @@ pub async fn set_proactive_enabled(
     state: State<'_, AIOrchestrator>,
 ) -> Result<(), KokoroError> {
     let _admission = crate::ipc::admit_in(&state.lifecycle, "context", "set proactive behavior")?;
-    crate::chat::settings::save_proactive_enabled(
-        &state,
-        &crate::utils::paths::app_data_dir(),
-        enabled,
-    )
-    .await
+    crate::chat::settings::save_proactive_enabled(&state, &try_app_data_dir()?, enabled).await
 }
 
 #[tauri::command]
@@ -407,12 +426,7 @@ pub async fn set_memory_enabled(
     state: State<'_, AIOrchestrator>,
 ) -> Result<(), KokoroError> {
     let _admission = crate::ipc::admit_in(&state.lifecycle, "context", "set memory enabled")?;
-    crate::chat::settings::save_memory_enabled(
-        &state,
-        &crate::utils::paths::app_data_dir(),
-        enabled,
-    )
-    .await
+    crate::chat::settings::save_memory_enabled(&state, &try_app_data_dir()?, enabled).await
 }
 
 #[tauri::command]

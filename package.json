@@ -10,6 +10,7 @@
     "pretauri": "node scripts/prune-target.mjs --auto",
     "tauri:dev": "node scripts/prune-target.mjs --auto && node scripts/tauri.mjs dev",
     "build": "tsc && vite build",
+    "build:steam": "npm run tauri build -- --features steam --no-bundle --config src-tauri/tauri.steam.conf.json && node scripts/package-steam-windows.mjs",
     "preview": "vite preview",
     "test": "vitest run",
     "generate:ipc": "cargo run --locked --manifest-path src-tauri/Cargo.toml --example export-ipc --",
