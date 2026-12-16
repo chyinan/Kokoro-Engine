@@ -12,6 +12,7 @@ const GITHUB_RELEASES_URL = `${GITHUB_REPO_URL}/releases`;
 const GITHUB_LATEST_RELEASE_API = "https://api.github.com/repos/chyinan/Kokoro-Engine/releases/latest";
 const TELEGRAM_URL = "https://t.me/+U39dgiUspCo2NDNh";
 const LIVE2D_SAMPLE_TERMS_URL = "https://www.live2d.com/en/learn/sample/model-terms/";
+const VROID_SAMPLE_TERMS_URL = "https://vroid.pixiv.help/hc/ja/articles/4402394424089-AvatarSample-A-Z";
 
 type UpdateRequestStatus = "idle" | "checking" | "ready" | "error";
 
@@ -282,6 +283,18 @@ export default function AboutTab() {
                     className="inline-flex items-center gap-1 text-[var(--color-accent)] hover:underline"
                 >
                     {t("settings.about.sample_terms")}
+                    <ExternalLink size={12} strokeWidth={1.5} />
+                </button>
+            </div>
+            <div className="space-y-1 text-xs leading-relaxed text-[var(--color-text-muted)]">
+                <p>AvatarSample_A · Kokoro</p>
+                <p>{t("settings.about.vrm_credits")}</p>
+                <button
+                    type="button"
+                    onClick={() => void openExternalUrl(VROID_SAMPLE_TERMS_URL)}
+                    className="inline-flex items-center gap-1 text-[var(--color-accent)] hover:underline"
+                >
+                    {t("settings.about.vrm_terms")}
                     <ExternalLink size={12} strokeWidth={1.5} />
                 </button>
             </div>

@@ -47,7 +47,7 @@ import {
   type CharacterCapabilityRecommendations,
 } from "./ui/widgets/CharacterRecommendationDialog";
 import { useBackgroundSlideshow } from "./ui/hooks/useBackgroundSlideshow";
-import type { AvatarDisplayMode } from "./features/avatar/AvatarStage";
+import type { AvatarDisplayMode, BackgroundLight } from "./features/avatar/AvatarStage";
 import { distribution } from "./lib/distribution";
 import { migrateLegacyCharactersToSqlite } from "./lib/legacy-character-migration";
 import {
@@ -247,6 +247,10 @@ function App() {
     () => readStringSetting(APP_SETTING_KEYS.activeCharacterId, ""),
   );
   const [runtimeReady, setRuntimeReady] = useState(false);
+  const [vrmModel, setVrmModel] = useState<string | null>(null);
+  const [backgroundLight, setBackgroundLight] = useState<BackgroundLight | null>(null);
+  // Activation callbacks outlive renders. Capture the current selection for rollback.
+  const activeVrmModel = useRef<string | null>(null);
   const pendingOnboardingResponseLanguageRef = useRef<string | null>(null);
 
   const [gazeTracking, setGazeTracking] = useState<boolean>(
@@ -326,6 +330,7 @@ function App() {
     return {
       activeCharacterId: readStringSetting(APP_SETTING_KEYS.activeCharacterId, "") || null,
       live2dModel,
+      vrmModel: activeVrmModel.current,
       live2dModelSource: readAssetSource(APP_SETTING_KEYS.characterLive2dSource, live2dModel),
       background,
       backgroundSource: readAssetSource(APP_SETTING_KEYS.characterBackgroundSource, background),
@@ -353,6 +358,8 @@ function App() {
       writeStringSetting(APP_SETTING_KEYS.activeCharacterId, runtime.activeCharacterId);
       setActiveCharacterIdState(runtime.activeCharacterId);
     }
+    activeVrmModel.current = runtime.vrmModel ?? null;
+    setVrmModel(activeVrmModel.current);
     if (distribution.allowCustomLive2d) {
       if (runtime.live2dModel === null) {
         removeSetting(APP_SETTING_KEYS.customModelPath);
@@ -617,7 +624,7 @@ function App() {
 
   const handleCustomModelChange = (path: string | null) => {
     if (!distribution.allowCustomLive2d) return;
-    void updateActiveCharacterRuntime({ live2dModel: path }).catch((error) => {
+    void updateActiveCharacterRuntime({ live2dModel: path, vrmModel: null }).catch((error) => {
       console.error("[App] Failed to update active character model:", error);
     });
   };
@@ -653,7 +660,7 @@ function App() {
     applyLanguage: applyOnboardingLanguage,
   });
   const layout = useHomeLayout({
-    displayMode, customModelPath, gazeTracking, renderFps, onboardingOpen: onboarding.open,
+    displayMode, customModelPath, vrmModel, backgroundLight, runtimeReady, gazeTracking, renderFps, onboardingOpen: onboarding.open,
   });
   const memoryModelDialog = useMemoryModelDownload(onboarding.open && onboarding.overlay.draft.step === "chat");
   const authorizationDialog = useQQAuthorization(applyBotConfig);
@@ -942,7 +949,7 @@ function App() {
     if (detail.action === 'set_model' && detail.data?.model) {
       const model = detail.data.model;
       const target = availableModels.find(m => m.name === model || m.path === model);
-      if (target) void updateActiveCharacterRuntime({ live2dModel: target.path }).catch(console.error);
+      if (target) handleCustomModelChange(target.path);
     }
     if (detail.action === 'set_persona' && detail.data?.persona) {
       void updateActiveCharacterRuntime({ persona: detail.data.persona }).catch(console.error);
@@ -1316,7 +1323,7 @@ function App() {
     }
     if (detail.action === 'set_custom_model') {
       const newPath = detail.data?.path ?? null;
-      void updateActiveCharacterRuntime({ live2dModel: newPath }).catch(console.error);
+      handleCustomModelChange(newPath);
     }
     if (detail.action === 'import_model') {
       void open({
@@ -1329,7 +1336,7 @@ function App() {
         if (!selected) return;
         const importModel = selected.toLowerCase().endsWith('.zip') ? importLive2dZip : importLive2dFolder;
         const modelPath = await importModel(selected);
-        await updateActiveCharacterRuntime({ live2dModel: modelPath });
+        await updateActiveCharacterRuntime({ live2dModel: modelPath, vrmModel: null });
         setAvailableModels(await listLive2dModels());
       }).catch(error => console.error('[App] Live2D import failed:', error));
     }
@@ -1586,6 +1593,7 @@ function App() {
         backgroundLayer={
           <BackgroundLayer
             imageUrl={renderedBackgroundUrl}
+            onLightSample={vrmModel ? setBackgroundLight : undefined}
             blur={bgSlideshow.config.blur}
             blurAmount={bgSlideshow.config.blurAmount}
           />
@@ -1662,6 +1670,7 @@ function App() {
             displayMode={displayMode}
             onDisplayModeChange={handleDisplayModeChange}
             customModelPath={customModelPath}
+            vrmModel={vrmModel}
             onCustomModelChange={handleCustomModelChange}
             gazeTracking={gazeTracking}
             onGazeTrackingChange={handleGazeTrackingChange}

@@ -149,6 +149,8 @@
             "steam_updates": "此版本由 Steam 管理更新。",
             "model_credits": "原畫 Kani Biimu · 建模 Live2D",
             "sample_terms": "Live2D 範例資料使用條款",
+            "vrm_credits": "原模型 VRoid Project（pixiv Inc.） · Kokoro 精修",
+            "vrm_terms": "VRoid 範例模型使用條款",
             "check_updates": "檢查更新",
             "checking": "檢查中...",
             "open_releases": "打開 Releases",
@@ -450,9 +452,28 @@
             }
         },
         "model": {
+            "type": "模型類型",
+            "vrm": {
+                "import": "匯入 VRM",
+                "hint": "儲存即可為目前的角色使用內建模型，也可匯入 VRM 0.x 或 1.0 模型。",
+                "missing": "找不到目前的模型。請重新匯入原始 .vrm 檔案，或選擇其他模型。",
+                "delete": "刪除「{{name}}」",
+                "confirmDelete": "從 VRM 模型庫刪除「{{name}}」？原始檔案會保留。",
+                "inUse": "有角色正在使用此模型。請先為該角色切換模型並儲存，再刪除。",
+                "loadFailed": "VRM 載入失敗，暫時使用內建模型。自訂模型可在模型設定中重新匯入。"
+            },
+            "vrm_quality": {
+                "label": "VRM 畫質",
+                "eco": "節能",
+                "standard": "標準",
+                "high": "高畫質",
+                "eco_desc": "降低算繪解析度，最高 24 FPS。",
+                "standard_desc": "強化卡通光影，兼顧畫質與效能。",
+                "high_desc": "強化反鋸齒、材質與陰影，GPU 負載較高。"
+            },
             "display_mode": {
                 "label": "顯示模式",
-                "desc": "控制 Live2D 模型在螢幕上的顯示範圍。",
+                "desc": "選擇角色在螢幕上的顯示範圍。",
                 "full": "全身",
                 "full_desc": "顯示完整模型",
                 "upper_thigh": "半身 (帶大腿)",
@@ -1135,7 +1156,7 @@
         },
         "pet": {
             "title": "桌面懸浮模式",
-            "description": "在桌面顯示透明懸浮 Live2D 模型",
+            "description": "在桌面透明浮動視窗中顯示角色。",
             "shortcut_label": "全域快捷鍵",
             "shortcut_hint": "修改後立即生效",
             "shortcut_apply_failed": "快捷鍵未能生效：{{error}}。請重試或錄製其他組合鍵。",

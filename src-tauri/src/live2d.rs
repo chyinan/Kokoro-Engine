@@ -103,18 +103,32 @@ impl Live2dStore {
 
     /// An explicit role asset owns its cue map, including a missing or empty map.
     pub(crate) fn runtime_cue_map(&self, runtime: &BackendRuntimeSnapshot) -> Option<Live2dCueMap> {
+        // A retained Live2D library selection belongs to the previous renderer.
+        // VRM presets are shared across models and can be extended by role cues.
+        let mut cues = Live2dCueMap::new();
+        if runtime.vrm_model.is_some() {
+            for name in ["happy", "sad", "angry", "relaxed", "surprised", "neutral"] {
+                cues.insert(name.into(), Live2dCueBinding::default());
+            }
+        }
         if let Some(reference) = &runtime.cue_profile {
             let path = match reference {
                 PackageAssetReference::Package { path, .. } => path,
                 PackageAssetReference::Library { model_id } => model_id,
             };
-            return Some(
-                fs::read_to_string(path)
-                    .ok()
-                    .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-                    .and_then(|value| serde_json::from_value(value["cues"].clone()).ok())
-                    .unwrap_or_default(),
-            );
+            if let Some(role_cues) = fs::read_to_string(path)
+                .ok()
+                .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+                .and_then(|value| {
+                    serde_json::from_value::<Live2dCueMap>(value["cues"].clone()).ok()
+                })
+            {
+                cues.extend(role_cues);
+            }
+            return Some(cues);
+        }
+        if runtime.vrm_model.is_some() {
+            return Some(cues);
         }
         match &runtime.live2d_model {
             Some(PackageAssetReference::Library { model_id }) => Some(
@@ -461,6 +475,22 @@ fn normalize_semantic_key(raw_key: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vrm_cues_ignore_a_previous_live2d_selection() {
+        let root = tempfile::tempdir().unwrap();
+        let store = Live2dStore::new(root.path().into());
+        let runtime = BackendRuntimeSnapshot {
+            vrm_model: Some("a".repeat(64)),
+            live2d_model: Some(PackageAssetReference::Library {
+                model_id: "previous/model.model3.json".into(),
+            }),
+            ..Default::default()
+        };
+        let cues = store.runtime_cue_map(&runtime).unwrap();
+        assert_eq!(cues.len(), 6);
+        assert!(cues.contains_key("happy") && cues.contains_key("neutral"));
+    }
 
     #[test]
     fn profile_queries_do_not_create_or_rewrite_files() {

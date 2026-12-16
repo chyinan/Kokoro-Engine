@@ -32,3 +32,4 @@ pub mod telegram;
 pub mod tool_settings;
 pub mod tts;
 pub mod vision;
+pub mod vrm;

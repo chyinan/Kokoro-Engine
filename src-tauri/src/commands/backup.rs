@@ -5670,6 +5670,8 @@ mod tests {
             revision: 9,
             runtime: BackendRuntimeSnapshot {
                 character_id: "import-character".to_string(),
+                // A new machine can restore the role before the local model is imported.
+                vrm_model: Some("a".repeat(64)),
                 current_conversation_id: Some("import-conversation".to_string()),
                 ..Default::default()
             },
@@ -5702,6 +5704,7 @@ mod tests {
         let restored: CommittedCharacterRuntime = serde_json::from_str(&restored).unwrap();
         assert_eq!(restored.revision, imported.revision);
         assert_eq!(restored.runtime.character_id, "import-character");
+        assert_eq!(restored.runtime.vrm_model, imported.runtime.vrm_model);
         assert_eq!(
             restored.runtime.current_conversation_id.as_deref(),
             Some("import-conversation")

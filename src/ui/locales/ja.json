@@ -149,6 +149,8 @@
             "steam_updates": "このバージョンのアップデートは Steam が管理します。",
             "model_credits": "イラスト Kani Biimu · モデリング Live2D",
             "sample_terms": "Live2D サンプルデータ利用規約",
+            "vrm_credits": "原作モデル VRoid Project（pixiv Inc.） · 改変 Kokoro",
+            "vrm_terms": "VRoid サンプルモデル利用条件",
             "check_updates": "更新を確認",
             "checking": "確認中...",
             "open_releases": "Releases を開く",
@@ -450,9 +452,28 @@
             }
         },
         "model": {
+            "type": "モデルの種類",
+            "vrm": {
+                "import": "VRM をインポート",
+                "hint": "保存すると現在のキャラクターに内蔵モデルが適用されます。VRM 0.x または 1.0 のモデルもインポートできます。",
+                "missing": "モデルが見つかりません。元の .vrm ファイルを再度インポートするか、別のモデルを選んでください。",
+                "delete": "「{{name}}」を削除",
+                "confirmDelete": "VRM ライブラリから「{{name}}」を削除しますか？元のファイルは残ります。",
+                "inUse": "このモデルを使用中のキャラクターがいます。別のモデルに変更して保存してから削除してください。",
+                "loadFailed": "VRM の読み込みに失敗したため、内蔵モデルを一時的に使用しています。カスタムモデルはモデル設定で再インポートできます。"
+            },
+            "vrm_quality": {
+                "label": "VRM の画質",
+                "eco": "省電力",
+                "standard": "標準",
+                "high": "高画質",
+                "eco_desc": "描画解像度を下げ、フレームレートを最大 24 FPS に抑えます。",
+                "standard_desc": "トゥーン調の陰影を強調し、画質と動作の軽さを両立します。",
+                "high_desc": "輪郭を滑らかにし、質感と影をより繊細に描きます。GPU 負荷が高くなります。"
+            },
             "display_mode": {
                 "label": "表示モード",
-                "desc": "Live2Dモデルの画面表示範囲を制御します。",
+                "desc": "画面に表示するキャラクターの範囲を選びます。",
                 "full": "全身",
                 "full_desc": "モデル全体を表示",
                 "upper_thigh": "上半身 (太ももまで)",
@@ -1135,7 +1156,7 @@
         },
         "pet": {
             "title": "デスクトップ浮動モード",
-            "description": "透明な浮動ウィンドウで Live2D モデルをデスクトップに表示",
+            "description": "デスクトップの透明なフローティングウィンドウにキャラクターを表示します。",
             "shortcut_label": "グローバルショートカット",
             "shortcut_hint": "変更はすぐに反映されます",
             "shortcut_apply_failed": "ショートカットを適用できませんでした：{{error}}。再試行するか、別のキーの組み合わせを登録してください。",

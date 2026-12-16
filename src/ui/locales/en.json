@@ -149,6 +149,8 @@
             "steam_updates": "Steam manages updates for this version.",
             "model_credits": "Illustration by Kani Biimu · Modeling by Live2D",
             "sample_terms": "Live2D sample data terms",
+            "vrm_credits": "Original model by VRoid Project (pixiv Inc.) · Adapted by Kokoro",
+            "vrm_terms": "VRoid sample model terms",
             "check_updates": "Check Updates",
             "checking": "Checking...",
             "open_releases": "Open Releases",
@@ -458,9 +460,28 @@
             }
         },
         "model": {
+            "type": "Model type",
+            "vrm": {
+                "import": "Import VRM",
+                "hint": "Save to use the built-in model for this character, or import a VRM 0.x or 1.0 model.",
+                "missing": "This model is missing. Import the original .vrm file again or select another model.",
+                "delete": "Delete {{name}}",
+                "confirmDelete": "Remove “{{name}}” from the VRM library? The original file will be kept.",
+                "inUse": "A character is using this model. Choose a different model for that character and save before deleting.",
+                "loadFailed": "Could not load the VRM. Using a built-in model for now. You can reimport custom models in Model settings."
+            },
+            "vrm_quality": {
+                "label": "VRM quality",
+                "eco": "Eco",
+                "standard": "Standard",
+                "high": "High",
+                "eco_desc": "Reduces render resolution and caps the frame rate at 24 FPS.",
+                "standard_desc": "Enhances toon shading while balancing quality and performance.",
+                "high_desc": "Improves anti-aliasing, materials and shadows at a higher GPU cost."
+            },
             "display_mode": {
                 "label": "Display Mode",
-                "desc": "Controls how the Live2D model is framed on screen.",
+                "desc": "Choose how much of the character appears on screen.",
                 "full": "Full Body",
                 "full_desc": "Show entire model",
                 "upper_thigh": "Upper + Thighs",
@@ -1144,7 +1165,7 @@
         },
         "pet": {
             "title": "Desktop Float Mode",
-            "description": "Display a transparent floating Live2D model on your desktop",
+            "description": "Show the character in a transparent floating window on your desktop.",
             "shortcut_label": "Global Shortcut",
             "shortcut_hint": "Changes take effect immediately",
             "shortcut_apply_failed": "Could not apply the shortcut: {{error}}. Try again or record a different shortcut.",

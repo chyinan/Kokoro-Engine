@@ -145,13 +145,13 @@ impl ActionHandler for PlayCueAction {
     }
 
     fn description(&self) -> &str {
-        "Trigger a configured Live2D cue"
+        "Trigger a configured avatar expression or motion"
     }
 
     fn parameters(&self) -> Vec<ActionParam> {
         vec![ActionParam {
             name: "cue".to_string(),
-            description: "Configured Live2D cue name for the active model".to_string(),
+            description: "Configured cue name for the active avatar".to_string(),
             required: true,
         }]
     }

@@ -41,6 +41,37 @@ type Locale = Readonly<{
 const locales: Readonly<Record<string, Locale>> = { en, zh, zhTw, ja, ko, ru };
 
 describe("locale keys parity", () => {
+  it("credits the original VRM and its adaptation in every locale", () => {
+    for (const { settings: { about, model } } of [en, zh, zhTw, ja, ko, ru]) {
+      expect(about.vrm_credits).toContain("VRoid Project");
+      expect(about.vrm_credits).toContain("pixiv Inc.");
+      expect(about.vrm_credits).toContain("Kokoro");
+      expect(about.vrm_terms).toContain("VRoid");
+      expect(model.vrm.loadFailed).not.toContain("Live2D");
+    }
+  });
+
+  it("labels all VRM quality levels and explains the power-saving cap", () => {
+    for (const { settings: { model: { vrm_quality: quality } } } of [en, zh, zhTw, ja, ko, ru]) {
+      expect(quality.label.trim()).toBeTruthy();
+      for (const level of ["eco", "standard", "high"] as const) {
+        expect(quality[level].trim()).toBeTruthy();
+        expect(quality[`${level}_desc`].trim()).toBeTruthy();
+      }
+      expect(quality.eco_desc).toContain("24 FPS");
+    }
+  });
+
+  it("translates VRM selection, fallback and deletion in every locale", () => {
+    for (const { settings: { model } } of [en, zh, zhTw, ja, ko, ru]) {
+      expect(model.type.trim()).toBeTruthy();
+      expect(Object.keys(model.vrm).sort()).toEqual(Object.keys(en.settings.model.vrm).sort());
+      expect(Object.values(model.vrm).every(value => value.trim())).toBe(true);
+      expect(model.vrm.confirmDelete).toContain("{{name}}");
+      expect(model.vrm.delete).toContain("{{name}}");
+    }
+  });
+
   it("keeps the tool-only completion notice at the root chat path in every locale", () => {
     for (const [locale, messages] of Object.entries(locales)) {
       expect(messages.chat.tool_only_completion?.trim(), `${locale} missing chat.tool_only_completion`).toBeTruthy();

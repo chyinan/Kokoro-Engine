@@ -43,7 +43,7 @@
 
 Kokoro Engine 不是“聊天壳子 + 桌宠皮肤”。它是一个完整的桌面角色运行时：
 
-- **All-in-one**：Live2D、LLM、TTS、STT等技术集成在一个运行时闭环。
+- **All-in-one**：集成 Live2D、VRM、LLM、TTS 和 STT。
 - **Built for extensibility**：高自由度 MOD 系统 + MCP 协议，天然面向扩展。
 - **Local-first**：本地存储记忆、离线优先、数据链路可控。
 - **Developer-friendly & Zero-waste**：告别 Rust/Tauri 项目常见的 `target` 目录数十 GB 暴涨与磁盘写满痛点，内置全链路自动闭环存储看门狗（KSS），支持分支切换孤儿消解、测试产物时效收敛与低空间紧急熔断，保障日常开发极速轻快。
@@ -105,7 +105,7 @@ npm run tauri build
 npm run build:steam
 ```
 
-两个渠道共用代码、数据库迁移和 `.kokoro` 备份格式。切换渠道前请退出正在使用同一份数据的程序。Steam 版保留社区版的模型选择和破限提示词文件，运行时只加载随包的 Hiyori，导入旧备份时跳过破限提示词配置。切回社区版后可继续使用原有设置。
+两个渠道共用代码、数据库迁移和 `.kokoro` 备份格式。切换渠道前请退出正在使用同一份数据的程序。两版均可导入 VRM。Steam 版的 Live2D 仅使用随包的 Hiyori，导入旧备份时跳过破限提示词配置。切回社区版后可继续使用原有 Live2D 选择和提示词。
 
 Steam 构建命令同时启用 Cargo 的 `steam` 特性、Tauri 资源配置和前端 Steam 模式。默认输出为 `src-tauri/target/steam-windows/`，测试时请使用整个目录。也可手动运行 Windows 工作流并勾选 `build_steam` 获取测试包。发布到 Steam 和接入 Steamworks 服务另行处理。
 
@@ -125,8 +125,17 @@ npm run tauri dev
 
 ### 交互引擎
 
-- Live2D 渲染、视线追踪、动作触发、桌面浮窗
+- Live2D 与 VRM 渲染、视线追踪、动作触发、桌面浮窗
 - 模型热切换、帧率自定义
+
+#### 使用 VRM 角色
+
+在「设置 → 模型 → VRM」点击保存，即可启用内置的 **AvatarSample_A · Kokoro**。社区版和 Steam 版都可以离线使用它。也可以点击「导入 VRM」选用自己的模型。主界面和桌宠会同步使用当前角色的选择，切回 Live2D 时可继续使用原有配置。
+
+- 「VRM 画质」由主界面和桌宠共享，保存后立即生效。标准档默认启用卡通明暗、轮廓光和眼睛高光，主界面的环境光会随可读取的背景图片渐变。节能档降低分辨率并限制在 24 FPS 以内。高质量档开启实时投影和超采样，适合显卡性能充足的设备。
+- 支持包含内嵌资源的 VRM 0.x 和 1.0 文件，单文件上限 256 MiB。渲染需要 WebGL 2。表情、口型和视线效果取决于模型的骨骼与表情绑定。
+- 内置模型随程序提供，始终只读。导入相同文件时会复用现有条目。自定义模型保存在本地模型库，删除前需先让引用它的角色切换到其他模型并保存。外部原文件保持原样。
+- 旧版备份可直接导入。已有角色保留原有模型选择。新备份随角色保存模型标识，内置模型随应用可用，自定义模型文件请单独保管。换电脑后重新导入同一份 `.vrm` 即可恢复关联。自定义模型暂缺时先显示内置 VRM，记忆和对话仍可用。
 
 ### 多维架构
 
@@ -295,6 +304,10 @@ flowchart LR
 ## 📄 许可协议
 
 本项目核心代码遵循 **MIT License**。
+
+### 内置 VRM 模型
+
+**AvatarSample_A · Kokoro** 基于 VRoid Project（pixiv Inc.）的 [AvatarSample_A](https://hub.vroid.com/en/characters/2843975675147313744/models/5644550979324015604) 精修。该模型及其中的原始素材单独适用 [VRoid 样本模型使用条件](https://vroid.pixiv.help/hc/ja/articles/4402394424089-AvatarSample-A-Z)，不属于项目的 MIT 授权，也不是 CC0 素材。改作范围与分发注意事项见[模型说明](src-tauri/resources/vrm/NOTICE.md)。
 
 ### ⚠️ Live2D Cubism SDK 声明
 

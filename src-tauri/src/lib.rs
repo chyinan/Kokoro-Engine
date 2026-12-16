@@ -28,6 +28,7 @@ pub mod telegram;
 pub mod tts;
 pub mod utils;
 pub mod vision;
+mod vrm;
 
 use crate::lifecycle::AppLifecycle;
 use crate::utils::logging::init_logging;
@@ -91,6 +92,7 @@ pub fn run() {
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .register_uri_scheme_protocol("mod", crate::mods::protocol::handle_mod_request)
         .register_uri_scheme_protocol("live2d", commands::live2d_protocol::handle_live2d_request())
+        .register_asynchronous_uri_scheme_protocol("vrm", commands::vrm::serve_model)
         .register_uri_scheme_protocol(
             "character-instance-resource",
             commands::live2d_protocol::handle_character_instance_resource_request(),

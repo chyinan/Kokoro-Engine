@@ -810,7 +810,14 @@ async fn committed_runtime_recovery_retains_template_asset_references() {
 async fn library_model_follows_the_channel_without_replacing_the_role_override() {
     let pool = pool().await;
     let model = "custom/avatar.model3.json";
-    insert_character(&pool, "with-model", "", json!({"live2d_model": model})).await;
+    let vrm = "ab".repeat(32);
+    insert_character(
+        &pool,
+        "with-model",
+        "",
+        json!({"live2d_model": model, "vrm_model": vrm}),
+    )
+    .await;
     let root = tempfile::tempdir().unwrap();
     let library = root.path().join("live2d_models");
     fs::create_dir_all(library.join("custom")).unwrap();
@@ -832,25 +839,60 @@ async fn library_model_follows_the_channel_without_replacing_the_role_override()
     let (execution, _) = super::activation::read_execution_runtime(&pool, &packages, "with-model")
         .await
         .unwrap();
+    // A backup may reference a model still waiting to be imported on this machine.
+    assert_eq!(execution.vrm_model.as_deref(), Some(vrm.as_str()));
+    assert_eq!(token.resolved_runtime.vrm_model, execution.vrm_model);
     assert_eq!(token.resolved_runtime.live2d_model, execution.live2d_model);
     let committed = coordinator.commit(&pool, token, &backend).await.unwrap();
+    assert_eq!(committed.runtime.vrm_model, execution.vrm_model);
     assert_eq!(committed.runtime.live2d_model, execution.live2d_model);
-    let recovered = coordinator
+    let recovered = ActivationCoordinator::default()
         .recover_committed(&pool, &backend)
         .await
         .unwrap()
         .unwrap();
     assert_eq!(recovered.runtime.live2d_model, execution.live2d_model);
+    assert_eq!(recovered.runtime.vrm_model, execution.vrm_model);
     assert_eq!(execution.live2d_model.is_some(), !cfg!(feature = "steam"));
     let saved: String =
         sqlx::query_scalar("SELECT runtime_profile_json FROM characters WHERE id = 'with-model'")
             .fetch_one(&pool)
             .await
             .unwrap();
+    let profile: serde_json::Value = serde_json::from_str(&saved).unwrap();
+    assert_eq!(profile["live2d_model"], model);
+    assert_eq!(profile["vrm_model"], vrm);
+}
+
+#[tokio::test]
+async fn legacy_roles_do_not_inherit_vrm_or_load_paths_from_imported_state() {
+    let pool = pool().await;
+    let backend = TestBackend::default();
+    let coordinator = ActivationCoordinator::default();
+    insert_character(&pool, "legacy", "", json!({})).await;
+    backend.state.lock().await.vrm_model = Some("a".repeat(64));
+    let token = coordinator
+        .prepare(&pool, "legacy", &config(vec![], None), &[], &backend)
+        .await
+        .unwrap();
+    assert!(token.resolved_runtime.vrm_model.is_none());
+    let committed = coordinator.commit(&pool, token, &backend).await.unwrap();
+    let mut raw = json!(committed);
+    assert!(raw["runtime"].get("vrm_model").is_none());
     assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&saved).unwrap()["live2d_model"],
-        model
+        coordinator.get_committed(&pool).await.unwrap(),
+        Some(committed)
     );
+
+    raw["runtime"]["vrm_model"] = json!("../external.vrm");
+    sqlx::query("UPDATE character_activation_runtime SET runtime_json = ? WHERE singleton = 1")
+        .bind(raw.to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+    let restored = coordinator.get_committed(&pool).await.unwrap().unwrap();
+    assert_eq!(restored.runtime.character_id, "legacy");
+    assert!(restored.runtime.vrm_model.is_none());
 }
 
 #[tokio::test]
@@ -1458,6 +1500,8 @@ async fn history_rollback_preserves_the_stored_model_only_for_the_same_role() {
     let mut raw = json!(committed);
     let model = json!({"source":"library", "model_id":"community/avatar.model3.json"});
     raw["runtime"]["live2d_model"] = model.clone();
+    let vrm = "cd".repeat(32);
+    raw["runtime"]["vrm_model"] = json!(vrm);
     sqlx::query("UPDATE character_activation_runtime SET runtime_json = ? WHERE singleton = 1")
         .bind(raw.to_string())
         .execute(&pool)
@@ -1465,12 +1509,14 @@ async fn history_rollback_preserves_the_stored_model_only_for_the_same_role() {
         .unwrap();
 
     for (current, expected) in [("old", model), ("other", json!(null))] {
-        let live = BackendRuntimeSnapshot {
+        let mut live = BackendRuntimeSnapshot {
             character_id: current.into(),
             current_conversation_id: Some(format!("latest-{current}")),
             ..Default::default()
         };
         *backend.state.lock().await = live.clone();
+        // The real chat backend omits rendering state from its snapshot.
+        live.vrm_model = (current == "old").then(|| vrm.clone());
         let token = coordinator
             .prepare(&pool, "next", &config(vec![], None), &[], &backend)
             .await
@@ -1497,7 +1543,9 @@ async fn history_rollback_preserves_the_stored_model_only_for_the_same_role() {
             format!("latest-{current}")
         );
         assert_eq!(stored["runtime"]["live2d_model"], expected);
+        assert_eq!(stored["runtime"]["vrm_model"], json!(live.vrm_model));
         let restored = coordinator.get_committed(&pool).await.unwrap().unwrap();
+        assert_eq!(restored.runtime.vrm_model, live.vrm_model);
         assert_eq!(
             restored.runtime.live2d_model.is_some(),
             current == "old" && !cfg!(feature = "steam")

@@ -2,11 +2,13 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { distribution } from "@/lib/distribution";
 import { getEngineInfo, type EngineInfo } from "../../../lib/kokoro-bridge";
 import AboutTab from "./AboutTab";
 
 vi.mock("../../../lib/kokoro-bridge", () => ({ getEngineInfo: vi.fn() }));
+vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
 vi.mock("react-i18next", () => ({
     useTranslation: () => ({ t: (key: string) => key, i18n: { language: "en" } }),
 }));
@@ -50,6 +52,26 @@ afterEach(async () => {
     await act(async () => root.unmount());
     host.remove();
     vi.unstubAllGlobals();
+});
+
+it("credits both bundled avatars and opens their respective terms only on request", async () => {
+    vi.mocked(getEngineInfo).mockResolvedValue(engine("0.4.6"));
+    await render();
+    expect(hasText("Hiyori Momose © Live2D Inc.")).toBe(true);
+    expect(hasText("AvatarSample_A · Kokoro")).toBe(true);
+    expect(hasText("settings.about.vrm_credits")).toBe(true);
+    expect(openUrl).not.toHaveBeenCalled();
+    for (const [key, url] of [
+        ["sample_terms", "https://www.live2d.com/en/learn/sample/model-terms/"],
+        ["vrm_terms", "https://vroid.pixiv.help/hc/ja/articles/4402394424089-AvatarSample-A-Z"],
+    ]) {
+        const button = Array.from(host.querySelectorAll("button"))
+            .find(element => element.textContent === `settings.about.${key}`);
+        expect(button).toBeDefined();
+        await act(async () => { button!.click(); });
+        await vi.waitFor(() => expect(openUrl).toHaveBeenLastCalledWith(url));
+    }
+    expect(fetchRelease).not.toHaveBeenCalled();
 });
 
 it.each(["engine-first", "release-first"] as const)("compares completed lookups in %s order without checking again", async order => {

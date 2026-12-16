@@ -1,6 +1,6 @@
 // pattern: Imperative Shell
 
-import { useState, useEffect, useRef, type ReactNode } from "react";
+import { useState, useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
 import { clsx } from "clsx";
 import { distribution } from "@/lib/distribution";
 import { ModList } from "../mods/ModList";
@@ -60,7 +60,8 @@ import type {
     CommittedCharacterRuntime,
 } from "../../lib/kokoro-bridge";
 import { normalizeBackgroundConfigForImageCount, type BackgroundConfig } from "../hooks/useBackgroundSlideshow";
-import type { Live2DDisplayMode } from "../../features/live2d/Live2DViewer";
+import type { AvatarDisplayMode } from "@/features/avatar/AvatarStage";
+import { readVrmQuality, saveVrmQuality, type VrmQuality } from "@/features/vrm/vrm-quality";
 import {
     APP_SETTING_KEYS,
     readStringSetting,
@@ -84,9 +85,10 @@ interface SettingsPanelProps extends ProviderSettingsProps {
     activeTab?: SettingsTabId;
     onActiveTabChange?: (tab: SettingsTabId) => void;
     backgroundControls: BackgroundControls;
-    displayMode: Live2DDisplayMode;
-    onDisplayModeChange: (mode: Live2DDisplayMode) => void;
+    displayMode: AvatarDisplayMode;
+    onDisplayModeChange: (mode: AvatarDisplayMode) => void;
     customModelPath: string | null;
+    vrmModel?: string | null;
     onCustomModelChange: (path: string | null) => void;
     gazeTracking?: boolean;
     onGazeTrackingChange?: (enabled: boolean) => void;
@@ -135,7 +137,7 @@ interface SettingsPanelProps extends ProviderSettingsProps {
 export default function SettingsPanel(props: SettingsPanelProps) {
     const {
         isOpen, onClose, activeTab: activeTabProp, onActiveTabChange, backgroundControls: bg,
-        displayMode, onDisplayModeChange, customModelPath, gazeTracking: gazeTrackingProp,
+        displayMode, onDisplayModeChange, customModelPath, vrmModel = null, gazeTracking: gazeTrackingProp,
         onGazeTrackingChange, renderFps, onRenderFpsChange, sttConfig: sttConfigProp,
         mcpServers: mcpServersProp, characters: charactersProp, resolveAvatarUrl, initialTelegramStatus,
         onActivateCharacter, onCharacterRuntimeChange, onCharactersChanged,
@@ -162,6 +164,9 @@ export default function SettingsPanel(props: SettingsPanelProps) {
     // Display & Model
     const [localDisplayMode, setLocalDisplayMode] = useState(displayMode);
     const [localCustomModelPath, setLocalCustomModelPath] = useState(customModelPath);
+    const [localVrmModel, setLocalVrmModel] = useState(vrmModel);
+    const [localVrmQuality, setLocalVrmQuality] = useState<VrmQuality>(readVrmQuality);
+    const [vrmBusy, setVrmBusy] = useState(false);
     const [localGazeTracking, setLocalGazeTracking] = useState(gazeTrackingProp ?? true);
 
     // Background Config
@@ -202,6 +207,8 @@ export default function SettingsPanel(props: SettingsPanelProps) {
     // Baseline snapshots (recorded when opening Settings to support dirty checking and cancel reset)
     const baselineDisplayModeRef = useRef(displayMode);
     const baselineCustomModelPathRef = useRef(customModelPath);
+    const baselineVrmModelRef = useRef(vrmModel);
+    const baselineVrmQualityRef = useRef(localVrmQuality);
     const baselineGazeTrackingRef = useRef(gazeTrackingProp ?? true);
     const baselineRenderFpsRef = useRef(renderFps);
     const baselineBgConfigRef = useRef(localBgConfig);
@@ -213,9 +220,10 @@ export default function SettingsPanel(props: SettingsPanelProps) {
         writeRevisionRef.current++;
         if (isOpen) {
             setLocalDisplayMode(displayMode);
-            setLocalCustomModelPath(customModelPath);
             setLocalGazeTracking(gazeTrackingProp ?? true);
             setLocalRenderFps(renderFps);
+            baselineVrmQualityRef.current = readVrmQuality();
+            setLocalVrmQuality(baselineVrmQualityRef.current);
             bgConfigDirtyRef.current = false;
             const currentBg = { ...normalizeBackgroundConfigForImageCount(bg.config, bg.imageCount) };
             setLocalBgConfig(currentBg);
@@ -228,7 +236,6 @@ export default function SettingsPanel(props: SettingsPanelProps) {
 
             // Record baseline snapshots
             baselineDisplayModeRef.current = displayMode;
-            baselineCustomModelPathRef.current = customModelPath;
             baselineGazeTrackingRef.current = gazeTrackingProp ?? true;
             baselineRenderFpsRef.current = renderFps;
             baselineBgConfigRef.current = currentBg;
@@ -273,6 +280,16 @@ export default function SettingsPanel(props: SettingsPanelProps) {
             writeRevisionRef.current++;
         };
     }, [isOpen]);
+
+    // The model belongs to a character. Keep edits during a same-character
+    // refresh, but never carry a selection across a role change or reopen.
+    useLayoutEffect(() => {
+        if (!isOpen) return;
+        setLocalCustomModelPath(customModelPath);
+        baselineCustomModelPathRef.current = customModelPath;
+        setLocalVrmModel(vrmModel);
+        baselineVrmModelRef.current = vrmModel;
+    }, [isOpen, activeCharacterId]);
 
     const providers = useProviderSettingsDraft(props);
     const speech = useSpeechSettingsDraft(isOpen, openRevisionRef, sttConfigProp);
@@ -441,6 +458,14 @@ export default function SettingsPanel(props: SettingsPanelProps) {
             }
         };
 
+        // Quality is shared by both windows and independent of character activation.
+        if (localVrmQuality !== baselineVrmQualityRef.current) {
+            await saveSection("VRM quality", async () => {
+                saveVrmQuality(localVrmQuality);
+                baselineVrmQualityRef.current = localVrmQuality;
+            });
+        }
+
         // Commit Persona Draft
         let personaSaveResult: CharacterSaveResult | undefined;
         try {
@@ -495,8 +520,9 @@ export default function SettingsPanel(props: SettingsPanelProps) {
         const tts = speech.runtimeChange();
         await saveSection("TTS config", () => speech.saveTts(speechRead));
 
-        // Track Live2D Model & Response Language changes
-        const modelDirty = distribution.allowCustomLive2d && localCustomModelPath !== baselineCustomModelPathRef.current;
+        const live2dDirty = !localVrmModel && distribution.allowCustomLive2d
+            && localCustomModelPath !== baselineCustomModelPathRef.current;
+        const vrmDirty = localVrmModel !== baselineVrmModelRef.current;
         const responseLangDirty = responseLanguageDraft.characterId === saveCharacterId
             && responseLang !== responseLanguageDraft.baseline;
 
@@ -508,7 +534,7 @@ export default function SettingsPanel(props: SettingsPanelProps) {
         const runtimeDirty = isRuntimeDirty({
             personaDirty: personaToApply !== null,
             ttsDirty: Boolean(tts),
-            modelDirty,
+            modelDirty: live2dDirty || vrmDirty,
             responseLangDirty,
         });
 
@@ -516,20 +542,22 @@ export default function SettingsPanel(props: SettingsPanelProps) {
             try {
                 await onCharacterRuntimeChange({
                     ...(responseLangDirty ? { responseLanguage: responseLang } : {}),
-                    ...(modelDirty ? { live2dModel: localCustomModelPath } : {}),
+                    ...(live2dDirty ? { live2dModel: localCustomModelPath } : {}),
+                    ...(vrmDirty ? { vrmModel: localVrmModel } : {}),
                     ...(personaToApply !== null ? { persona: personaToApply } : {}),
                     ...(tts ? { tts } : {}),
                 });
-                pendingRuntimePersonaRef.current = null;
-                if (responseLangDirty) {
-                    setResponseLanguageDraft(current => current.characterId === saveCharacterId
-                        ? { ...current, baseline: responseLang } : current
-                    );
+                if (isSaveSessionCurrent()) {
+                    pendingRuntimePersonaRef.current = null;
+                    if (responseLangDirty) {
+                        setResponseLanguageDraft(current => current.characterId === saveCharacterId
+                            ? { ...current, baseline: responseLang } : current
+                        );
+                    }
+                    if (live2dDirty) baselineCustomModelPathRef.current = localCustomModelPath;
+                    if (vrmDirty) baselineVrmModelRef.current = localVrmModel;
+                    if (tts) speech.commitPlayback();
                 }
-                if (modelDirty) {
-                    baselineCustomModelPathRef.current = localCustomModelPath;
-                }
-                if (tts) speech.commitPlayback();
             } catch (e) {
                 console.error("[SettingsPanel] Failed to apply character runtime:", e);
                 saveErrors.push(getKokoroErrorMessage(e));
@@ -600,6 +628,8 @@ export default function SettingsPanel(props: SettingsPanelProps) {
         characterManagerRef.current?.resetDraft();
         setLocalDisplayMode(baselineDisplayModeRef.current);
         setLocalCustomModelPath(baselineCustomModelPathRef.current);
+        setLocalVrmModel(baselineVrmModelRef.current);
+        setLocalVrmQuality(baselineVrmQualityRef.current);
         setLocalGazeTracking(baselineGazeTrackingRef.current);
         setLocalRenderFps(baselineRenderFpsRef.current);
         const restoredBg = normalizeBackgroundConfigForImageCount(baselineBgConfigRef.current, bg.imageCount);
@@ -634,7 +664,7 @@ export default function SettingsPanel(props: SettingsPanelProps) {
             onTabChange={handleActiveTabChange}
             onCancel={handleCancel}
             onSave={() => void runSettingsWrite(saveSettings)}
-            settingsWritePending={settingsWritePending}
+            settingsWritePending={settingsWritePending || vrmBusy}
             saveError={saveError}
             saved={saved}
         >
@@ -665,10 +695,17 @@ export default function SettingsPanel(props: SettingsPanelProps) {
                 {renderTab("stt", () => speech.sttProps && <SttTab {...speech.sttProps} />)}
                 {renderTab("model", () => (
                     <ModelTab
+                        key={activeCharacterId}
                         displayMode={localDisplayMode}
                         onDisplayModeChange={setLocalDisplayMode}
                         customModelPath={localCustomModelPath}
                         onCustomModelPathChange={setLocalCustomModelPath}
+                        vrmModel={localVrmModel}
+                        vrmQuality={localVrmQuality}
+                        onVrmQualityChange={setLocalVrmQuality}
+                        savedVrmModel={baselineVrmModelRef.current}
+                        onVrmModelChange={setLocalVrmModel}
+                        onVrmBusyChange={setVrmBusy}
                         gazeTracking={localGazeTracking}
                         onGazeTrackingChange={setLocalGazeTracking}
                         renderFps={localRenderFps}

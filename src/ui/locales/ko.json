@@ -149,6 +149,8 @@
             "steam_updates": "이 버전의 업데이트는 Steam에서 관리합니다.",
             "model_credits": "일러스트 Kani Biimu · 모델링 Live2D",
             "sample_terms": "Live2D 샘플 데이터 이용약관",
+            "vrm_credits": "원본 모델 VRoid Project (pixiv Inc.) · 수정 Kokoro",
+            "vrm_terms": "VRoid 샘플 모델 이용 조건",
             "check_updates": "업데이트 확인",
             "checking": "확인 중...",
             "open_releases": "Releases 열기",
@@ -450,9 +452,28 @@
             }
         },
         "model": {
+            "type": "모델 유형",
+            "vrm": {
+                "import": "VRM 가져오기",
+                "hint": "저장하면 현재 캐릭터에 내장 모델이 적용됩니다. VRM 0.x 또는 1.0 모델을 가져올 수도 있습니다.",
+                "missing": "모델을 찾을 수 없습니다. 원본 .vrm 파일을 다시 가져오거나 다른 모델을 선택하세요.",
+                "delete": "{{name}} 삭제",
+                "confirmDelete": "VRM 라이브러리에서 ‘{{name}}’ 모델을 삭제할까요? 원본 파일은 유지됩니다.",
+                "inUse": "이 모델을 사용하는 캐릭터가 있습니다. 해당 캐릭터의 모델을 변경하고 저장한 후 삭제하세요.",
+                "loadFailed": "VRM을 불러오지 못해 내장 모델을 임시로 사용합니다. 사용자 지정 모델은 모델 설정에서 다시 가져올 수 있습니다."
+            },
+            "vrm_quality": {
+                "label": "VRM 화질",
+                "eco": "절전",
+                "standard": "표준",
+                "high": "고화질",
+                "eco_desc": "렌더링 해상도를 낮추고 프레임 속도를 최대 24 FPS로 제한합니다.",
+                "standard_desc": "카툰 음영을 강화하고 화질과 성능의 균형을 맞춥니다.",
+                "high_desc": "안티앨리어싱, 재질, 그림자 품질이 향상되고 GPU 부하가 높아집니다."
+            },
             "display_mode": {
                 "label": "표시 모드",
-                "desc": "화면에서의 Live2D 모델 표시 범위를 제어합니다.",
+                "desc": "화면에 표시할 캐릭터의 범위를 선택하세요.",
                 "full": "전신",
                 "full_desc": "모델 전체 표시",
                 "upper_thigh": "반신 (허벅지 포함)",
@@ -1135,7 +1156,7 @@
         },
         "pet": {
             "title": "데스크탑 플로팅 모드",
-            "description": "투명한 플로팅 창으로 Live2D 모델을 데스크탑에 표시",
+            "description": "바탕 화면의 투명한 플로팅 창에 캐릭터를 표시합니다.",
             "shortcut_label": "글로벌 단축키",
             "shortcut_hint": "변경 사항은 즉시 적용됩니다",
             "shortcut_apply_failed": "단축키를 적용하지 못했습니다: {{error}}. 다시 시도하거나 다른 조합을 등록하세요.",

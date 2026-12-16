@@ -82,6 +82,9 @@ pub struct CharacterAssets {
 pub struct CharacterRuntimeProfile {
     #[serde(default)]
     pub live2d_model: Option<String>,
+    /// A content ID in the local VRM library. Live2D remains the fallback.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vrm_model: Option<String>,
     #[serde(default)]
     pub background: Option<String>,
     #[serde(default)]
@@ -189,6 +192,13 @@ impl CharacterTemplateManifest {
         }
 
         if let Some(runtime) = &self.runtime {
+            if runtime
+                .vrm_model
+                .as_deref()
+                .is_some_and(|id| !crate::vrm::is_valid_model_id(id))
+            {
+                return Err(ManifestError::InvalidRuntime("runtime.vrm_model"));
+            }
             validate_optional_text("runtime.response_language", &runtime.response_language)?;
             if let Some(tts) = &runtime.tts {
                 validate_optional_text("runtime.tts.provider_type", &tts.provider_type)?;
@@ -376,6 +386,20 @@ mod tests {
                 "mcp_servers": ["calendar"]
             }
         })
+    }
+
+    #[test]
+    fn vrm_selection_uses_local_content_ids() {
+        let mut value = valid_manifest_json();
+        let legacy = CharacterTemplateManifest::from_json(&value.to_string()).unwrap();
+        assert!(json!(legacy)["runtime"].get("vrm_model").is_none());
+        value["runtime"]["vrm_model"] = json!("0a".repeat(32));
+        CharacterTemplateManifest::from_json(&value.to_string()).unwrap();
+        value["runtime"]["vrm_model"] = json!("models/character.vrm");
+        assert!(matches!(
+            CharacterTemplateManifest::from_json(&value.to_string()),
+            Err(ManifestError::InvalidRuntime("runtime.vrm_model"))
+        ));
     }
 
     #[test]

@@ -28,6 +28,8 @@ pub struct BackendRuntimeSnapshot {
     pub current_conversation_id: Option<String>,
     #[serde(default)]
     pub live2d_model: Option<PackageAssetReference>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vrm_model: Option<String>,
     #[serde(default)]
     pub background: Option<PackageAssetReference>,
     #[serde(default)]
@@ -38,9 +40,13 @@ pub struct BackendRuntimeSnapshot {
 pub type ResolvedCharacterRuntime = BackendRuntimeSnapshot;
 
 impl BackendRuntimeSnapshot {
-    /// Keep the original selection in shared storage. The fixed edition presents
-    /// the built-in model while retaining the role's background and cue names.
+    /// Both editions can use a VRM by content ID. Keep a valid selection even
+    /// when the file needs to be reimported after restoring a backup.
     fn apply_model_policy(&mut self) {
+        self.vrm_model = self
+            .vrm_model
+            .take()
+            .filter(|id| crate::vrm::is_valid_model_id(id));
         if !crate::distribution::ALLOW_CUSTOM_LIVE2D {
             self.live2d_model = None;
         }
@@ -274,6 +280,9 @@ impl ActivationCoordinator {
                 previous_committed.live2d_model.clone()
             }
             Some(stored) if previous_committed.character_id == stored.runtime.character_id => {
+                // The live chat backend tracks the current conversation but
+                // does not own the renderer. Recover its selection on rollback.
+                previous_committed.vrm_model = stored.runtime.vrm_model;
                 stored.runtime.live2d_model
             }
             _ => previous_committed.live2d_model.clone(),
@@ -752,6 +761,7 @@ async fn read_character_content(
             requested_runtime.live2d_model.as_deref(),
         )
         .or(template.live2d_model),
+        vrm_model: requested_runtime.vrm_model.clone(),
         background: template.background,
         cue_profile: template.cue_profile,
         ..Default::default()

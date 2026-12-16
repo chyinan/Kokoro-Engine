@@ -34,6 +34,7 @@ event!(
 );
 event!(ChatError, "chat-error", LegacyChatError);
 event!(ImagegenError, "imagegen:error", String);
+event!(VrmModelImported, "vrm-model-imported", String);
 event!(
     Live2dProfileUpdated,
     "live2d-profile-updated",

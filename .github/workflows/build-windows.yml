@@ -120,7 +120,7 @@ jobs:
         run: >-
           npm test -- --mode steam scripts/package-steam-windows.test.mjs
           src/ui/registry/ComponentRegistry.test.ts
-          src/ui/widgets/SettingsPanel.steam.test.tsx src/features/avatar
+          src/ui/widgets/SettingsPanel.steam.test.tsx src/features/avatar src/features/vrm
       - name: Build Steam directory
         env:
           CARGO_PROFILE_RELEASE_OPT_LEVEL: "0"

@@ -18,6 +18,13 @@ fn main() {
     println!("cargo:rerun-if-env-changed=ORT_LIB_LOCATION");
     println!("cargo:rerun-if-env-changed=ORT_SKIP_DOWNLOAD");
     println!("cargo:rerun-if-changed=migrations");
+    let avatar = "resources/vrm/AvatarSample_A_Kokoro.vrm";
+    println!("cargo:rerun-if-changed={avatar}");
+    let model = fs::read(avatar).expect("read built-in Kokoro VRM");
+    println!(
+        "cargo:rustc-env=KOKORO_DEFAULT_VRM_ID={:x}",
+        Sha256::digest(&model)
+    );
     write_native_messages();
 
     // --- Auto-download ONNX Runtime shared library for `ort` (load-dynamic) ---

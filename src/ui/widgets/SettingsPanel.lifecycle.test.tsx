@@ -9,6 +9,8 @@ import { listen } from "@tauri-apps/api/event";
 
 import type { CharacterRecord, VisionConfig, SttConfig, TtsSystemConfig, BotConfig } from "@/lib/kokoro-bridge";
 import { APP_SETTING_KEYS } from "@/lib/app-settings";
+import { DEFAULT_VRM_MODEL_ID } from "@/lib/generated/ipc";
+import { readVrmQuality } from "@/features/vrm/vrm-quality";
 import { emptyCharacterDetails } from "@/features/characters/character-record";
 import { DEFAULT_BACKGROUND_CONFIG } from "../hooks/useBackgroundSlideshow";
 import {
@@ -520,12 +522,14 @@ describe("SettingsPanel persona lifecycle and isolation", () => {
   const anna = { name: "Anna", path: "Anna/Anna.model3.json" };
   const beta = { name: "Beta", path: "Beta/Beta.model3.json" };
   const renamed = { name: "New", path: "New/Anna.model3.json" };
+  const builtinVrm = { id: DEFAULT_VRM_MODEL_ID, name: "AvatarSample_A · Kokoro", version: "0.0", built_in: true };
 
   async function openModels(
     initial: string,
     command: (name: string) => Promise<unknown>,
     onRenderFpsChange: (fps: number) => Promise<void> = vi.fn(),
     isOpen = true,
+    vrmModel: string | null = null,
   ) {
     const write = vi.fn(async () => undefined);
     vi.mocked(invoke).mockImplementation(async (name, args) => {
@@ -536,7 +540,7 @@ describe("SettingsPanel persona lifecycle and isolation", () => {
       return command(name);
     });
     await act(async () => root.render(createElement(SettingsPanel, {
-      isOpen, onClose: vi.fn(), activeTab: "model",
+      isOpen, onClose: vi.fn(), activeTab: "model", vrmModel,
       backgroundControls: { ...dummyBackgroundControls(), config: DEFAULT_BACKGROUND_CONFIG },
       displayMode: "full", onDisplayModeChange: vi.fn(), customModelPath: initial,
       onCustomModelChange: vi.fn(), renderFps: 60, onRenderFpsChange,
@@ -551,6 +555,97 @@ describe("SettingsPanel persona lifecycle and isolation", () => {
       .find(span => span.textContent === `settings.model.render_fps.options.${optionKey}`)!;
     await act(async () => option.click());
   }
+
+  it("leaves Live2D untouched until an explicit save applies the bundled VRM", async () => {
+    const command = async (name: string) => name === "list_vrm_models" ? [builtinVrm] : [];
+    const write = await openModels(anna.path, command);
+    expect(vi.mocked(invoke).mock.calls.some(([name]) => name === "list_vrm_models")).toBe(false);
+    await clickBotButton("VRM");
+    expect(container.querySelector('[data-vrm-model-id][aria-pressed="true"]')?.textContent).toContain(builtinVrm.name);
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-onboarding-id="settings-cancel-button"]')!.click());
+    expect(write).not.toHaveBeenCalled();
+    expect(container.querySelector("[data-vrm-model-id]")).toBeNull();
+    await clickBotButton("VRM");
+    await saveSettings();
+    expect(write).toHaveBeenCalledExactlyOnceWith({ vrmModel: builtinVrm.id });
+    expect(vi.mocked(invoke).mock.calls.some(([name]) => name === "import_vrm_model")).toBe(false);
+  });
+
+  it("saves VRM quality only on confirmation, restores it on reopen and leaves Live2D and FPS alone", async () => {
+    const command = async (name: string) => name === "list_vrm_models" ? [builtinVrm] : [];
+    const persistFps = vi.fn();
+    const write = await openModels(anna.path, command, persistFps, true, builtinVrm.id);
+    const selected = () => container.querySelector('[data-vrm-quality-option][aria-pressed="true"]')
+      ?.getAttribute("data-vrm-quality-option");
+    expect(selected()).toBe("standard");
+    await clickBotButton("settings.model.vrm_quality.eco");
+    expect(selected()).toBe("eco");
+    expect(container.textContent).toContain("settings.model.vrm_quality.eco_desc");
+    expect(readVrmQuality()).toBe("standard");
+    await saveSettings();
+    expect(readVrmQuality()).toBe("eco");
+    expect(write).not.toHaveBeenCalled();
+    expect(persistFps).not.toHaveBeenCalled();
+
+    await clickBotButton("settings.model.vrm_quality.high");
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-onboarding-id="settings-cancel-button"]')!.click());
+    expect(readVrmQuality()).toBe("eco");
+    await openModels(anna.path, command, persistFps, false);
+    await openModels(anna.path, command, persistFps, true, builtinVrm.id);
+    expect(selected()).toBe("eco");
+    await clickBotButton("Live2D");
+    expect(selected()).toBeUndefined();
+  });
+
+  it("keeps the VRM quality draft after a failed save and retries only until it succeeds", async () => {
+    const original = Storage.prototype.setItem;
+    const storage = vi.spyOn(Storage.prototype, "setItem");
+    let fail = true;
+    storage.mockImplementation(function (this: Storage, key, value) {
+      if (key === APP_SETTING_KEYS.vrmQuality && fail) {
+        fail = false;
+        throw new Error("Cannot write VRM quality");
+      }
+      return original.call(this, key, value);
+    });
+    try {
+      await openModels(anna.path, async () => []);
+      await clickBotButton("VRM");
+      await clickBotButton("settings.model.vrm_quality.high");
+      await saveSettings();
+      expect(container.textContent).toContain("Cannot write VRM quality");
+      expect(readVrmQuality()).toBe("standard");
+      await saveSettings();
+      expect(readVrmQuality()).toBe("high");
+      await saveSettings();
+      expect(storage.mock.calls.filter(([key]) => key === APP_SETTING_KEYS.vrmQuality)).toHaveLength(2);
+    } finally {
+      storage.mockRestore();
+    }
+  });
+
+  it("keeps a community character's Live2D selection when saving a VRM and switching back", async () => {
+    const avatar = { id: "c".repeat(64), name: "Koko", version: "1.0" };
+    const write = await openModels(anna.path, async name => {
+      if (name === "list_live2d_models") return [anna, beta];
+      if (name === "list_vrm_models") return [avatar];
+    });
+    const card = (name: string) => [...container.querySelectorAll("button")]
+      .find(button => button.textContent?.startsWith(name))!;
+    await clickBotButton("VRM");
+    await act(async () => card(avatar.name).click());
+    expect(write).not.toHaveBeenCalled();
+    await saveSettings();
+    expect(write).toHaveBeenCalledExactlyOnceWith({ vrmModel: avatar.id });
+
+    await clickBotButton("Live2D");
+    expect(card(anna.name)).toBeDefined();
+    await saveSettings();
+    expect(write).toHaveBeenLastCalledWith({ vrmModel: null });
+    await act(async () => card(beta.name).click());
+    await saveSettings();
+    expect(write).toHaveBeenLastCalledWith({ live2dModel: beta.path });
+  });
 
   it("waits for render FPS persistence and retries only until the write succeeds", async () => {
     let fail!: (error: Error) => void;

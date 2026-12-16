@@ -3,7 +3,12 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
+import { open } from "@tauri-apps/plugin-dialog";
 import { APP_SETTING_KEYS } from "@/lib/app-settings";
+import { DEFAULT_VRM_MODEL_ID } from "@/lib/generated/ipc";
+import { readVrmQuality } from "@/features/vrm/vrm-quality";
+import { deferred } from "@/lib/chat/__tests__/harness";
+import { deleteVrmModel, importVrmModel, listVrmModels } from "@/lib/vrm";
 import { BUILTIN_LIVE2D_MODEL_PATH } from "@/lib/kokoro-bridge";
 import { DEFAULT_BACKGROUND_CONFIG } from "../hooks/useBackgroundSlideshow";
 import SettingsPanel, { type SettingsTabId } from "./SettingsPanel";
@@ -16,6 +21,8 @@ vi.mock("react-i18next", () => ({
   useTranslation: () => ({ t: (key: string) => key, i18n: { language: "en" } }),
 }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn(), save: vi.fn() }));
+vi.mock("@/lib/vrm", () => ({ listVrmModels: vi.fn(), importVrmModel: vi.fn(), deleteVrmModel: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(async (name: string, args?: { modelPath?: string }) => {
     if (name === "list_tts_voices" || name === "list_tts_providers") return [];
@@ -33,9 +40,10 @@ let host: HTMLDivElement;
 let root: Root;
 const saveRuntime = vi.fn();
 const saveGaze = vi.fn();
-const render = (activeTab?: SettingsTabId) => act(async () => {
+const render = (activeTab?: SettingsTabId, vrmModel: string | null = null, activeCharacterId = "anna") => act(async () => {
   root.render(<SettingsPanel
     isOpen onClose={vi.fn()} activeTab={activeTab}
+    vrmModel={vrmModel} activeCharacterId={activeCharacterId}
     backgroundControls={{
       config: DEFAULT_BACKGROUND_CONFIG, setConfig: vi.fn(), images: [],
       importFiles: vi.fn(), removeImage: vi.fn(), clearImages: vi.fn(), imageCount: 0,
@@ -51,12 +59,173 @@ beforeEach(() => {
   document.body.appendChild(host);
   root = createRoot(host);
   localStorage.clear();
+  vi.mocked(listVrmModels).mockResolvedValue([]);
+  vi.mocked(open).mockResolvedValue("D:/Models/Aki.vrm");
 });
 afterEach(() => {
   act(() => root.unmount());
   host.remove();
   vi.clearAllMocks();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+const aki = { id: "a".repeat(64), name: "Aki", version: "1.0" };
+const yuki = { id: "b".repeat(64), name: "Yuki", version: "0.x" };
+const builtin = { id: DEFAULT_VRM_MODEL_ID, name: "AvatarSample_A · Kokoro", version: "0.0", built_in: true };
+const button = (key: string) => [...host.querySelectorAll("button")].find(el => el.textContent?.trim() === key)!;
+const click = (key: string) => act(async () => button(key).click());
+const save = () => host.querySelector<HTMLButtonElement>('[data-onboarding-id="settings-save-button"]')!;
+const modelRow = (id: string) => host.querySelector<HTMLButtonElement>(`[data-vrm-model-id="${id}"]`)!;
+
+it("can save the built-in VRM immediately and keeps it first and read-only after importing the same file", async () => {
+  const listing = deferred<Array<typeof builtin | typeof aki>>();
+  vi.mocked(listVrmModels).mockReturnValueOnce(listing.promise);
+  await render("model");
+  await act(async () => save().click());
+  expect(saveRuntime).not.toHaveBeenCalled();
+  await click("VRM");
+  expect(modelRow(builtin.id).getAttribute("aria-pressed")).toBe("true");
+  expect(save().disabled).toBe(false);
+  await act(async () => save().click());
+  expect(saveRuntime).toHaveBeenCalledExactlyOnceWith({ vrmModel: builtin.id });
+  await act(async () => listing.resolve([builtin, aki]));
+  expect(modelRow(builtin.id).textContent).toContain(builtin.name);
+  expect(modelRow(builtin.id).textContent).toContain("settings.model.list.builtin");
+  vi.mocked(importVrmModel).mockResolvedValueOnce(yuki).mockResolvedValueOnce(builtin);
+  await click("settings.model.vrm.import");
+  expect(host.querySelector("[data-vrm-model-id]")).toBe(modelRow(builtin.id));
+  await click("settings.model.vrm.import");
+  expect(host.querySelectorAll("[data-vrm-model-id]")).toHaveLength(3);
+  expect(modelRow(builtin.id).getAttribute("aria-pressed")).toBe("true");
+  expect(modelRow(builtin.id).parentElement?.querySelector('[aria-label="settings.model.vrm.delete"]')).toBeNull();
+  expect(host.querySelectorAll('[aria-label="settings.model.vrm.delete"]')).toHaveLength(2);
+  await act(async () => save().click());
+  expect(saveRuntime).toHaveBeenCalledTimes(1);
+});
+
+it("keeps a custom selection across a temporary format switch and reverts to the built-in when removing an unsaved model", async () => {
+  vi.mocked(listVrmModels).mockResolvedValue([builtin, aki]);
+  vi.spyOn(window, "confirm").mockReturnValue(true);
+  await render("model");
+  await click("VRM");
+  await act(async () => modelRow(aki.id).click());
+  await click("Live2D");
+  await click("VRM");
+  expect(modelRow(aki.id).getAttribute("aria-pressed")).toBe("true");
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="settings.model.vrm.delete"]')!.click());
+  expect(deleteVrmModel).toHaveBeenCalledExactlyOnceWith(aki.id);
+  expect(modelRow(builtin.id).getAttribute("aria-pressed")).toBe("true");
+  await act(async () => save().click());
+  expect(saveRuntime).toHaveBeenCalledExactlyOnceWith({ vrmModel: builtin.id });
+});
+
+it("preserves a missing selection and allows a fresh import if listing fails", async () => {
+  vi.mocked(listVrmModels).mockRejectedValueOnce(new Error("Library unavailable"));
+  vi.mocked(importVrmModel).mockResolvedValueOnce(yuki);
+  await render("model", aki.id);
+  expect(host.textContent).toContain("Library unavailable");
+  expect(modelRow(builtin.id).getAttribute("aria-pressed")).toBe("false");
+  await act(async () => save().click());
+  expect(saveRuntime).not.toHaveBeenCalled();
+  await click("settings.model.vrm.import");
+  expect(modelRow(yuki.id).getAttribute("aria-pressed")).toBe("true");
+  await act(async () => save().click());
+  expect(saveRuntime).toHaveBeenCalledExactlyOnceWith({ vrmModel: yuki.id });
+});
+
+it("keeps Steam VRM quality global across characters and cancels unsaved edits", async () => {
+  vi.mocked(listVrmModels).mockResolvedValue([aki, yuki]);
+  await render("model", aki.id);
+  await click("settings.model.vrm_quality.high");
+  expect(readVrmQuality()).toBe("standard");
+  await render("model", yuki.id, "beta");
+  expect(button("settings.model.vrm_quality.high").getAttribute("aria-pressed")).toBe("true");
+  await act(async () => save().click());
+  expect(readVrmQuality()).toBe("high");
+  await click("settings.model.vrm_quality.eco");
+  await act(async () => host.querySelector<HTMLButtonElement>('[data-onboarding-id="settings-cancel-button"]')!.click());
+  expect(button("settings.model.vrm_quality.high").getAttribute("aria-pressed")).toBe("true");
+  expect(readVrmQuality()).toBe("high");
+  expect(saveRuntime).not.toHaveBeenCalled();
+  await click("Live2D");
+  expect(host.querySelector("[data-vrm-quality-option]")).toBeNull();
+  expect(host.textContent).not.toContain("settings.model.import.button");
+});
+
+it("imports VRM in Steam, saves only the selected ID and returns to Hiyori without enabling Live2D imports", async () => {
+  vi.mocked(importVrmModel).mockResolvedValue(aki);
+  await render("model");
+  await click("VRM");
+  expect(host.textContent).not.toContain("settings.model.mapping.cues.title");
+  expect(host.textContent).toContain("settings.model.render_fps.label");
+  expect(host.textContent).toContain("settings.model.gaze_tracking.label");
+  await click("settings.model.vrm.import");
+  expect(open).toHaveBeenCalledWith({ multiple: false, filters: [{ name: "VRM", extensions: ["vrm"] }] });
+  expect(importVrmModel).toHaveBeenCalledExactlyOnceWith("D:/Models/Aki.vrm");
+  expect(host.textContent).toContain(aki.name);
+  expect(saveRuntime).not.toHaveBeenCalled();
+  await act(async () => save().click());
+  await act(async () => save().click());
+  expect(saveRuntime).toHaveBeenCalledExactlyOnceWith({ vrmModel: aki.id });
+  await click("Live2D");
+  expect(host.textContent).toContain("settings.model.mapping.cues.title");
+  expect(host.textContent).not.toContain("settings.model.import.button");
+  await act(async () => save().click());
+  expect(saveRuntime).toHaveBeenLastCalledWith({ vrmModel: null });
+  expect(vi.mocked(invoke).mock.calls.some(([name]) => name === "list_live2d_models")).toBe(false);
+});
+
+it("preserves a missing VRM on save and reunites the imported file with its existing selection", async () => {
+  vi.mocked(importVrmModel).mockResolvedValue(aki);
+  await render("model", aki.id);
+  expect(host.textContent).toContain("settings.model.vrm.missing");
+  await act(async () => save().click());
+  await click("settings.model.vrm.import");
+  await click("settings.model.vrm.import");
+  expect(host.querySelectorAll('[aria-label="settings.model.vrm.delete"]')).toHaveLength(1);
+  expect(host.textContent).not.toContain("settings.model.vrm.missing");
+  await act(async () => save().click());
+  expect(saveRuntime).not.toHaveBeenCalled();
+});
+
+it("expires a pending VRM import when switching characters, including a switch back to the first", async () => {
+  const pending = deferred<typeof aki>();
+  vi.mocked(importVrmModel).mockReturnValueOnce(pending.promise);
+  await render("model");
+  await click("VRM");
+  await click("settings.model.vrm.import");
+  expect(save().disabled).toBe(true);
+  await render("model", yuki.id, "beta");
+  expect(save().disabled).toBe(false);
+  await render("model");
+  await act(async () => pending.resolve(aki));
+  expect(button("Live2D").getAttribute("aria-pressed")).toBe("true");
+  await act(async () => save().click());
+  expect(saveRuntime).not.toHaveBeenCalled();
+});
+
+it("confirms VRM deletion, preserves an in-use file and removes only the unbound copy", async () => {
+  vi.mocked(listVrmModels).mockResolvedValue([aki, yuki]);
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(true).mockReturnValueOnce(false);
+  vi.mocked(deleteVrmModel).mockRejectedValueOnce({ code: "Validation", message: "vrm_model_in_use" });
+  await render("model", aki.id);
+  const remove = (index: number) => act(async () =>
+    host.querySelectorAll<HTMLButtonElement>('[aria-label="settings.model.vrm.delete"]')[index].click());
+  await remove(0);
+  expect(deleteVrmModel).not.toHaveBeenCalled();
+  await remove(0);
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain("settings.model.vrm.inUse");
+  const card = (name: string) => [...host.querySelectorAll("button")].find(el => el.textContent?.startsWith(name))!;
+  await act(async () => card(yuki.name).click());
+  await remove(1);
+  expect(confirm).toHaveBeenCalledTimes(3);
+  expect(deleteVrmModel).toHaveBeenLastCalledWith(yuki.id);
+  expect(host.textContent).toContain(aki.name);
+  expect(card(aki.name).getAttribute("aria-pressed")).toBe("true");
+  expect(host.textContent).not.toContain(yuki.name);
+  await act(async () => save().click());
+  expect(saveRuntime).not.toHaveBeenCalled();
 });
 
 it("falls back from a community-only tab and saves display changes without touching community data", async () => {

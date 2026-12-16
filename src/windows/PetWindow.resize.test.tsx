@@ -10,7 +10,7 @@ import type { Live2DViewerProps } from "@/features/live2d/Live2DViewer";
 import { APP_SETTING_KEYS } from "@/lib/app-settings";
 import * as distributionModule from "@/lib/distribution";
 import { BUILTIN_LIVE2D_MODEL_PATH } from "@/features/live2d/live2d-model-url";
-import type { PetConfig_Serialize } from "@/lib/generated/ipc";
+import { DEFAULT_VRM_MODEL_ID, type PetConfig_Serialize } from "@/lib/generated/ipc";
 import PetWindow from "./PetWindow";
 
 const win = vi.hoisted(() => ({
@@ -25,6 +25,11 @@ vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => win, Physical
 vi.mock("@tauri-apps/api/core", async original => ({ ...await original<typeof import("@tauri-apps/api/core")>(), invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}), emit: vi.fn(async () => {}) }));
 vi.mock("../features/live2d/Live2DViewerLoader", () => ({ default: (props: Live2DViewerProps) => { viewer = props; return null; } }));
+vi.mock("../features/vrm/VrmViewer", () => ({
+    default: ({ modelId, onLoadError }: { modelId: string; onLoadError: (error: Error) => void }) =>
+        <button data-vrm={modelId} onClick={() => onLoadError(new Error("missing"))} />,
+}));
+vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock("../core/services", () => ({ ttsService: { init: vi.fn(), cleanup: vi.fn() } }));
 vi.mock("../features/pet/usePetChat", () => ({ usePetChat: () => ({ isStreaming: false, sendMessage: vi.fn() }) }));
 
@@ -77,6 +82,44 @@ const savedModel = (modelPath: string, revision = 1) => ({
     revision, runtime: { live2d_model: { source: "library", model_id: modelPath } },
 });
 
+it.each(["steam", "community"] as const)("restores, repairs and switches a %s pet VRM", async channel => {
+    const steam = channel === "steam";
+    const policy = vi.spyOn(distributionModule, "distribution", "get").mockReturnValue({
+        channel, allowCustomLive2d: !steam, allowJailbreak: !steam, restrictExplicitContent: steam,
+    });
+    const id = "a".repeat(64);
+    const mock = vi.mocked(invoke).getMockImplementation()!;
+    vi.mocked(invoke).mockImplementation((command, ...rest) => command === "get_committed_character_runtime"
+        ? Promise.resolve({ revision: 1, runtime: { vrm_model: id } }) : mock(command, ...rest));
+    const broadcast = async (event: string, payload: unknown) => {
+        const listener = vi.mocked(listen).mock.calls.find(([name]) => name === event)![1];
+        await act(async () => listener({ event, payload, id: 2 }));
+    };
+    try {
+        await act(async () => root.render(<PetWindow />));
+        const vrm = () => container.querySelector<HTMLButtonElement>("[data-vrm]");
+        expect(vrm()?.dataset.vrm).toBe(id);
+        await act(async () => vrm()!.click());
+        expect(vrm()?.dataset.vrm).toBe(DEFAULT_VRM_MODEL_ID);
+        expect(container.querySelector('[role="status"]')).toBeTruthy();
+        await broadcast("vrm-model-imported", "b".repeat(64));
+        expect(vrm()?.dataset.vrm).toBe(DEFAULT_VRM_MODEL_ID);
+        await broadcast("vrm-model-imported", id);
+        expect(vrm()?.dataset.vrm).toBe(id);
+        expect(container.querySelector('[role="status"]')).toBeNull();
+        await broadcast("character-runtime-committed", { revision: 2, runtime: { vrm_model: DEFAULT_VRM_MODEL_ID } });
+        expect(vrm()?.dataset.vrm).toBe(DEFAULT_VRM_MODEL_ID);
+        await act(async () => vrm()!.click());
+        expect(vrm()).toBeNull();
+        expect(viewer.modelPath).toBe(BUILTIN_LIVE2D_MODEL_PATH);
+        await broadcast("character-runtime-committed", savedModel("custom/face.model3.json", 3));
+        expect(vrm()).toBeNull();
+        expect(viewer.modelPath).toBe(steam ? BUILTIN_LIVE2D_MODEL_PATH : "custom/face.model3.json");
+    } finally {
+        policy.mockRestore();
+    }
+});
+
 it("keeps a saved community model untouched when the Steam pet opens", async () => {
     const policy = vi.spyOn(distributionModule, "distribution", "get").mockReturnValue({
         channel: "steam", allowCustomLive2d: false, allowJailbreak: false, restrictExplicitContent: true,
@@ -87,7 +130,7 @@ it("keeps a saved community model untouched when the Steam pet opens", async () 
         await act(async () => root.render(<PetWindow />));
         expect(viewer.modelPath).toBe(BUILTIN_LIVE2D_MODEL_PATH);
         expect(viewer.modelSource).toBe("builtin");
-        expect(vi.mocked(invoke).mock.calls.some(([name]) => name === "get_committed_character_runtime")).toBe(false);
+        expect(vi.mocked(invoke).mock.calls.some(([name]) => name === "get_committed_character_runtime")).toBe(true);
         expect(vi.mocked(listen).mock.calls.some(([name]) => name === "live2d-model-selection-updated")).toBe(false);
         expect(localStorage.getItem(APP_SETTING_KEYS.customModelPath)).toBe(path);
     } finally {

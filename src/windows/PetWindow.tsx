@@ -25,15 +25,24 @@ export default function PetWindow() {
     const currentWindow = currentWindowRef.current;
 
     const [model, setModelSelection] = useState<AvatarModel>();
+    const [selectionReady, setSelectionReady] = useState(false);
 
     // Subscribe before recovering the initial snapshot so we cannot miss a
     // model change while this auxiliary window is starting.
     useEffect(() => {
-        if (!distribution.allowCustomLive2d) return;
         let disposed = false;
         let modelUpdateRevision = 0;
         let lastCommittedRevision: number | null = null;
         const applyCommittedSelection = (committed: Awaited<ReturnType<typeof getCommittedCharacterRuntime>>) => {
+            const vrmModel = committed?.runtime.vrm_model;
+            if (vrmModel) {
+                setModelSelection({ kind: "vrm", id: vrmModel });
+                return;
+            }
+            if (!distribution.allowCustomLive2d) {
+                setModelSelection(undefined);
+                return;
+            }
             // Match the main stage's fallback: user model choices survive a
             // character without a model, unlike the previous package's assets.
             const modelPath = readStringSetting(APP_SETTING_KEYS.customModelPath, "") || null;
@@ -48,9 +57,10 @@ export default function PetWindow() {
             });
         };
         const registrations = [
-            events.live2dModelSelectionUpdated.listen((event) => {
+            ...(distribution.allowCustomLive2d ? [events.live2dModelSelectionUpdated.listen((event) => {
                 if (disposed) return;
                 modelUpdateRevision++;
+                setSelectionReady(true);
                 lastCommittedRevision = null; // Display selections can precede their commit.
                 setModelSelection({
                     kind: "live2d",
@@ -58,10 +68,11 @@ export default function PetWindow() {
                     url: event.payload.modelUrl,
                     source: event.payload.modelSource ?? (event.payload.customModelPath ? "user" : "builtin"),
                 });
-            }),
+            })] : []),
             events.characterRuntimeCommitted.listen((event) => {
                 if (disposed) return;
                 modelUpdateRevision++;
+                setSelectionReady(true);
                 lastCommittedRevision = event.payload.revision;
                 applyCommittedSelection(event.payload);
             }),
@@ -81,6 +92,8 @@ export default function PetWindow() {
             }
         }).catch(error => {
             if (!disposed) console.warn("[PetWindow] failed to recover committed character runtime", error);
+        }).finally(() => {
+            if (!disposed) setSelectionReady(true);
         });
 
         return () => {
@@ -640,7 +653,7 @@ export default function PetWindow() {
 
             {/* Wait for the saved scale before mounting the avatar. */}
             <div style={{ position: "absolute", inset: 0, pointerEvents: isDragMode ? "none" : "auto" }}>
-                {configLoaded && <AvatarStage
+                {configLoaded && selectionReady && <AvatarStage
                     model={model}
                     backgroundAlpha={0}
                     displayMode="full"

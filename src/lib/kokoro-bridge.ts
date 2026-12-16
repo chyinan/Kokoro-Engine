@@ -615,6 +615,20 @@ export async function onModScriptEvent(
 
 export type Live2dModelInfo = IpcResponse<"listLive2dModels">[number];
 
+export type VrmModelInfo = IpcResponse<"listVrmModels">[number];
+
+export function listVrmModels(): Promise<VrmModelInfo[]> {
+    return withKokoroError(commands.listVrmModels());
+}
+
+export function importVrmModel(path: string): Promise<VrmModelInfo> {
+    return withKokoroError(commands.importVrmModel(path));
+}
+
+export async function deleteVrmModel(id: string): Promise<void> {
+    await withKokoroError(commands.deleteVrmModel(id));
+}
+
 export type Live2dCueBinding = NonNullable<Live2dModelProfile["cue_map"][string]>;
 
 export { BUILTIN_LIVE2D_MODEL_PATH } from "../features/live2d/live2d-model-url";

@@ -12,7 +12,7 @@ export const commands = {
 	/**  Returns the current system status including active modules. */
 	getSystemStatus: (options?: InvokeOptions) => __TAURI_INVOKE<SystemStatus>("get_system_status", undefined, options),
 	setWindowSize: (width: number, height: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_window_size", { width, height }, options),
-	/**  Returns the current character state for Live2D sync. */
+	/**  Returns the current character state for avatar sync. */
 	getCharacterState: (options?: InvokeOptions) => __TAURI_INVOKE<CharacterState>("get_character_state", undefined, options),
 	playCue: (cue: string, options?: InvokeOptions) => __TAURI_INVOKE<CharacterState>("play_cue", { cue }, options),
 	/**
@@ -93,6 +93,9 @@ export const commands = {
 	getLive2dModelProfile: (modelPath: string, options?: InvokeOptions) => __TAURI_INVOKE<Response<Live2dModelProfile_Serialize>>("get_live2d_model_profile", { modelPath }, options),
 	saveLive2dModelProfile: (profile: Live2dModelProfile_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<Response<Live2dModelProfile_Serialize>>("save_live2d_model_profile", { profile }, options),
 	setActiveLive2dModel: (modelPath: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_active_live2d_model", { modelPath }, options),
+	importVrmModel: (path: string, options?: InvokeOptions) => __TAURI_INVOKE<VrmModelInfo_Serialize>("import_vrm_model", { path }, options),
+	listVrmModels: (options?: InvokeOptions) => __TAURI_INVOKE<VrmModelInfo_Serialize[]>("list_vrm_models", undefined, options),
+	deleteVrmModel: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_vrm_model", { id }, options),
 	generateImage: (prompt: string, providerId: string | null, params: ImageGenParams_Deserialize | null, options?: InvokeOptions) => __TAURI_INVOKE<ImageGenResult>("generate_image", { prompt, providerId, params }, options),
 	getImagegenConfig: (options?: InvokeOptions) => __TAURI_INVOKE<Response<ImageGenSystemConfig_Serialize>>("get_imagegen_config", undefined, options),
 	saveImagegenConfig: (config: ImageGenSystemConfig_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<null>("save_imagegen_config", { config }, options),
@@ -291,7 +294,11 @@ export const events = {
 	visionObservation: makeEvent<VisionObservationEvent, VisionObservationEvent>("vision-observation"),
 	visionStatus: makeEvent<VisionStatusChanged, VisionStatusChanged>("vision-status"),
 	voiceInterruptStt: makeEvent<VoiceInterruptStt, VoiceInterruptStt>("voice-interrupt-stt"),
+	vrmModelImported: makeEvent<VrmModelImported, VrmModelImported>("vrm-model-imported"),
 };
+
+/* Constants */
+export const DEFAULT_VRM_MODEL_ID = "2e4376ea9caf18e86ee3bc630669bcc7b63c8b7211b00eb965d54c5b6aeeb040" as const;
 
 /* Types */
 /**  Metadata for a registered action (returned to frontend / LLM prompt). */
@@ -398,6 +405,7 @@ export type BackendRuntimeSnapshot_Deserialize = {
 	proactive_enabled: boolean,
 	current_conversation_id?: string | null,
 	live2d_model?: PackageAssetReference | null,
+	vrm_model?: string | null,
 	background?: PackageAssetReference | null,
 	cue_profile?: PackageAssetReference | null,
 	tts: ResolvedTts_Deserialize,
@@ -412,6 +420,7 @@ export type BackendRuntimeSnapshot_Serialize = {
 	proactive_enabled: boolean,
 	current_conversation_id: string | null,
 	live2d_model: PackageAssetReference | null,
+	vrm_model?: string,
 	background: PackageAssetReference | null,
 	cue_profile: PackageAssetReference | null,
 	tts: ResolvedTts_Serialize,
@@ -658,6 +667,8 @@ export type CharacterRuntimeProfile = CharacterRuntimeProfile_Serialize | Charac
 
 export type CharacterRuntimeProfile_Deserialize = {
 	live2d_model?: string | null,
+	/**  A content ID in the local VRM library. Live2D remains the fallback. */
+	vrm_model?: string | null,
 	background?: string | null,
 	cue_profile?: string | null,
 	tts?: CharacterTtsProfile_Deserialize | null,
@@ -667,6 +678,8 @@ export type CharacterRuntimeProfile_Deserialize = {
 
 export type CharacterRuntimeProfile_Serialize = {
 	live2d_model: string | null,
+	/**  A content ID in the local VRM library. Live2D remains the fallback. */
+	vrm_model?: string,
 	background: string | null,
 	cue_profile: string | null,
 	tts: CharacterTtsProfile_Serialize | null,
@@ -3469,6 +3482,23 @@ export type VoiceProfile_Serialize = {
 	engine: TtsEngine,
 	provider_id: string,
 	extra_params: { [key in string]: string },
+};
+
+export type VrmModelImported = string;
+
+export type VrmModelInfo = VrmModelInfo_Serialize | VrmModelInfo_Deserialize;
+
+export type VrmModelInfo_Deserialize = {
+	id: string,
+	name: string,
+	version: string,
+};
+
+export type VrmModelInfo_Serialize = {
+	id: string,
+	name: string,
+	version: string,
+	built_in?: boolean,
 };
 
 export type WebhookBotConfig = WebhookBotConfig_Serialize | WebhookBotConfig_Deserialize;

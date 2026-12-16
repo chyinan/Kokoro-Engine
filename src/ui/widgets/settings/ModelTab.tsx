@@ -7,6 +7,8 @@ import { open, save } from "@tauri-apps/plugin-dialog";
 import { labelClasses } from "../../styles/settings-primitives";
 import { Select } from "@/components/ui/select";
 import { distribution } from "@/lib/distribution";
+import { DEFAULT_VRM_MODEL_ID } from "@/lib/generated/ipc";
+import VrmModelPicker from "./VrmModelPicker";
 import {
     importLive2dZip,
     importLive2dFolder,
@@ -21,7 +23,8 @@ import {
     BUILTIN_LIVE2D_MODEL_PATH,
 } from "../../../lib/kokoro-bridge";
 import type { Live2dCueBinding, Live2dModelInfo, Live2dModelProfile } from "../../../lib/kokoro-bridge";
-import type { Live2DDisplayMode } from "../../../features/live2d/Live2DViewer";
+import type { AvatarDisplayMode } from "@/features/avatar/AvatarStage";
+import type { VrmQuality } from "@/features/vrm/vrm-quality";
 
 const INTERACTION_GESTURES = [
     { value: "tap" },
@@ -80,22 +83,219 @@ const parseInteractionSemanticKey = (key: string) => {
 };
 
 export interface ModelTabProps {
-    displayMode: Live2DDisplayMode;
-    onDisplayModeChange: (mode: Live2DDisplayMode) => void;
+    displayMode: AvatarDisplayMode;
+    onDisplayModeChange: (mode: AvatarDisplayMode) => void;
     customModelPath: string | null;
     onCustomModelPathChange: (path: string | null) => void;
+    vrmModel?: string | null;
+    vrmQuality?: VrmQuality;
+    onVrmQualityChange?: (quality: VrmQuality) => void;
+    savedVrmModel?: string | null;
+    onVrmModelChange?: (id: string | null) => void;
+    onVrmBusyChange?: (busy: boolean) => void;
     gazeTracking?: boolean;
     onGazeTrackingChange?: (enabled: boolean) => void;
     renderFps: number;
     onRenderFpsChange: (fps: number) => void;
 }
 
-export default function ModelTab({
+export default function ModelTab(props: ModelTabProps) {
+    const { vrmModel = null, onVrmModelChange, onVrmBusyChange, vrmQuality, onVrmQualityChange } = props;
+    const { t } = useTranslation();
+    const lastVrm = useRef<string | null>(null);
+    const showVrm = vrmModel !== null;
+
+    const switchModelType = (vrm: boolean) => {
+        if (vrm === showVrm) return;
+        if (!vrm) lastVrm.current = vrmModel;
+        // The built-in ID is available even before an asynchronous library scan finishes.
+        onVrmModelChange?.(vrm ? lastVrm.current ?? DEFAULT_VRM_MODEL_ID : null);
+    };
+
+    return (
+        <div className="space-y-5">
+            {onVrmModelChange && (
+                <div role="group" aria-label={t("settings.model.type")}
+                    className="grid grid-cols-2 gap-1 rounded-lg border border-[var(--color-border)] bg-black/10 p-1">
+                    {(["Live2D", "VRM"] as const).map(format => {
+                        const active = showVrm === (format === "VRM");
+                        return (
+                            <button key={format} type="button" aria-pressed={active}
+                                onClick={() => switchModelType(format === "VRM")}
+                                className={clsx(
+                                    "rounded-md py-2 text-sm font-medium transition-colors",
+                                    active ? "bg-[var(--color-accent-subtle)] text-[var(--color-accent)]"
+                                        : "text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)]"
+                                )}>
+                                {format}
+                            </button>
+                        );
+                    })}
+                </div>
+            )}
+            {showVrm && onVrmModelChange && (
+                <VrmModelPicker
+                    selectedId={vrmModel}
+                    onSelect={id => onVrmModelChange(id ?? props.savedVrmModel ?? DEFAULT_VRM_MODEL_ID)}
+                    onBusyChange={onVrmBusyChange}
+                />
+            )}
+            {showVrm && vrmQuality && onVrmQualityChange && (
+                <fieldset>
+                    <legend className={labelClasses}>{t("settings.model.vrm_quality.label")}</legend>
+                    <div className="grid grid-cols-3 gap-2">
+                        {(["eco", "standard", "high"] as const).map(quality => (
+                            <button
+                                type="button"
+                                key={quality}
+                                data-vrm-quality-option={quality}
+                                aria-pressed={vrmQuality === quality}
+                                onClick={() => onVrmQualityChange(quality)}
+                                className={clsx(
+                                    "rounded-lg border px-2 py-2 text-sm font-medium transition-colors",
+                                    vrmQuality === quality
+                                        ? "border-[var(--color-accent)]/40 bg-[var(--color-accent-subtle)] text-[var(--color-accent)]"
+                                        : "border-[var(--color-border)] text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)]"
+                                )}
+                            >
+                                {t(`settings.model.vrm_quality.${quality}`)}
+                            </button>
+                        ))}
+                    </div>
+                    <p className="mt-2 text-xs text-[var(--color-text-muted)]" aria-live="polite">
+                        {t(`settings.model.vrm_quality.${vrmQuality}_desc`)}
+                    </p>
+                </fieldset>
+            )}
+            <ModelDisplayControls {...props} />
+            {!showVrm && <Live2DModelEditor {...props} />}
+        </div>
+    );
+}
+
+function ModelDisplayControls({
     displayMode, onDisplayModeChange,
-    customModelPath, onCustomModelPathChange,
     gazeTracking = true, onGazeTrackingChange,
     renderFps, onRenderFpsChange,
 }: ModelTabProps) {
+    const { t } = useTranslation();
+    const displayModes = [
+        { mode: "full", label: t("settings.model.display_mode.full"), desc: t("settings.model.display_mode.full_desc") },
+        { mode: "upper-thigh", label: t("settings.model.display_mode.upper_thigh"), desc: t("settings.model.display_mode.upper_thigh_desc") },
+        { mode: "upper", label: t("settings.model.display_mode.upper"), desc: t("settings.model.display_mode.upper_desc") },
+    ] as const;
+
+    const renderFpsPreset = renderFps === 30 || renderFps === 60 || renderFps === 0
+        ? String(renderFps)
+        : "custom";
+
+    const handleRenderFpsPresetChange = (value: string) => {
+        if (value === "custom") {
+            onRenderFpsChange(renderFps > 0 && renderFps !== 30 && renderFps !== 60 ? renderFps : 45);
+            return;
+        }
+
+        onRenderFpsChange(Number(value));
+    };
+
+    const handleCustomRenderFpsChange = (value: string) => {
+        const parsed = Number.parseInt(value, 10);
+        onRenderFpsChange(Number.isFinite(parsed) && parsed > 0 ? parsed : 1);
+    };
+
+    return (
+        <div className="space-y-5">
+            <div>
+                <label className={labelClasses}>{t("settings.model.display_mode.label")}</label>
+                <p className="text-xs text-[var(--color-text-muted)] mb-3">
+                    {t("settings.model.display_mode.desc")}
+                </p>
+                <div className="grid grid-cols-3 gap-3">
+                    {displayModes.map(({ mode, label, desc }) => (
+                        <motion.button
+                            key={mode}
+                            whileHover={{ scale: 1.02 }}
+                            whileTap={{ scale: 0.97 }}
+                            onClick={() => onDisplayModeChange(mode)}
+                            className={clsx(
+                                "flex flex-col items-center gap-2 p-4 rounded-xl border text-center transition-colors",
+                                displayMode === mode
+                                    ? "bg-[var(--color-accent-subtle)] border-[var(--color-accent)]/40 text-[var(--color-accent)]"
+                                    : "border-[var(--color-border)] text-[var(--color-text-muted)] hover:text-[var(--color-text-secondary)] hover:border-[var(--color-text-muted)]"
+                            )}
+                        >
+                            {/* Visual indicator */}
+                            <div className="h-14 flex items-center justify-center">
+                                <div className={clsx(
+                                    "w-8 rounded-sm border-2 transition-colors",
+                                    displayMode === mode ? "border-[var(--color-accent)]" : "border-[var(--color-border)]",
+                                    mode === "full" ? "h-14" : mode === "upper-thigh" ? "h-10" : "h-7"
+                                )} />
+                            </div>
+                            <span className="text-sm font-heading font-semibold tracking-wider uppercase">{label}</span>
+                            <span className="text-[10px] text-[var(--color-text-muted)]">{desc}</span>
+                        </motion.button>
+                    ))}
+                </div>
+            </div>
+
+            {/* Gaze Tracking Toggle */}
+            <div className="flex items-center justify-between py-3 px-1">
+                <div>
+                    <label className={labelClasses}>{t("settings.model.gaze_tracking.label")}</label>
+                    <p className="text-xs text-[var(--color-text-muted)] mt-0.5">
+                        {t("settings.model.gaze_tracking.desc")}
+                    </p>
+                </div>
+                <button
+                    onClick={() => onGazeTrackingChange?.(!gazeTracking)}
+                    className={clsx(
+                        "relative w-10 h-5 rounded-full transition-colors flex-shrink-0 ml-4",
+                        gazeTracking
+                            ? "bg-[var(--color-accent)]"
+                            : "bg-[var(--color-border)]"
+                    )}
+                    role="switch"
+                    aria-checked={gazeTracking}
+                    aria-label={t("settings.model.gaze_tracking.label")}
+                >
+                    <span className={clsx(
+                        "absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white transition-transform",
+                        gazeTracking && "translate-x-5"
+                    )} />
+                </button>
+            </div>
+
+            <div>
+                <label className={labelClasses}>{t("settings.model.render_fps.label")}</label>
+                <div className="mt-3 flex items-center gap-3">
+                    <Select
+                        value={renderFpsPreset}
+                        onChange={handleRenderFpsPresetChange}
+                        options={[
+                            { value: "30", label: t("settings.model.render_fps.options.fps_30") },
+                            { value: "60", label: t("settings.model.render_fps.options.fps_60") },
+                            { value: "0", label: t("settings.model.render_fps.options.unlimited") },
+                            { value: "custom", label: t("settings.model.render_fps.options.custom") },
+                        ]}
+                    />
+                    {renderFpsPreset === "custom" && (
+                        <input
+                            type="number"
+                            min={1}
+                            step={1}
+                            value={renderFps}
+                            onChange={(e) => handleCustomRenderFpsChange(e.target.value)}
+                            className="w-28 rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-surface-soft)] px-3 py-2 text-sm text-[var(--color-text-primary)] outline-none [&::-webkit-outer-spin-button]:hidden [&::-webkit-inner-spin-button]:hidden [&]:[-moz-appearance:textfield]"
+                        />
+                    )}
+                </div>
+            </div>
+        </div>
+    );
+}
+
+function Live2DModelEditor({ customModelPath, onCustomModelPathChange }: ModelTabProps) {
     const { t } = useTranslation();
     const interactionGestureLabel = (value: string) => t(`settings.model.mapping.gestures.${value === "*" ? "any" : value}`);
     const interactionAreaLabel = (value: string) => {
@@ -205,6 +405,8 @@ export default function ModelTab({
     };
 
     const handleImportModel = async () => {
+        const revision = profileRevision.current;
+        setIsImporting(true);
         try {
             const selected = await open({
                 multiple: false,
@@ -213,36 +415,16 @@ export default function ModelTab({
                     { name: 'Live2D Model', extensions: ['model3.json'] },
                 ]
             });
-
-            if (selected && typeof selected === 'string') {
-                if (selected.toLowerCase().endsWith('.zip')) {
-                    setIsImporting(true);
-                    try {
-                        const modelPath = await importLive2dZip(selected);
-                        onCustomModelPathChange(modelPath);
-                        // Refresh model list after import
-                        await fetchModels();
-                    } catch (e) {
-                        console.error("Failed to import Live2D zip:", e);
-                    } finally {
-                        setIsImporting(false);
-                    }
-                } else {
-                    // .model3.json selected — copy the folder into app data
-                    setIsImporting(true);
-                    try {
-                        const modelPath = await importLive2dFolder(selected);
-                        onCustomModelPathChange(modelPath);
-                        await fetchModels();
-                    } catch (e) {
-                        console.error("Failed to import Live2D folder:", e);
-                    } finally {
-                        setIsImporting(false);
-                    }
-                }
-            }
-        } catch (err) {
-            console.error("Failed to open file dialog:", err);
+            if (!selected || revision !== profileRevision.current) return;
+            const importModel = selected.toLowerCase().endsWith(".zip") ? importLive2dZip : importLive2dFolder;
+            const modelPath = await importModel(selected);
+            // A character or renderer change invalidates the old editor.
+            if (revision === profileRevision.current) onCustomModelPathChange(modelPath);
+            await fetchModels();
+        } catch (error) {
+            console.error("Failed to import Live2D model:", error);
+        } finally {
+            setIsImporting(false);
         }
     };
 
@@ -300,7 +482,7 @@ export default function ModelTab({
     };
 
     const isSelected = (path: string | null) => {
-        return customModelPath === path;
+        return effectiveModelPath === (path ?? BUILTIN_LIVE2D_MODEL_PATH);
     };
 
     const handleSaveCue = async () => {
@@ -392,30 +574,6 @@ export default function ModelTab({
         await persistProfile({ ...modelProfile, semantic_cue_map: nextMap });
     };
 
-    const displayModes = [
-        { mode: "full" as Live2DDisplayMode, label: t("settings.model.display_mode.full"), desc: t("settings.model.display_mode.full_desc") },
-        { mode: "upper-thigh" as Live2DDisplayMode, label: t("settings.model.display_mode.upper_thigh"), desc: t("settings.model.display_mode.upper_thigh_desc") },
-        { mode: "upper" as Live2DDisplayMode, label: t("settings.model.display_mode.upper"), desc: t("settings.model.display_mode.upper_desc") },
-    ];
-
-    const renderFpsPreset = renderFps === 30 || renderFps === 60 || renderFps === 0
-        ? String(renderFps)
-        : "custom";
-
-    const handleRenderFpsPresetChange = (value: string) => {
-        if (value === "custom") {
-            onRenderFpsChange(renderFps > 0 && renderFps !== 30 && renderFps !== 60 ? renderFps : 45);
-            return;
-        }
-
-        onRenderFpsChange(Number(value));
-    };
-
-    const handleCustomRenderFpsChange = (value: string) => {
-        const parsed = Number.parseInt(value, 10);
-        onRenderFpsChange(Number.isFinite(parsed) && parsed > 0 ? parsed : 1);
-    };
-
     const interactionEntries = modelProfile
         ? Object.entries(modelProfile.semantic_cue_map).filter(([key]) => key.startsWith("interaction:"))
         : [];
@@ -440,93 +598,6 @@ export default function ModelTab({
 
     return (
         <div className="space-y-5">
-            <div>
-                <label className={labelClasses}>{t("settings.model.display_mode.label")}</label>
-                <p className="text-xs text-[var(--color-text-muted)] mb-3">
-                    {t("settings.model.display_mode.desc")}
-                </p>
-                <div className="grid grid-cols-3 gap-3">
-                    {displayModes.map(({ mode, label, desc }) => (
-                        <motion.button
-                            key={mode}
-                            whileHover={{ scale: 1.02 }}
-                            whileTap={{ scale: 0.97 }}
-                            onClick={() => onDisplayModeChange(mode)}
-                            className={clsx(
-                                "flex flex-col items-center gap-2 p-4 rounded-xl border text-center transition-colors",
-                                displayMode === mode
-                                    ? "bg-[var(--color-accent-subtle)] border-[var(--color-accent)]/40 text-[var(--color-accent)]"
-                                    : "border-[var(--color-border)] text-[var(--color-text-muted)] hover:text-[var(--color-text-secondary)] hover:border-[var(--color-text-muted)]"
-                            )}
-                        >
-                            {/* Visual indicator */}
-                            <div className="h-14 flex items-center justify-center">
-                                <div className={clsx(
-                                    "w-8 rounded-sm border-2 transition-colors",
-                                    displayMode === mode ? "border-[var(--color-accent)]" : "border-[var(--color-border)]",
-                                    mode === "full" ? "h-14" : mode === "upper-thigh" ? "h-10" : "h-7"
-                                )} />
-                            </div>
-                            <span className="text-sm font-heading font-semibold tracking-wider uppercase">{label}</span>
-                            <span className="text-[10px] text-[var(--color-text-muted)]">{desc}</span>
-                        </motion.button>
-                    ))}
-                </div>
-            </div>
-
-            {/* Gaze Tracking Toggle */}
-            <div className="flex items-center justify-between py-3 px-1">
-                <div>
-                    <label className={labelClasses}>{t("settings.model.gaze_tracking.label")}</label>
-                    <p className="text-xs text-[var(--color-text-muted)] mt-0.5">
-                        {t("settings.model.gaze_tracking.desc")}
-                    </p>
-                </div>
-                <button
-                    onClick={() => onGazeTrackingChange?.(!gazeTracking)}
-                    className={clsx(
-                        "relative w-10 h-5 rounded-full transition-colors flex-shrink-0 ml-4",
-                        gazeTracking
-                            ? "bg-[var(--color-accent)]"
-                            : "bg-[var(--color-border)]"
-                    )}
-                    role="switch"
-                    aria-checked={gazeTracking}
-                    aria-label={t("settings.model.gaze_tracking.label")}
-                >
-                    <span className={clsx(
-                        "absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white transition-transform",
-                        gazeTracking && "translate-x-5"
-                    )} />
-                </button>
-            </div>
-
-            <div>
-                <label className={labelClasses}>{t("settings.model.render_fps.label")}</label>
-                <div className="mt-3 flex items-center gap-3">
-                    <Select
-                        value={renderFpsPreset}
-                        onChange={handleRenderFpsPresetChange}
-                        options={[
-                            { value: "30", label: t("settings.model.render_fps.options.fps_30") },
-                            { value: "60", label: t("settings.model.render_fps.options.fps_60") },
-                            { value: "0", label: t("settings.model.render_fps.options.unlimited") },
-                            { value: "custom", label: t("settings.model.render_fps.options.custom") },
-                        ]}
-                    />
-                    {renderFpsPreset === "custom" && (
-                        <input
-                            type="number"
-                            min={1}
-                            step={1}
-                            value={renderFps}
-                            onChange={(e) => handleCustomRenderFpsChange(e.target.value)}
-                            className="w-28 rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-surface-soft)] px-3 py-2 text-sm text-[var(--color-text-primary)] outline-none [&::-webkit-outer-spin-button]:hidden [&::-webkit-inner-spin-button]:hidden [&]:[-moz-appearance:textfield]"
-                        />
-                    )}
-                </div>
-            </div>
-
             {/* Model List Section */}
             {distribution.allowCustomLive2d && <div>
                 <div className="flex items-center justify-between mb-2">

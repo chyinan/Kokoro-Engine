@@ -73,6 +73,11 @@ export default defineConfig(async ({ mode }) => ({
       },
       output: {
         entryFileNames: 'assets/[name]-[hash].js',
+        // Keep both halves of Three.js behind the VRM viewer's lazy import.
+        manualChunks(id) {
+          if (id.endsWith("/three/build/three.core.js")) return "three-core";
+          if (id.endsWith("/three/build/three.module.js")) return "three-webgl";
+        },
       },
     },
   },
