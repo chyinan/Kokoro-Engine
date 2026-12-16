@@ -530,6 +530,7 @@ describe("SettingsPanel persona lifecycle and isolation", () => {
     onRenderFpsChange: (fps: number) => Promise<void> = vi.fn(),
     isOpen = true,
     vrmModel: string | null = null,
+    renderFps = 60,
   ) {
     const write = vi.fn(async () => undefined);
     vi.mocked(invoke).mockImplementation(async (name, args) => {
@@ -543,14 +544,14 @@ describe("SettingsPanel persona lifecycle and isolation", () => {
       isOpen, onClose: vi.fn(), activeTab: "model", vrmModel,
       backgroundControls: { ...dummyBackgroundControls(), config: DEFAULT_BACKGROUND_CONFIG },
       displayMode: "full", onDisplayModeChange: vi.fn(), customModelPath: initial,
-      onCustomModelChange: vi.fn(), renderFps: 60, onRenderFpsChange,
+      onCustomModelChange: vi.fn(), renderFps, onRenderFpsChange,
       onActivateCharacter: vi.fn(), onCharacterRuntimeChange: write,
     })));
     return write;
   }
 
-  async function chooseFps(optionKey: string) {
-    await clickBotButton("settings.model.render_fps.options.fps_60");
+  async function chooseFps(optionKey: string, currentKey = "fps_60") {
+    await clickBotButton(`settings.model.render_fps.options.${currentKey}`);
     const option = Array.from(document.querySelectorAll<HTMLSpanElement>("#select-portal-root span"))
       .find(span => span.textContent === `settings.model.render_fps.options.${optionKey}`)!;
     await act(async () => option.click());
@@ -645,6 +646,46 @@ describe("SettingsPanel persona lifecycle and isolation", () => {
     await act(async () => card(beta.name).click());
     await saveSettings();
     expect(write).toHaveBeenLastCalledWith({ live2dModel: beta.path });
+  });
+
+  it("follows a late persisted FPS without treating it as an edit", async () => {
+    const persist = vi.fn(async (_fps: number) => {});
+    const show = (fps: number) => openModels(anna.path, async () => [anna], persist, true, null, fps);
+    await show(60);
+    await show(45);
+    expect(container.querySelector<HTMLInputElement>('input[type="number"]')?.value).toBe("45");
+    await saveSettings();
+    expect(persist).not.toHaveBeenCalled();
+    await chooseFps("fps_60", "custom");
+    await saveSettings();
+    expect(persist).toHaveBeenCalledExactlyOnceWith(60);
+  });
+
+  it("keeps a new Unlimited selection when the persisted FPS arrives", async () => {
+    const persist = vi.fn(async (_fps: number) => {});
+    await openModels(anna.path, async () => [anna], persist);
+    await chooseFps("unlimited");
+    await openModels(anna.path, async () => [anna], persist, true, null, 45);
+    expect(botButton("settings.model.render_fps.options.unlimited")).toBeDefined();
+    await saveSettings();
+    expect(persist).toHaveBeenCalledExactlyOnceWith(0);
+  });
+
+  it("does not write a startup FPS as part of a save already waiting on a model change", async () => {
+    const persist = vi.fn(async (_fps: number) => {});
+    const show = (fps: number) => openModels(anna.path, async () => [anna, beta], persist, true, null, fps);
+    const applyModel = await show(60);
+    let finish!: (value: undefined) => void;
+    applyModel.mockReturnValueOnce(new Promise<undefined>(resolve => { finish = resolve; }));
+    const chooseBeta = [...container.querySelectorAll("button")].find(el => el.textContent?.startsWith(beta.name))!;
+    await act(async () => chooseBeta.click());
+    await saveSettings();
+    expect(applyModel).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ live2dModel: beta.path }));
+    expect(saveButton().disabled).toBe(true);
+    await show(45);
+    await act(async () => finish(undefined));
+    expect(persist).not.toHaveBeenCalled();
+    expect(container.querySelector<HTMLInputElement>('input[type="number"]')?.value).toBe("45");
   });
 
   it("waits for render FPS persistence and retries only until the write succeeds", async () => {
