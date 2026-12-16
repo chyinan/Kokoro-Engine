@@ -1,6 +1,6 @@
 import { distribution } from "./distribution";
 
-export type ModerationCode = "content_blocked" | "image_moderation_unavailable";
+export type ModerationCode = "content_blocked" | "image_moderation_unavailable" | "text_moderation_unavailable";
 
 /** Normalize command errors and journal snapshots without echoing their payload. */
 export function moderationCode(error: unknown): ModerationCode | undefined {
@@ -13,7 +13,7 @@ export function moderationCode(error: unknown): ModerationCode | undefined {
     : record && "message" in record ? record.message : error;
   if (typeof reason === "string") {
     const token = reason.slice(Math.max(reason.lastIndexOf(":"), reason.lastIndexOf("：")) + 1).trim().toLowerCase();
-    if (token === "content_blocked" || token === "image_moderation_unavailable") return token;
+    if (token === "content_blocked" || token === "image_moderation_unavailable" || token === "text_moderation_unavailable") return token;
   }
   if (code === "ContentBlocked" || code === "CONTENT_BLOCKED") return "content_blocked";
 }

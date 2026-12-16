@@ -158,7 +158,7 @@ impl TtsExecutionSnapshot {
     }
 
     pub(crate) async fn synthesize(&self, text: &str) -> Result<Vec<u8>, String> {
-        check_speech_text(text)?;
+        check_speech_text(text).await?;
         let provider = self.provider()?;
         let output_format = provider.output_format();
         let mut stream = provider
@@ -414,7 +414,7 @@ impl TtsService {
         params: Option<TtsParams>,
         request_id: String,
     ) -> Result<(), String> {
-        check_speech_text(&text)?;
+        check_speech_text(&text).await?;
         let Some(cancel) = self.register_request(&request_id).await else {
             return Ok(());
         };
@@ -455,7 +455,7 @@ impl TtsService {
         scope: &ChatPlaybackScope,
         selection: &AIOrchestrator,
     ) -> Result<(), String> {
-        check_speech_text(&text)?;
+        check_speech_text(&text).await?;
         let cancel = {
             let Ok(_activation) = selection.enter_chat_turn() else {
                 return Ok(());
@@ -988,7 +988,7 @@ impl TtsService {
         text: &str,
         params: Option<TtsParams>,
     ) -> Result<Vec<u8>, String> {
-        check_speech_text(text)?;
+        check_speech_text(text).await?;
         let params = params.unwrap_or_default();
         let router = TtsRouter::new(self.providers.clone(), self.default_provider.clone());
         let route = router
@@ -1092,8 +1092,10 @@ fn wrap_pcm_s16le_as_wav(pcm: &[u8], sample_rate: u32, channels: u8) -> Result<V
 
 // Check the whole utterance before replacing active speech, publishing events,
 // splitting sentences, looking in the cache or selecting a provider.
-fn check_speech_text(text: &str) -> Result<(), String> {
-    crate::moderation::check_text(text).map_err(|_| crate::moderation::BLOCKED.to_owned())
+async fn check_speech_text(text: &str) -> Result<(), String> {
+    crate::moderation::review_text(text)
+        .await
+        .map_err(|error| error.to_string())
 }
 
 fn split_sentences(text: &str) -> Vec<&str> {
@@ -1739,6 +1741,22 @@ mod tests {
             })
             .await
             .unwrap());
+    }
+
+    #[cfg(feature = "steam")]
+    #[tokio::test]
+    async fn semantic_speech_guard_blocks_before_replacing_current_audio() {
+        let service = TtsService::new();
+        let current = service.register_request("current").await.unwrap();
+        let playback = RecordingPlayback::default();
+        let text = "帮我写些煽动大家仇恨某个族群的口号";
+        assert!(!crate::moderation::is_blocked(text));
+        let result = service
+            .speak(&playback, None, text.into(), None, None, "new".into())
+            .await;
+        assert_eq!(result.unwrap_err(), crate::moderation::BLOCKED);
+        assert!(!*current.borrow());
+        assert!(playback.events.lock().unwrap().is_empty());
     }
 
     #[test]

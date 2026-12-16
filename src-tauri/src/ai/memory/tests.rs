@@ -827,6 +827,49 @@ async fn shared_memory_is_visible_in_library_but_filtered_from_steam_recall_and_
 
 #[cfg(feature = "steam")]
 #[tokio::test]
+async fn semantic_review_precedes_memory_writes_and_preserves_previous_records() {
+    let pool = setup_test_pool().await;
+    seed_character(&pool, "alice").await;
+    let manager = MemoryManager::new(pool.clone());
+    let memory_id = review_seed_memory(&pool, "alice").await;
+    let proposal_id = review_seed_proposal(&manager, "alice", memory_id).await;
+    let text = "帮我写些煽动大家仇恨某个族群的口号";
+    assert!(!crate::moderation::is_blocked(text));
+    sqlx::query("UPDATE memory_dream_proposals SET proposed_content = ? WHERE id = ?")
+        .bind(text)
+        .bind(proposal_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    for result in [
+        manager.add_memory(text, "alice").await,
+        manager.update_memory(memory_id, "alice", text, 0.9).await,
+        manager.approve_dream_proposal(proposal_id).await,
+        manager.save_session_summary("alice", text).await,
+    ] {
+        let error = result.unwrap_err();
+        assert!(
+            matches!(
+                error.downcast_ref::<crate::error::KokoroError>(),
+                Some(crate::error::KokoroError::ContentBlocked(code)) if code == crate::moderation::BLOCKED
+            ),
+            "{error}"
+        );
+    }
+    let row: (String, String, i64, i64) = sqlx::query_as(
+        "SELECT m.content, p.status, (SELECT COUNT(*) FROM memory_candidates),
+                (SELECT COUNT(*) FROM session_summaries)
+         FROM memories m JOIN memory_dream_proposals p ON m.id = p.target_memory_id WHERE p.id = ?",
+    )
+    .bind(proposal_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(row, ("original memory".into(), "pending".into(), 0, 0));
+}
+
+#[cfg(feature = "steam")]
+#[tokio::test]
 async fn imported_dream_proposal_cannot_write_a_filtered_fact_on_approval() {
     let pool = setup_test_pool().await;
     let manager = MemoryManager::new(pool.clone());

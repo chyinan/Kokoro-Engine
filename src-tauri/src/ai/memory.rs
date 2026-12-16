@@ -525,6 +525,17 @@ pub fn build_periodic_retrieval_observation(
     }
 }
 
+/// Run model inference before acquiring a write permit or a SQL transaction.
+async fn review_memory_text(
+    text: &str,
+    scope: Option<&crate::chat::ownership::MemoryWriteScope>,
+) -> Result<()> {
+    crate::chat::ownership::until_memory_shutdown(scope, crate::moderation::review_text(text))
+        .await
+        .ok_or_else(|| anyhow::anyhow!("Chat memory task stopped during shutdown"))??;
+    Ok(())
+}
+
 async fn memory_scope_guard(
     scope: Option<&crate::chat::ownership::MemoryWriteScope>,
 ) -> Result<Option<tokio::sync::OwnedRwLockReadGuard<()>>> {
@@ -1034,7 +1045,7 @@ impl MemoryManager {
         }
         // All extraction formats and the manual remember tool converge here.
         // Screen the full payload, including structured tags, before embedding.
-        crate::moderation::check_text(content)?;
+        review_memory_text(content, scope).await?;
         let metadata = infer_memory_metadata(content);
         let storage_probe = metadata.canonical_content.as_deref().unwrap_or(content);
         let hash = canonical_hash(storage_probe);
@@ -1213,7 +1224,7 @@ impl MemoryManager {
         if character_id.trim().is_empty() {
             anyhow::bail!("character_id must not be empty");
         }
-        crate::moderation::check_text(content)?;
+        crate::moderation::review_text(content).await?;
         let embedding = self.embed(content).await?;
         let embedding_bytes: Vec<u8> = bincode::serialize(&embedding)?;
         let clamped = importance.clamp(0.0, 1.0);

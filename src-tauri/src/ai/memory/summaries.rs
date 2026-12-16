@@ -1,9 +1,10 @@
 //! Session summaries and conversation summary scheduling.
 
 use super::{
-    now_ts, ConversationSummaryRecord, ConversationSummaryStatus, ConversationSummaryTask,
-    MemoryManager,
+    memory_scope_guard, now_ts, review_memory_text, ConversationSummaryRecord,
+    ConversationSummaryStatus, ConversationSummaryTask, MemoryManager,
 };
+use crate::chat::ownership::MemoryWriteScope;
 use anyhow::Result;
 use sqlx::Row;
 
@@ -35,16 +36,18 @@ impl MemoryManager {
     }
     /// Save a session summary for a character.
     pub async fn save_session_summary(&self, character_id: &str, summary: &str) -> Result<()> {
-        self.save_session_summary_unlocked(character_id, summary)
+        self.save_session_summary_with_scope(character_id, summary, None)
             .await
     }
 
-    pub(crate) async fn save_session_summary_unlocked(
+    pub(crate) async fn save_session_summary_with_scope(
         &self,
         character_id: &str,
         summary: &str,
+        scope: Option<&MemoryWriteScope>,
     ) -> Result<()> {
-        crate::moderation::check_text(summary)?;
+        review_memory_text(summary, scope).await?;
+        let _commit = memory_scope_guard(scope).await?;
         sqlx::query(
             "INSERT INTO session_summaries (character_id, summary, created_at) VALUES (?, ?, ?)",
         )
@@ -302,11 +305,37 @@ impl MemoryManager {
     }
 
     pub async fn complete_conversation_summary(&self, record_id: i64, summary: &str) -> Result<()> {
-        if let Err(error) = crate::moderation::check_text(summary) {
+        self.finish_conversation_summary(record_id, Ok(summary), None)
+            .await
+    }
+
+    pub(crate) async fn finish_conversation_summary(
+        &self,
+        record_id: i64,
+        result: Result<&str, String>,
+        scope: Option<&MemoryWriteScope>,
+    ) -> Result<()> {
+        let review = match &result {
+            Ok(summary) => review_memory_text(summary, scope).await,
+            Err(_) => Ok(()),
+        };
+        let Ok(_commit) = memory_scope_guard(scope).await else {
+            // Revocation during generation or review must not stall later retries.
+            sqlx::query("DELETE FROM conversation_summaries WHERE id=? AND status='running'")
+                .bind(record_id)
+                .execute(&self.db)
+                .await?;
+            return Ok(());
+        };
+        let summary = match result {
+            Err(error) => return self.fail_conversation_summary(record_id, &error).await,
+            Ok(summary) => summary,
+        };
+        if let Err(error) = review {
             // A rejected generation must release the running slot for later retries.
             self.fail_conversation_summary(record_id, "summary rejected by content policy")
                 .await?;
-            return Err(error.into());
+            return Err(error);
         }
         let now = chrono::Utc::now().timestamp();
         sqlx::query(

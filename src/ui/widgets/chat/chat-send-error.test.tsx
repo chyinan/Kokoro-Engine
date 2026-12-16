@@ -112,14 +112,14 @@ it("keeps an unreviewed Steam draft editable without echoing it or a rejected pa
   }
 });
 
-it("shows a Steam moderation rejection from a recovered turn without replay, save retry or partial output", async () => {
+it.each(["image_moderation_unavailable", "text_moderation_unavailable"])("shows Steam %s on a recovered turn without replay, save retry or partial output", async code => {
   const policy = vi.spyOn(channel, "distribution", "get").mockReturnValue({
     ...channel.distribution, channel: "steam", restrictExplicitContent: true,
   });
   const h = setup(async () => {});
   const failed = {
-    ...turn("blocked-reply", ++revision, "error"), user_message_id: 1, persistence_retryable: true,
-    error_code: "CONTENT_BLOCKED", error: "image_moderation_unavailable", text: "private answer",
+    ...turn(`blocked-reply-${code}`, ++revision, "error"), user_message_id: 1, persistence_retryable: true,
+    error_code: "CONTENT_BLOCKED", error: code, text: "private answer",
   };
   h.show({ ...h.initial, revision, history_revision: revision, turns: [failed],
     messages: [{ id: 1, role: "user", content: "Saved question", created_at: "now", metadata: null }],
@@ -127,7 +127,7 @@ it("shows a Steam moderation rejection from a recovered turn without replay, sav
   try {
     await h.mount();
     expect(h.container.textContent).toContain("Saved question");
-    expect(h.alerts()).toEqual(["chat.errors.image_moderation_unavailable"]);
+    expect(h.alerts()).toEqual([`chat.errors.${code}`]);
     expect(h.container.textContent).not.toContain("private answer");
     expect(h.container.textContent).not.toContain("chat.retry_save");
     expect(h.container.querySelector('[title="chat.actions.retry"]')).toBeNull();

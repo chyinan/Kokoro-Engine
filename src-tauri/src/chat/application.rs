@@ -1122,7 +1122,7 @@ impl ChatService {
         let reviewed_images = tokio::select! {
             biased;
             _ = shutdown.cancelled() => return Err(chat_stopping()),
-            result = content_review::review_media(&request, policy, &self.dependencies) => result?,
+            result = content_review::review_input(&request, policy, &self.dependencies) => result?,
         };
         let runtime = &self.events.runtime;
         let (created, outcome, replay_only) = runtime
@@ -1851,7 +1851,7 @@ async fn execute_chat_with_pending(
             }
         }
         // The transport may have added speech transcription or reloaded an old input.
-        crate::moderation::check_text(&request.message)?;
+        crate::moderation::review_text(&request.message).await?;
         let mut external_turn = None;
         let (
             conversation_id,
@@ -2459,9 +2459,9 @@ async fn execute_chat_with_pending(
 
     if let Some(turn) = external_turn.as_ref() {
         if let Some(reply) = &turn.previous_reply {
-            content_review::review_replay(reply).await?;
+            content_review::review_replay(&request.message, reply).await?;
             let displayed_text = strip_leaked_tags(&reply.text);
-            crate::moderation::check_text(&displayed_text)?;
+            crate::moderation::review_reply(&request.message, &displayed_text).await?;
             if let Some(execution) = &reply.execution {
                 super::follow_up::schedule_external_memory_tasks(
                     policy.source(),
@@ -2573,7 +2573,7 @@ async fn execute_chat_with_pending(
         }
     }
 
-    content_review::review_hook(&before_llm_request_payload, &prompt_messages)?;
+    content_review::review_hook(&before_llm_request_payload, &prompt_messages).await?;
     let (effective_request_message, mut client_messages) =
         apply_before_llm_request_payload(before_llm_request_payload, &prompt_messages)
             .map_err(KokoroError::Chat)?;
@@ -2776,14 +2776,14 @@ async fn execute_chat_with_pending(
                 &mut legacy_image_prompts,
                 &mut output_warnings,
             );
-        content_review::review_calls(&tool_calls)?;
+        content_review::review_calls(&tool_calls).await?;
         crate::moderation::check_text(&cleaned_text)?;
         if let Some(translation) = &translation {
             crate::moderation::check_text(translation)?;
         }
         if let Some(failure) = failure {
             // Includes errors returned before the provider opened the stream.
-            crate::moderation::check_text(&failure.message)?;
+            crate::moderation::review_text(&failure.message).await?;
             let retryable = !dispatched_tools;
             let failure_event = build_chat_error_event(failure.stage, &failure.message, &assistant_turn_id, retryable)
                 .into_failure_event(Some(identity.conversation_id.clone()), Some(assistant_turn_id.clone()), Some(char_id.clone()), None);
@@ -2820,9 +2820,15 @@ async fn execute_chat_with_pending(
         if crate::distribution::RESTRICT_EXPLICIT_CONTENT {
             let visible = strip_leaked_tags(&all_cleaned_text);
             crate::moderation::check_text(&all_cleaned_text)?;
-            crate::moderation::check_text(&visible)?;
-            crate::moderation::check_text(&strip_leaked_tool_results(&all_cleaned_text))?;
-            crate::moderation::check_text(&all_translations.join(" "))?;
+            let review = content_review::review_output(
+                &effective_request_message, &visible, &all_cleaned_text, &all_translations,
+            );
+            tokio::select! {
+                biased;
+                _ = wait_for_cancel_event(&mut cancel_rx) => return Err(KokoroError::Chat(TURN_CANCELLED_BY_USER_MESSAGE.into())),
+                result = review => result?,
+            }
+            memory_scope.ensure_owner_current()?;
             // Release complete, approved rounds. In particular, the user needs
             // the explanation before deciding whether to approve a tool.
             if let Some(delta) = visible.strip_prefix(&reviewed_text).filter(|d| !d.is_empty()) {
@@ -3344,7 +3350,7 @@ async fn execute_chat_with_pending(
             match res {
                 Ok(translation) => {
                     let t = translation.trim().to_string();
-                    if !t.is_empty() && !crate::moderation::is_blocked(&t) {
+                    if !t.is_empty() && crate::moderation::review_reply(&effective_request_message, &t).await.is_ok() {
                         tracing::info!(target: "chat", "[Chat] Fallback translation succeeded ({} chars)", t.len());
                         all_translations.push(t);
                     }

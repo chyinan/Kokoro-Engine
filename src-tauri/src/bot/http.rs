@@ -170,7 +170,10 @@ pub(super) fn bot_error_response(error: &KokoroError) -> warp::reply::Response {
     match error {
         KokoroError::ContentBlocked(code) => json_response(
             json!({ "error": code, "code": KokoroError::CONTENT_BLOCKED_CODE }),
-            if code == crate::moderation::IMAGE_UNAVAILABLE {
+            if matches!(
+                code.as_str(),
+                crate::moderation::IMAGE_UNAVAILABLE | crate::moderation::TEXT_UNAVAILABLE
+            ) {
                 StatusCode::SERVICE_UNAVAILABLE
             } else {
                 StatusCode::UNPROCESSABLE_ENTITY

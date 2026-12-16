@@ -2,7 +2,7 @@
 
 use super::{
     acquire_database_operation_read_guard, canonical_hash, cosine_similarity,
-    infer_memory_metadata, memory_scope_guard, now_ts, proposal_ids_json,
+    infer_memory_metadata, memory_scope_guard, now_ts, proposal_ids_json, review_memory_text,
     strip_structured_memory_prefix, DreamMemoryVersion, DreamProposalInsert, MemoryDreamJobRecord,
     MemoryDreamRunResult, MemoryManager, MemoryOperationRecord, DREAM_CONFIDENCE_AUTO_APPLY,
 };
@@ -556,6 +556,14 @@ impl MemoryManager {
                 ),
             };
             let fallback_content = strip_structured_memory_prefix(&target.content).to_string();
+            let proposed_content = proposal
+                .proposed_content
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty());
+            if let Some(text) = proposed_content {
+                review_memory_text(text, scope).await?;
+            }
 
             self.create_dream_proposal(DreamProposalInsert {
                 character_id,
@@ -566,12 +574,7 @@ impl MemoryManager {
                 rationale,
                 source_memory_ids: &source_ids,
                 target_memory_id: Some(target.id),
-                proposed_content: proposal
-                    .proposed_content
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|value| !value.is_empty())
-                    .or(Some(fallback_content.as_str())),
+                proposed_content: proposed_content.or(Some(fallback_content.as_str())),
                 proposed_memory_type: proposal.memory_type.as_deref().or(Some(&target.memory_type)),
                 proposed_entity_key: proposal.entity_key.as_deref().or(target.entity_key.as_deref()),
                 impact: "Manual review required because this relation was discovered by LLM rather than deterministic similarity.",
@@ -799,6 +802,20 @@ impl MemoryManager {
                         {
                             Ok(assessment) => {
                                 let decision = assessment.decision.trim().to_lowercase();
+                                if decision == "distinct" {
+                                    continue;
+                                }
+                                // Only model-generated text needs inference. A deterministic
+                                // merge reuses an existing fact from the filtered source set.
+                                for text in [
+                                    assessment.merged_memory.as_deref(),
+                                    assessment.rationale.as_deref(),
+                                ]
+                                .into_iter()
+                                .flatten()
+                                {
+                                    review_memory_text(text, scope).await?;
+                                }
                                 let confidence = assessment.confidence.clamp(0.0, 1.0);
                                 if matches!(decision.as_str(), "duplicate" | "merge" | "update")
                                     && confidence >= DREAM_CONFIDENCE_AUTO_APPLY
@@ -846,10 +863,6 @@ impl MemoryManager {
                                     }, scope)
                                     .await?;
                                     proposals += 1;
-                                    continue;
-                                }
-
-                                if decision == "distinct" {
                                     continue;
                                 }
 

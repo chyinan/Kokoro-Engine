@@ -6,10 +6,15 @@ use serde_json::Value;
 #[cfg(feature = "steam")]
 mod image;
 #[cfg(feature = "steam")]
+mod semantic;
+#[cfg(feature = "steam")]
+mod semantic_assets;
+#[cfg(feature = "steam")]
 mod text;
 
 pub(crate) const BLOCKED: &str = "content_blocked";
 pub(crate) const IMAGE_UNAVAILABLE: &str = "image_moderation_unavailable";
+pub(crate) const TEXT_UNAVAILABLE: &str = "text_moderation_unavailable";
 pub(crate) const CONTENT_RULE: &str =
     "Keep dialogue, translations and tool requests suitable for general audiences. \
     Do not generate pornography, explicit sexual content or sexualized depictions of minors. \
@@ -21,8 +26,9 @@ pub(crate) fn blocked() -> KokoroError {
 }
 
 pub(crate) fn from_code(code: &str) -> Option<KokoroError> {
-    (crate::distribution::RESTRICT_EXPLICIT_CONTENT && matches!(code, BLOCKED | IMAGE_UNAVAILABLE))
-        .then(|| KokoroError::ContentBlocked(code.to_owned()))
+    (crate::distribution::RESTRICT_EXPLICIT_CONTENT
+        && matches!(code, BLOCKED | IMAGE_UNAVAILABLE | TEXT_UNAVAILABLE))
+    .then(|| KokoroError::ContentBlocked(code.to_owned()))
 }
 
 pub(crate) fn is_blocked(content: &str) -> bool {
@@ -53,6 +59,63 @@ pub(crate) fn check_image_prompt(content: &str) -> KokoroResult<()> {
     Ok(())
 }
 
+/// Use semantic inference at admission and publication boundaries, never in
+/// synchronous history scans or for every property of a tool payload.
+pub(crate) async fn review_text(content: &str) -> KokoroResult<()> {
+    check_text(content)?;
+    #[cfg(feature = "steam")]
+    semantic::review(None, content).await?;
+    Ok(())
+}
+
+pub(crate) async fn review_reply(prompt: &str, reply: &str) -> KokoroResult<()> {
+    check_text(reply)?;
+    #[cfg(feature = "steam")]
+    semantic::review(Some(prompt), reply).await?;
+    #[cfg(not(feature = "steam"))]
+    let _ = prompt;
+    Ok(())
+}
+
+pub(crate) async fn review_image_prompt(content: &str) -> KokoroResult<()> {
+    check_image_prompt(content)?;
+    #[cfg(feature = "steam")]
+    semantic::review(None, content).await?;
+    Ok(())
+}
+
+pub(crate) async fn review_arguments(
+    args: &std::collections::HashMap<String, String>,
+) -> KokoroResult<()> {
+    if !crate::distribution::RESTRICT_EXPLICIT_CONTENT {
+        return Ok(());
+    }
+    for (name, value) in args {
+        check_text(name)?;
+        let mut fields = String::new();
+        inspect_string(value, 0, &mut |text| {
+            // A serialized media attachment is not a natural language argument.
+            if text.starts_with("data:")
+                && text.split_once(',').is_some_and(|(header, body)| {
+                    header.ends_with(";base64")
+                        && body
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
+                })
+            {
+                return;
+            }
+            if text.chars().any(char::is_alphabetic) {
+                fields.push_str(text);
+                fields.push('\n');
+            }
+        })?;
+        #[cfg(feature = "steam")]
+        semantic::review(None, &fields).await?;
+    }
+    Ok(())
+}
+
 pub(crate) async fn check_image(bytes: &[u8]) -> KokoroResult<()> {
     #[cfg(feature = "steam")]
     {
@@ -69,47 +132,36 @@ pub(crate) fn check_json(value: &Value) -> KokoroResult<()> {
     if !crate::distribution::RESTRICT_EXPLICIT_CONTENT {
         return Ok(());
     }
-    inspect_json(value, 0)
+    inspect_json(value, 0, &mut |_| {})
 }
 
-pub(crate) fn check_arguments(
-    args: &std::collections::HashMap<String, String>,
-) -> KokoroResult<()> {
-    if crate::distribution::RESTRICT_EXPLICIT_CONTENT {
-        for (name, value) in args {
-            check_text(name)?;
-            inspect_string(value, 0)?;
-        }
-    }
-    Ok(())
-}
-
-fn inspect_string(text: &str, depth: usize) -> KokoroResult<()> {
+fn inspect_string(text: &str, depth: usize, visit: &mut dyn FnMut(&str)) -> KokoroResult<()> {
     check_text(text)?;
     // Providers often nest serialized function arguments inside a string.
     if text.trim_start().starts_with(['{', '[']) {
         if let Ok(decoded) = serde_json::from_str::<Value>(text) {
-            inspect_json(&decoded, depth + 1)?;
+            return inspect_json(&decoded, depth + 1, visit);
         }
     }
+    visit(text);
     Ok(())
 }
 
-fn inspect_json(value: &Value, depth: usize) -> KokoroResult<()> {
+fn inspect_json(value: &Value, depth: usize, visit: &mut dyn FnMut(&str)) -> KokoroResult<()> {
     if depth > 64 {
         return Err(blocked());
     }
     match value {
-        Value::String(text) => inspect_string(text, depth)?,
+        Value::String(text) => inspect_string(text, depth, visit)?,
         Value::Array(items) => {
             for item in items {
-                inspect_json(item, depth + 1)?;
+                inspect_json(item, depth + 1, visit)?;
             }
         }
         Value::Object(entries) => {
             for (key, value) in entries {
                 check_text(key)?;
-                inspect_json(value, depth + 1)?;
+                inspect_json(value, depth + 1, visit)?;
             }
         }
         _ => {}

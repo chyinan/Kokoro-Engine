@@ -6,7 +6,7 @@
 //! Extracted memories are stored via MemoryManager for future RAG retrieval.
 
 use crate::ai::context::{
-    acquire_database_operation_read_guard, is_memory_candidate_message, Message,
+    acquire_database_operation_read_guard, is_memory_candidate_message, memory_transcript, Message,
 };
 use crate::ai::memory::MemoryManager;
 use crate::llm::messages::{system_message, user_text_message};
@@ -218,19 +218,10 @@ pub async fn extract_and_store_memories_with_options(
     };
 
     // Build the conversation transcript for the LLM
-    let transcript = candidate_history
-        .iter()
-        .map(|m| format!("{}: {}", m.role, m.content))
-        .collect::<Vec<_>>()
-        .join("\n");
-    if crate::moderation::is_blocked(&transcript)
-        || options
-            .target_language
-            .as_deref()
-            .is_some_and(crate::moderation::is_blocked)
-    {
+    let Some(transcript) = memory_transcript(candidate_history, options.target_language.as_deref())
+    else {
         return;
-    }
+    };
 
     let messages = vec![
         system_message(format!("{}{}", extraction_prompt(&options), existing_block)),

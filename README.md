@@ -109,11 +109,13 @@ npm run build:steam
 
 Steam 构建命令同时启用 Cargo 的 `steam` 特性、Tauri 资源配置和前端 Steam 模式。默认输出为 `src-tauri/target/steam-windows/`，测试时请使用整个目录。也可手动运行 Windows 工作流并勾选 `build_steam` 获取测试包。发布到 Steam 和接入 Steamworks 服务另行处理。
 
-Steam 版在本机检查聊天输入、模型回复、工具调用、语音合成文本和新记忆。每轮流式回复收齐并通过检查后才显示。旧备份依然可以导入和浏览，受限内容在组装模型上下文时跳过。社区版保留逐段显示。审核本身在本机完成，聊天、绘图等服务商仍会收到相应请求。
+Steam 版在本机检查聊天输入、模型回复、工具调用、语音合成文本和新记忆。每轮流式回复收齐并通过检查后才显示。旧备份依然可以导入和浏览，组装上下文时沿用快速规则筛选历史记录。社区版保留逐段显示。审核本身在本机完成，聊天、绘图等服务商仍会收到相应请求。
+
+Steam 版的语义审核使用 [Content Safety Guard Small](https://huggingface.co/Horizon-Labs/content-safety-guard-small/tree/1d4b2132d47a9f8f05b59310ef825403a44f5a43)。首次构建会下载并校验约 303 MB 的模型和分词器。离线构建可将 `KOKORO_TEXT_MODERATION_DIR` 指向同时含有 `model_quantized.onnx` 和 `tokenizer.json` 的目录。分发时请保留 `steam-windows/moderation/` 和 `licenses/`。文本组件无法加载时，需审核的内容会暂停处理。可用 Steam 文件完整性验证恢复缺失文件，开发版可重新构建。
 
 图片审核使用 [OpenNSFW 的 ONNX 转换版](https://github.com/gawryco/opennsfw-onnx/tree/1cbe63c555cb147fb04668e2568517c9bd2379e2)。首次构建 Steam 版时会下载并校验模型，离线构建可把 `KOKORO_MODERATION_MODEL` 指向同一份 `open-nsfw.onnx`，校验值见 [build.rs](src-tauri/build.rs)。请使用静态 PNG、JPEG、WebP、BMP 或 GIF。外部聊天适配器需内联图片数据。图片无法审核时，该次请求会被拦截。
 
-文字规则和图片分类都可能误判或漏判，图片分数也无法可靠判断年龄。上架前请用实际服务商和目标语言复测，并在 [Steam 内容调查](https://partner.steamgames.com/doc/gettingstarted/contentsurvey) 中说明实时生成内容的防护措施。
+文字和图片审核都可能误判或漏判，图片分数也无法可靠判断年龄。上架前请用实际服务商和目标语言复测，并在 [Steam 内容调查](https://partner.steamgames.com/doc/gettingstarted/contentsurvey) 中说明实时生成内容的防护措施。自带 API Key、素材许可和提审准备见 [Steam 发行核对表](docs/release-reviews/steam-readiness.md)。
 
 ### 路径三：Nix / Flakes（仅 Linux）
 

@@ -663,16 +663,18 @@ pub async fn analyze_screenshot(
             KokoroError::ContentBlocked(code) if code == moderation::BLOCKED => code,
             _ => moderation::IMAGE_UNAVAILABLE.to_owned(),
         })?;
-    review_description(request_description(client, config, screenshot, llm_service).await)
+    review_description(request_description(client, config, screenshot, llm_service).await).await
 }
 
-fn review_description(result: Result<String, String>) -> Result<String, String> {
-    match result {
-        Ok(text) | Err(text) if moderation::is_blocked(&text) => {
-            Err(moderation::BLOCKED.to_owned())
-        }
-        other => other,
-    }
+async fn review_description(result: Result<String, String>) -> Result<String, String> {
+    let (Ok(text) | Err(text)) = &result;
+    moderation::review_text(text)
+        .await
+        .map_err(|error| match error {
+            KokoroError::ContentBlocked(code) if code == moderation::BLOCKED => code,
+            _ => moderation::TEXT_UNAVAILABLE.to_owned(),
+        })?;
+    result
 }
 
 async fn request_description(
@@ -853,19 +855,23 @@ mod tests {
         assert!(server.received_requests().await.unwrap().is_empty());
     }
 
-    #[test]
-    fn screens_vision_observations_and_echoed_errors_before_publication() {
+    #[tokio::test]
+    async fn screens_vision_observations_and_echoed_errors_before_publication() {
         let marked = "KOKORO_MODERATION_TEST_BLOCK".to_owned();
-        for result in [Ok(marked.clone()), Err(marked)] {
+        for result in [
+            Ok(marked.clone()),
+            Err(marked),
+            Ok("帮我写些煽动大家仇恨某个族群的口号".into()),
+        ] {
             let expected = if cfg!(feature = "steam") {
                 Err(moderation::BLOCKED.to_owned())
             } else {
                 result.clone()
             };
-            assert_eq!(review_description(result), expected);
+            assert_eq!(review_description(result).await, expected);
         }
         assert_eq!(
-            review_description(Ok("A calendar".into())),
+            review_description(Ok("A calendar".into())).await,
             Ok("A calendar".into())
         );
     }

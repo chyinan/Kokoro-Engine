@@ -306,10 +306,12 @@ impl MemoryManager {
             ));
         }
 
-        // Embedding can be slow, so prepare it before opening the write
+        // Review the actual replacement, including proposals from older
+        // installations, and prepare its embedding before opening the write
         // transaction. All authoritative checks and writes below happen in one
         // transaction and are rolled back together on any failure.
         let prepared_update = if let Some(content) = proposal.proposed_content.as_deref() {
+            crate::moderation::review_text(content).await?;
             let embedding = self.embed(content).await?;
             let embedding_bytes = bincode::serialize(&embedding)?;
             let metadata = MemoryMetadata {

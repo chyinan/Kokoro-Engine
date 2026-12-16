@@ -525,16 +525,9 @@ pub async fn end_session(
                 );
                 return;
             }
-            let transcript = history
-                .iter()
-                .map(|m| format!("{}: {}", m.role, m.content))
-                .collect::<Vec<_>>()
-                .join("\n");
-            if crate::moderation::is_blocked(&transcript)
-                || crate::moderation::is_blocked(&summary_language)
-            {
+            let Some(transcript) = crate::ai::context::memory_transcript(&history, Some(&summary_language)) else {
                 return;
-            }
+            };
             let language_rule = if summary_language.trim().is_empty() {
                 "Write the summary in the language the users were speaking.".to_string()
             } else {
@@ -565,12 +558,9 @@ pub async fn end_session(
             match result {
                 Ok(summary) => {
                     let summary = summary.trim().to_string();
-                    if !summary.is_empty() && !crate::moderation::is_blocked(&summary) {
-                        let Some(_commit) = scope.admit().await else {
-                            return;
-                        };
+                    if !summary.is_empty() {
                         if let Err(e) = memory_mgr
-                            .save_session_summary_unlocked(&char_id, &summary)
+                            .save_session_summary_with_scope(&char_id, &summary, Some(&scope))
                             .await
                         {
                             tracing::error!(target: "ai", "Failed to save summary: {}", e);

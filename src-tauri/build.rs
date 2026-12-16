@@ -6,6 +6,9 @@ use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use tempfile::NamedTempFile;
 
+#[path = "src/moderation/semantic_assets.rs"]
+mod semantic_assets;
+
 /// ONNX Runtime version compatible with ort-sys 2.0.0-rc.11 (requires >= 1.23.x).
 /// fastembed 5.13.0 pulls ort 2.0.0-rc.11 which rejects anything below 1.23.x.
 const ORT_VERSION: &str = "1.23.0";
@@ -32,6 +35,9 @@ fn main() {
     if std::env::var_os("CARGO_FEATURE_STEAM").is_some() {
         prepare_image_moderation(&project_dir).expect(
             "Steam image classifier unavailable. Set KOKORO_MODERATION_MODEL to a verified open-nsfw.onnx for offline builds",
+        );
+        prepare_text_moderation(&project_dir).expect(
+            "Steam text classifier unavailable. For offline builds set KOKORO_TEXT_MODERATION_DIR to the verified model directory",
         );
     }
     let target_dir = project_dir.join("target").join("ort-dist");
@@ -264,6 +270,38 @@ fn prepare_image_moderation(project: &Path) -> io::Result<()> {
     println!("cargo:rerun-if-changed={}", path.display());
     let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
     fs::write(out.join("open-nsfw.onnx"), bytes)
+}
+
+fn prepare_text_moderation(project: &Path) -> io::Result<()> {
+    const BASE: &str = "https://huggingface.co/Horizon-Labs/content-safety-guard-small/resolve/1d4b2132d47a9f8f05b59310ef825403a44f5a43";
+    println!("cargo:rerun-if-env-changed=KOKORO_TEXT_MODERATION_DIR");
+    let local = std::env::var_os("KOKORO_TEXT_MODERATION_DIR").map(PathBuf::from);
+    let cache = project.join("target/moderation/semantic");
+    fs::create_dir_all(&cache)?;
+    for (asset, prefix) in [
+        (semantic_assets::MODEL, "onnx/"),
+        (semantic_assets::TOKENIZER, ""),
+    ] {
+        let destination = cache.join(asset.name);
+        let source = local.as_ref().unwrap_or(&cache).join(asset.name);
+        println!("cargo:rerun-if-changed={}", destination.display());
+        let bytes = if local.is_some() || source.try_exists()? {
+            let bytes = asset.read_verified(fs::File::open(&source)?)?;
+            if source == destination {
+                continue;
+            }
+            println!("cargo:rerun-if-changed={}", source.display());
+            bytes
+        } else {
+            let url = format!("{BASE}/{prefix}{}", asset.name);
+            let response = ureq::get(&url).call().map_err(io::Error::other)?;
+            asset.read_verified(response.into_body().into_reader())?
+        };
+        let mut staged = NamedTempFile::new_in(&cache)?;
+        staged.write_all(&bytes)?;
+        staged.persist(&destination).map_err(|e| e.error)?;
+    }
+    Ok(())
 }
 
 fn download(url: &str, dest: &Path) -> Result<(), ureq::Error> {

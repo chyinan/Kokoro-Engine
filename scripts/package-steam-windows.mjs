@@ -22,6 +22,15 @@ function steamFiles(release, root) {
     [release, "tauri-appkokoro-engine.exe"],
     [path.join(root, "src-tauri"), "onnxruntime.dll"],
     [root, "LICENSE"],
+    [path.join(root, "src-tauri/resources"), "vrm/NOTICE.md", "licenses/vrm/NOTICE.md"],
+    // build.rs verifies these two files in the project cache, even with a
+    // separate CARGO_TARGET_DIR. Ignore any leftovers beside the executable.
+    ...["model_quantized.onnx", "tokenizer.json"].map(file => [
+      path.join(root, "src-tauri/target/moderation/semantic"), file, path.join("moderation", file),
+    ]),
+    ...["LICENSE", "NOTICE"].map(file => [
+      path.join(root, "src-tauri/resources"), path.join("licenses/content-safety-guard-small", file),
+    ]),
     ...["LICENSE", "NOTICE", "THIRD_PARTY_LICENSES/open_nsfw-BSD-2-Clause.txt",
       "THIRD_PARTY_LICENSES/opennsfw-standalone-MIT.txt",
     ].map(file => [path.join(root, "src-tauri/resources"), path.join("licenses/open-nsfw", file)]),
@@ -49,13 +58,13 @@ export function packageSteamWindows(targetDirectory, buildTarget = "", root = re
   }
   const staging = mkdtempSync(path.join(target, ".steam-windows-"));
   try {
-    for (const [directory, file] of steamFiles(release, root)) {
+    for (const [directory, file, destinationFile = file] of steamFiles(release, root)) {
       const source = path.join(directory, file);
       const info = statSync(source);
       if (path.relative(source, realpathSync(source)) || !info.isFile() || !info.size) {
         throw new Error("Invalid Steam runtime file: " + source);
       }
-      const output = path.join(staging, file);
+      const output = path.join(staging, destinationFile);
       mkdirSync(path.dirname(output), { recursive: true });
       copyFileSync(source, output);
     }

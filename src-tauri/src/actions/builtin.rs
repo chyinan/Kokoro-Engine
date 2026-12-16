@@ -107,7 +107,9 @@ impl ActionHandler for CaptureScreenAction {
         )
         .await
         .map_err(|error| match error.as_str() {
-            crate::moderation::BLOCKED | crate::moderation::IMAGE_UNAVAILABLE => ActionError(error),
+            crate::moderation::BLOCKED
+            | crate::moderation::IMAGE_UNAVAILABLE
+            | crate::moderation::TEXT_UNAVAILABLE => ActionError(error),
             _ => ActionError(format!("Screen analysis failed: {error}")),
         })?;
 

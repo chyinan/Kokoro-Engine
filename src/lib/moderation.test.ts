@@ -25,7 +25,17 @@ it("does not inspect the user message in a journal snapshot or reclassify connec
   expect(moderationCode("cannot send content_blocked diagnostic")).toBeUndefined();
 });
 
+it("keeps a Steam text checker startup failure distinct from a content rejection", () => {
+  setSteam(true);
+  const unavailable = "text_moderation_unavailable";
+  expect(moderationCode({ code: "ContentBlocked", message: unavailable })).toBe(unavailable);
+  expect(moderationCode({ error_code: "CONTENT_BLOCKED", error: unavailable, message: "private" })).toBe(unavailable);
+  expect(moderationMessage(new Error(`Safety check: ${unavailable}`), key => key))
+    .toBe("chat.errors.text_moderation_unavailable");
+});
+
 it("leaves community error presentation unchanged", () => {
   setSteam(false);
   expect(moderationMessage("content_blocked", key => key)).toBeUndefined();
+  expect(moderationMessage({ code: "ContentBlocked", message: "text_moderation_unavailable" }, key => key)).toBeUndefined();
 });

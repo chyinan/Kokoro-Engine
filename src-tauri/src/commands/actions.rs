@@ -675,7 +675,7 @@ pub async fn execute_action(
 ) -> Result<Response<ActionResult>, KokoroError> {
     let _action = crate::ipc::admit_operation(&app, "actions", "manual-execution")?;
     crate::moderation::check_text(&name)?;
-    crate::moderation::check_arguments(&args)?;
+    crate::moderation::review_arguments(&args).await?;
     let character_id = character_id.unwrap_or_else(|| "default".to_string());
     let raw_invocation = build_direct_invocation(&name, &args);
 

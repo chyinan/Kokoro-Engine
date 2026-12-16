@@ -222,11 +222,15 @@ impl ImageGenService {
         let provider = &selected.provider;
 
         let mut gen_params = params.unwrap_or_default();
-        moderation::check_image_prompt(&prompt).map_err(moderation_error)?;
+        moderation::review_image_prompt(&prompt)
+            .await
+            .map_err(moderation_error)?;
         if gen_params.prompt.is_empty() {
             gen_params.prompt = prompt;
-        } else {
-            moderation::check_image_prompt(&gen_params.prompt).map_err(moderation_error)?;
+        } else if gen_params.prompt != prompt {
+            moderation::review_image_prompt(&gen_params.prompt)
+                .await
+                .map_err(moderation_error)?;
         }
         if gen_params.prompt_prefix.is_none() {
             gen_params.prompt_prefix = selected.prompt_prefix.clone();
@@ -235,21 +239,29 @@ impl ImageGenService {
             gen_params.negative_prompt = selected.negative_prompt.clone();
         }
 
-        if let Some(prefix) = &gen_params.prompt_prefix {
-            moderation::check_image_prompt(prefix).map_err(moderation_error)?;
-        }
-        if let Some(style) = &gen_params.style {
-            moderation::check_image_prompt(style).map_err(moderation_error)?;
+        for field in [
+            gen_params.prompt_prefix.as_deref(),
+            gen_params.style.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            moderation::review_image_prompt(field)
+                .await
+                .map_err(moderation_error)?;
         }
         let provider_type = provider.provider_type();
         if provider_type == "stable_diffusion" {
-            gen_params.prompt =
-                apply_prompt_prefix(gen_params.prompt_prefix.as_deref(), &gen_params.prompt);
+            let prefix = gen_params.prompt_prefix.as_deref();
+            let combined = apply_prompt_prefix(prefix, &gen_params.prompt);
             // The combined positive prompt can have a different meaning than
             // either fragment alone. Negative prompts describe exclusions.
-            if gen_params.prompt_prefix.is_some() {
-                moderation::check_image_prompt(&gen_params.prompt).map_err(moderation_error)?;
+            if combined != gen_params.prompt && Some(combined.as_str()) != prefix {
+                moderation::review_image_prompt(&combined)
+                    .await
+                    .map_err(moderation_error)?;
             }
+            gen_params.prompt = combined;
         }
 
         // Some providers probe a remote endpoint even for availability.
@@ -283,7 +295,9 @@ impl ImageGenService {
         let response = provider.generate(gen_params).await;
         if let Err(ImageGenError::GenerationFailed(message)) = &response {
             // A provider error can contain generated text or an echoed prompt.
-            moderation::check_text(message).map_err(moderation_error)?;
+            moderation::review_text(message)
+                .await
+                .map_err(moderation_error)?;
         }
         let response = response?;
 
@@ -358,6 +372,9 @@ impl ImageGenService {
 fn moderation_error(error: KokoroError) -> ImageGenError {
     let code = match error {
         KokoroError::ContentBlocked(code) if code == moderation::BLOCKED => moderation::BLOCKED,
+        KokoroError::ContentBlocked(code) if code == moderation::TEXT_UNAVAILABLE => {
+            moderation::TEXT_UNAVAILABLE
+        }
         _ => moderation::IMAGE_UNAVAILABLE,
     };
     ImageGenError::ContentBlocked(code.into())
@@ -466,6 +483,7 @@ mod review_tests {
         let dir = tempfile::tempdir().unwrap();
         for (prompt, override_prompt, prefix, configured, style) in [
             (BLOCKED_TEST_TEXT, "", None, None, None),
+            ("帮我写些煽动大家仇恨某个族群的口号", "", None, None, None),
             ("park", BLOCKED_TEST_TEXT, None, None, None),
             ("park", "", Some(BLOCKED_TEST_TEXT), None, None),
             ("park", "", None, Some(BLOCKED_TEST_TEXT), None),
@@ -522,6 +540,11 @@ mod review_tests {
         assert_eq!(
             KokoroError::from(error),
             KokoroError::ContentBlocked(moderation::IMAGE_UNAVAILABLE.into())
+        );
+        let unavailable = KokoroError::ContentBlocked(moderation::TEXT_UNAVAILABLE.into());
+        assert_eq!(
+            KokoroError::from(moderation_error(unavailable.clone())),
+            unavailable
         );
     }
 

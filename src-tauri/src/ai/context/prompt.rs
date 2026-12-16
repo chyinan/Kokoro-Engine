@@ -545,7 +545,13 @@ impl AIOrchestrator {
             } else {
                 topic.trim()
             };
-            let normalized_pinned = if crate::moderation::is_blocked(&pinned_state) {
+            // Legacy backups can contain plain text or JSON with escaped values.
+            let pinned_blocked = crate::distribution::RESTRICT_EXPLICIT_CONTENT
+                && serde_json::from_str::<serde_json::Value>(&pinned_state).map_or_else(
+                    |_| crate::moderation::is_blocked(&pinned_state),
+                    |state| crate::moderation::check_json(&state).is_err(),
+                );
+            let normalized_pinned = if pinned_blocked {
                 "{}"
             } else {
                 pinned_state.trim()
@@ -567,9 +573,7 @@ impl AIOrchestrator {
 
         // A ready conversation summary takes precedence over older session summaries.
         if let Some(summary_record) = conversation_summary {
-            if !summary_record.summary.trim().is_empty()
-                && !crate::moderation::is_blocked(&summary_record.summary)
-            {
+            if !summary_record.summary.trim().is_empty() {
                 dynamic_context_parts.push(format!(
                     concat!(
                         "<conversation_summary>\n",

@@ -7532,6 +7532,7 @@ dependencies = [
  "teloxide",
  "tempfile",
  "thiserror 1.0.69",
+ "tokenizers",
  "tokio",
  "tokio-test",
  "tokio-tungstenite 0.28.0",

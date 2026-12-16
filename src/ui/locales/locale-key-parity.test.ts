@@ -46,6 +46,8 @@ describe("locale keys parity", () => {
       expect(settings.about.steam_moderation.trim()).toBeTruthy();
       expect(chat.errors.content_blocked.trim()).toBeTruthy();
       expect(chat.errors.image_moderation_unavailable.trim()).toBeTruthy();
+      expect(chat.errors.text_moderation_unavailable.trim()).toBeTruthy();
+      expect(chat.errors.text_moderation_unavailable).not.toBe(chat.errors.content_blocked);
     }
   });
 

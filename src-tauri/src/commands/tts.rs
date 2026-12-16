@@ -73,7 +73,7 @@ pub async fn synthesize(
         }
         result = &mut speak => result,
     };
-    result.map_err(KokoroError::Tts)
+    result.map_err(|error| crate::moderation::from_code(&error).unwrap_or(KokoroError::Tts(error)))
 }
 
 #[command]
