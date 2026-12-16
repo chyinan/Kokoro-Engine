@@ -11,7 +11,7 @@ const GITHUB_RELEASES_URL = `${GITHUB_REPO_URL}/releases`;
 const GITHUB_LATEST_RELEASE_API = "https://api.github.com/repos/chyinan/Kokoro-Engine/releases/latest";
 const TELEGRAM_URL = "https://t.me/+U39dgiUspCo2NDNh";
 
-type UpdateStatus = "idle" | "checking" | "latest" | "available" | "unknown" | "error";
+type UpdateRequestStatus = "idle" | "checking" | "ready" | "error";
 
 interface GithubRelease {
     tag_name: string;
@@ -70,7 +70,7 @@ export default function AboutTab() {
     const { t, i18n } = useTranslation();
     const [currentVersion, setCurrentVersion] = useState("");
     const [release, setRelease] = useState<GithubRelease | null>(null);
-    const [status, setStatus] = useState<UpdateStatus>("idle");
+    const [requestStatus, setRequestStatus] = useState<UpdateRequestStatus>("idle");
     const [error, setError] = useState<string | null>(null);
 
     useEffect(() => {
@@ -80,7 +80,7 @@ export default function AboutTab() {
     }, []);
 
     const handleCheckUpdates = async () => {
-        setStatus("checking");
+        setRequestStatus("checking");
         setError(null);
         setRelease(null);
 
@@ -101,14 +101,18 @@ export default function AboutTab() {
             }
 
             setRelease(latest);
-            const comparison = currentVersion ? compareVersions(latest.tag_name, currentVersion) : null;
-            setStatus(comparison === null ? "unknown" : comparison > 0 ? "available" : "latest");
+            setRequestStatus("ready");
         } catch (e) {
             setError(stringifyError(e));
-            setStatus("error");
+            setRequestStatus("error");
         }
     };
 
+    // The installed version and the release can arrive in either order.
+    const comparison = release && currentVersion ? compareVersions(release.tag_name, currentVersion) : null;
+    const status = requestStatus === "ready"
+        ? comparison === null ? "unknown" : comparison > 0 ? "available" : "latest"
+        : requestStatus;
     const versionLabel = currentVersion || t("settings.about.version_unknown");
     const releaseVersion = release?.tag_name ?? "";
     const releaseDate = release?.published_at
