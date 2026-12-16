@@ -90,7 +90,7 @@ interface SettingsPanelProps extends ProviderSettingsProps {
     gazeTracking?: boolean;
     onGazeTrackingChange?: (enabled: boolean) => void;
     renderFps: number;
-    onRenderFpsChange: (fps: number) => void;
+    onRenderFpsChange: (fps: number) => void | Promise<void>;
     // Optional props for external state management (Mod support)
     availableModels?: Live2dModelInfo[];
     responseLanguage?: string;
@@ -420,6 +420,7 @@ export default function SettingsPanel(props: SettingsPanelProps) {
         const saveErrors: string[] = [];
         let botSaveFailed = false;
         const saveRevision = writeRevisionRef.current;
+        const openedAtSave = openRevisionRef.current;
         const speechRead = speech.captureRead();
         const saveCharacterId = activeCharacterIdRef.current;
         const isSaveSessionCurrent = () =>
@@ -448,17 +449,11 @@ export default function SettingsPanel(props: SettingsPanelProps) {
             console.error("[SettingsPanel] Failed to save character draft:", e);
             saveErrors.push(getKokoroErrorMessage(e));
         }
-        const isCurrentActiveCharacter = isSaveSessionCurrent()
-            && personaSaveResult?.changedCharacter?.id === saveCharacterId;
-        const personaDirty = Boolean(personaSaveResult?.characterDirty && isCurrentActiveCharacter);
-        if (
-            personaDirty &&
-            personaSaveResult?.changedCharacter?.persona &&
-            personaSaveResult?.changedCharacter?.id
-        ) {
+        const changed = personaSaveResult?.changedCharacter;
+        if (isSaveSessionCurrent() && personaSaveResult?.characterDirty && changed && changed.id === saveCharacterId) {
             pendingRuntimePersonaRef.current = {
-                characterId: personaSaveResult.changedCharacter.id,
-                persona: personaSaveResult.changedCharacter.persona,
+                characterId: changed.id,
+                persona: changed.persona,
             };
         }
 
@@ -502,16 +497,13 @@ export default function SettingsPanel(props: SettingsPanelProps) {
         const responseLangDirty = responseLanguageDraft.characterId === saveCharacterId
             && responseLang !== responseLanguageDraft.baseline;
 
-        // A failed persona update can be retried only for the same active character.
+        // An empty persona clears the previous text. Only null means no update.
         const pendingRuntime = pendingRuntimePersonaRef.current;
-        const pendingForActive = (pendingRuntime && pendingRuntime.characterId === saveCharacterId)
+        const personaToApply = (pendingRuntime && pendingRuntime.characterId === saveCharacterId)
             ? pendingRuntime.persona
             : null;
-        const personaToApply = personaDirty
-            ? (personaSaveResult?.changedCharacter?.persona ?? null)
-            : pendingForActive;
         const runtimeDirty = isRuntimeDirty({
-            personaDirty: Boolean(personaToApply),
+            personaDirty: personaToApply !== null,
             ttsDirty: Boolean(tts),
             modelDirty,
             responseLangDirty,
@@ -522,7 +514,7 @@ export default function SettingsPanel(props: SettingsPanelProps) {
                 await onCharacterRuntimeChange({
                     ...(responseLangDirty ? { responseLanguage: responseLang } : {}),
                     ...(modelDirty ? { live2dModel: localCustomModelPath } : {}),
-                    ...(personaToApply ? { persona: personaToApply } : {}),
+                    ...(personaToApply !== null ? { persona: personaToApply } : {}),
                     ...(tts ? { tts } : {}),
                 });
                 pendingRuntimePersonaRef.current = null;
@@ -567,8 +559,15 @@ export default function SettingsPanel(props: SettingsPanelProps) {
         // Commit Render FPS
         const renderFpsDirty = localRenderFps !== baselineRenderFpsRef.current;
         if (renderFpsDirty) {
-            onRenderFpsChange(localRenderFps);
-            baselineRenderFpsRef.current = localRenderFps;
+            await saveSection("render FPS", async () => {
+                await onRenderFpsChange(localRenderFps);
+                // A panel reopened mid-save can still display the previous FPS.
+                if (openedAtSave !== openRevisionRef.current) {
+                    const previous = baselineRenderFpsRef.current;
+                    setLocalRenderFps(current => current === previous ? localRenderFps : current);
+                }
+                baselineRenderFpsRef.current = localRenderFps;
+            });
         }
 
         // Commit Auto Backup Config

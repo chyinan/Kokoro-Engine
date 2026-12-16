@@ -144,6 +144,8 @@ async fn normalize_memory_schema(conn: &mut SqliteConnection) -> Result<(), Koko
         ("supersedes", "TEXT"),
         ("canonical_hash", "TEXT"),
         ("last_dreamed_at", "INTEGER"),
+        ("import_identity", "BLOB"),
+        ("original_content_hash", "BLOB"),
     ];
     for (column, definition) in memory_column_defaults {
         if !import_memory_columns.contains(column) {
@@ -249,6 +251,8 @@ async fn prepare_character_routes(
         .count() as i64;
     prepared_characters.retain(|row| !ignored_ids.contains(row.id.as_str()));
 
+    // Identity uses the source character and row number, before either is remapped.
+    super::memory_ids::identify_sources(transaction).await?;
     if options.conflict_strategy == ConflictStrategy::Skip {
         super::memory_ids::remember_merge_sources(transaction, &options.character_merges).await?;
     }
@@ -331,10 +335,10 @@ async fn overwrite_history(
     let memory_insert_sql = "INSERT INTO memories \
              (id, content, embedding, created_at, updated_at, importance, character_id, tier, consolidated_from, \
               memory_type, entity_key, status, confidence, first_seen_at, last_seen_at, evidence_count, \
-              source_kind, source_refs, supersedes, canonical_hash, last_dreamed_at) \
+              source_kind, source_refs, supersedes, canonical_hash, last_dreamed_at, import_identity, original_content_hash) \
              SELECT id, content, embedding, created_at, updated_at, importance, character_id, tier, consolidated_from, \
                     memory_type, entity_key, status, confidence, first_seen_at, last_seen_at, evidence_count, \
-                    source_kind, source_refs, supersedes, canonical_hash, last_dreamed_at FROM import_db.memories";
+                    source_kind, source_refs, supersedes, canonical_hash, last_dreamed_at, import_identity, original_content_hash FROM import_db.memories";
     // 先删除 FTS 触发器，避免批量操作时触发器访问损坏的 FTS 索引
     sqlx::query("DROP TRIGGER IF EXISTS memories_ai")
         .execute(&mut **transaction)
@@ -411,8 +415,20 @@ async fn merge_history(
     // dropped instead of being attached; messages are only copied for
     // conversations that are new locally and are re-numbered above every
     // local message id so they cannot collide either.
+    // Repair the local index before binding previously unmarked memories.
+    sqlx::query("INSERT INTO memories_fts(memories_fts) VALUES('rebuild')")
+        .execute(&mut **transaction)
+        .await?;
     let relocated = super::memory_ids::relocate_foreign_ids(transaction).await?;
     let memory_conflicts = resolve_skip_memory_conflicts(transaction).await?;
+    // A reused local edit keeps its history; stale imported proposals and
+    // supersession decisions cannot be applied to the corrected content.
+    sqlx::query(
+        "INSERT OR IGNORE INTO temp.backup_skip_memory_ids
+         SELECT new_id FROM temp.backup_relocated_memories WHERE stale = 1",
+    )
+    .execute(&mut **transaction)
+    .await?;
     let new_conversations = prepare_skip_conversation_scope(transaction).await?;
     result.debug_log.push(format!(
                 "skip scope: {relocated} relocated memory id(s), {} conflicting memory id(s), {} dropped relation row(s), {} new conversation(s)",
@@ -420,11 +436,6 @@ async fn merge_history(
                 memory_conflicts.dropped_relations,
                 new_conversations
             ));
-
-    // skip 模式：先重建 FTS 以防损坏
-    sqlx::query("INSERT INTO memories_fts(memories_fts) VALUES('rebuild')")
-        .execute(&mut **transaction)
-        .await?;
 
     let r = sqlx::query(MEMORY_INSERT_SKIP_SQL)
         .execute(&mut **transaction)

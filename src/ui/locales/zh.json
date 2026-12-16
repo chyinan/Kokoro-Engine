@@ -497,6 +497,7 @@
             "mapping": {
                 "select_model": "选择一个导入模型以编辑其映射。",
                 "loading_profile": "正在加载模型配置...",
+                "save_error": "模型映射保存失败，请重试。{{error}}",
                 "placeholders": {
                     "cue_name": "cue 名称"
                 },

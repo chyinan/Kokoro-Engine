@@ -12,7 +12,7 @@ import ModelTab from "./ModelTab";
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn(), save: vi.fn() }));
 vi.mock("react-i18next", () => ({ useTranslation: () => ({
     t: (key: string, args?: { name?: string; error?: string }) => args?.name
-        ? [key, args.name, args.error].filter(Boolean).join(":") : key,
+        ? [key, args.name, args.error].filter(Boolean).join(":") : args?.error ? [key, args.error].join(":") : key,
 }) }));
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -53,8 +53,10 @@ afterEach(() => {
 
 const render = () => act(async () => root.render(<Harness />));
 const cue = () => container.querySelector<HTMLInputElement>('input[placeholder="settings.model.mapping.placeholders.cue_name"]');
+const button = (label: string) => Array.from(container.querySelectorAll("button"))
+  .find(element => element.textContent?.startsWith(label))!;
 const click = (label: string) => act(async () => {
-  const target = Array.from(container.querySelectorAll("button")).find(button => button.textContent?.startsWith(label));
+  const target = button(label);
   expect(target?.disabled).toBe(false);
   target!.click();
 });
@@ -111,6 +113,152 @@ it("reports the original model's failed export and confirms a real retry only af
 
 const edit = "common.actions.edit";
 const save = "settings.model.mapping.actions.save_cue";
+const saveInteraction = "settings.model.mapping.actions.save_interaction";
+
+function typeCue(value: string) {
+  return act(async () => {
+    const input = cue()!;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
+function editMappingRow(key: string) {
+  const label = Array.from(container.querySelectorAll("p")).find(node => node.textContent === key)!;
+  const editButton = Array.from(label.parentElement!.parentElement!.querySelectorAll("button"))
+    .find(element => element.textContent === edit)!;
+  return act(async () => editButton.click());
+}
+
+it("keeps an unsaved cue and its prompt flag available for retry after a failed write", async () => {
+  vi.mocked(bridge.getLive2dModelProfile).mockResolvedValueOnce(profile(a, true));
+  vi.mocked(bridge.saveLive2dModelProfile).mockRejectedValueOnce(new Error("Disk full"));
+  await render();
+  await click(edit);
+  await typeCue("wave");
+  await click(save);
+  expect(cue()?.value).toBe("wave");
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain("Disk full");
+  await click(save);
+  expect(bridge.saveLive2dModelProfile).toHaveBeenLastCalledWith(expect.objectContaining({
+    cue_map: { wave: { motion_group: "Tap", expression: null, exclude_from_prompt: true } },
+  }));
+  expect(container.querySelector('[role="alert"]')).toBeNull();
+  expect(cue()?.value).toBe("");
+});
+
+it("keeps later edits to a cue and uses the newly saved name for the next rename", async () => {
+  const pending = deferred<bridge.Live2dModelProfile>();
+  vi.mocked(bridge.saveLive2dModelProfile).mockReturnValueOnce(pending.promise);
+  await render();
+  await click(edit);
+  await typeCue("wave");
+  await click(save);
+  await typeCue("wave again");
+  await act(async () => pending.resolve(vi.mocked(bridge.saveLive2dModelProfile).mock.calls[0][0]));
+  expect(cue()?.value).toBe("wave again");
+  await click(save);
+  expect(bridge.saveLive2dModelProfile).toHaveBeenLastCalledWith(expect.objectContaining({
+    cue_map: { "wave again": profile(a).cue_map.alpha },
+  }));
+});
+
+it("blocks a second full-profile write but lets the next mapping be drafted", async () => {
+  const pending = deferred<bridge.Live2dModelProfile>();
+  const current = { ...profile(a, true), semantic_cue_map: { "interaction:tap_face": "alpha" } };
+  vi.mocked(bridge.getLive2dModelProfile).mockResolvedValueOnce(current);
+  const writes = vi.mocked(bridge.saveLive2dModelProfile).mockReturnValueOnce(pending.promise);
+  await render();
+  await click(edit);
+  const submit = button(save);
+  await act(async () => { submit.click(); submit.click(); });
+  expect(writes).toHaveBeenCalledOnce();
+  await editMappingRow("interaction:tap_face");
+  expect(button(saveInteraction).disabled).toBe(true);
+  expect(button("settings.model.mapping.actions.include_in_prompt").disabled).toBe(true);
+  expect(button("common.actions.delete").disabled).toBe(true);
+  await act(async () => pending.resolve(current));
+  await click(saveInteraction);
+  expect(writes).toHaveBeenCalledTimes(2);
+});
+
+it("keeps an interaction retryable and preserves the next interaction draft", async () => {
+  const pending = deferred<bridge.Live2dModelProfile>();
+  const current = { ...profile(a), semantic_cue_map: { "interaction:tap_face": "alpha", "interaction:rapid_tap_body": "alpha" } };
+  vi.mocked(bridge.getLive2dModelProfile).mockResolvedValueOnce(current);
+  vi.mocked(bridge.saveLive2dModelProfile).mockRejectedValueOnce(new Error("Busy")).mockReturnValueOnce(pending.promise);
+  await render();
+  await editMappingRow("interaction:tap_face");
+  await click(saveInteraction);
+  expect(button(saveInteraction).disabled).toBe(false);
+  await click(saveInteraction);
+  await editMappingRow("interaction:rapid_tap_body");
+  await act(async () => pending.resolve(current));
+  expect(button(saveInteraction).disabled).toBe(false);
+  expect(button("settings.model.mapping.gestures.rapid_tap")).toBeDefined();
+});
+
+it("loads other models independently and waits for a pending write before reopening the same model", async () => {
+  const pending = deferred<bridge.Live2dModelProfile>();
+  const writes = vi.mocked(bridge.saveLive2dModelProfile).mockReturnValueOnce(pending.promise);
+  await render();
+  await click(edit);
+  await typeCue("wave");
+  await click(save);
+  await click("Beta");
+  await click(edit);
+  await click(save);
+  expect(writes).toHaveBeenLastCalledWith(profile(b));
+  await click("Anna");
+  expect(cue()).toBeNull();
+  const saved = writes.mock.calls[0][0];
+  vi.mocked(bridge.getLive2dModelProfile).mockResolvedValueOnce(saved);
+  await act(async () => pending.resolve(saved));
+  await click(edit);
+  expect(cue()?.value).toBe("wave");
+});
+
+it("retains a newer prompt exclusion selection until its own write", async () => {
+  const pending = deferred<bridge.Live2dModelProfile>();
+  const current = profile(a);
+  current.cue_map.greet = current.cue_map.alpha;
+  vi.mocked(bridge.getLive2dModelProfile).mockResolvedValueOnce(current);
+  const writes = vi.mocked(bridge.saveLive2dModelProfile).mockReturnValueOnce(pending.promise);
+  const select = async (label: string, next: string) => {
+    await click(label);
+    const option = Array.from(document.querySelectorAll<HTMLElement>("#select-portal-root span"))
+      .find(item => item.textContent === next)!;
+    await act(async () => option.click());
+  };
+  await render();
+  const exclude = "settings.model.mapping.actions.exclude_from_prompt";
+  await select("settings.model.mapping.prompt_exclusions.select_cue", "alpha");
+  await click(exclude);
+  await select("alpha", "greet");
+  await act(async () => pending.resolve(writes.mock.calls[0][0]));
+  await click(exclude);
+  expect(writes.mock.calls[1][0].cue_map).toMatchObject({
+    alpha: { exclude_from_prompt: true }, greet: { exclude_from_prompt: true },
+  });
+});
+
+it("reloads the committed profile after a pending write fails during a panel remount", async () => {
+  const pending = deferred<bridge.Live2dModelProfile>();
+  vi.mocked(bridge.saveLive2dModelProfile).mockReturnValueOnce(pending.promise);
+  await render();
+  await click(edit);
+  await typeCue("unsaved");
+  await click(save);
+  await act(async () => root.render(null));
+  await render();
+  expect(cue()).toBeNull();
+  await act(async () => pending.reject(new Error("Old panel error")));
+  expect(container.querySelector('[role="alert"]')).toBeNull();
+  await click(edit);
+  expect(cue()?.value).toBe("alpha");
+  await click(save);
+  expect(bridge.saveLive2dModelProfile).toHaveBeenCalledTimes(2);
+});
 
 it.each([true, false])("preserves exclude_from_prompt=%s when editing a cue", async hidden => {
   const current = profile(a, hidden);

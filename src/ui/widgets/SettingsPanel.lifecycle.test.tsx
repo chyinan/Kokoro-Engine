@@ -521,7 +521,12 @@ describe("SettingsPanel persona lifecycle and isolation", () => {
   const beta = { name: "Beta", path: "Beta/Beta.model3.json" };
   const renamed = { name: "New", path: "New/Anna.model3.json" };
 
-  async function openModels(initial: string, command: (name: string) => Promise<unknown>) {
+  async function openModels(
+    initial: string,
+    command: (name: string) => Promise<unknown>,
+    onRenderFpsChange: (fps: number) => Promise<void> = vi.fn(),
+    isOpen = true,
+  ) {
     const write = vi.fn(async () => undefined);
     vi.mocked(invoke).mockImplementation(async (name, args) => {
       if (name === "get_live2d_model_profile") return {
@@ -531,14 +536,59 @@ describe("SettingsPanel persona lifecycle and isolation", () => {
       return command(name);
     });
     await act(async () => root.render(createElement(SettingsPanel, {
-      isOpen: true, onClose: vi.fn(), activeTab: "model",
+      isOpen, onClose: vi.fn(), activeTab: "model",
       backgroundControls: { ...dummyBackgroundControls(), config: DEFAULT_BACKGROUND_CONFIG },
       displayMode: "full", onDisplayModeChange: vi.fn(), customModelPath: initial,
-      onCustomModelChange: vi.fn(), renderFps: 60, onRenderFpsChange: vi.fn(),
+      onCustomModelChange: vi.fn(), renderFps: 60, onRenderFpsChange,
       onActivateCharacter: vi.fn(), onCharacterRuntimeChange: write,
     })));
     return write;
   }
+
+  async function chooseFps(optionKey: string) {
+    await clickBotButton("settings.model.render_fps.options.fps_60");
+    const option = Array.from(document.querySelectorAll<HTMLSpanElement>("#select-portal-root span"))
+      .find(span => span.textContent === `settings.model.render_fps.options.${optionKey}`)!;
+    await act(async () => option.click());
+  }
+
+  it("waits for render FPS persistence and retries only until the write succeeds", async () => {
+    let fail!: (error: Error) => void;
+    const pending = new Promise<void>((_, reject) => { fail = reject; });
+    const persist = vi.fn(async (_fps: number) => {}).mockReturnValueOnce(pending);
+    await openModels(anna.path, async () => [anna], persist);
+    await chooseFps("fps_30");
+    await saveSettings();
+    expect(persist).toHaveBeenCalledExactlyOnceWith(30);
+    expect(saveButton().disabled).toBe(true);
+    expect(saveButton().textContent).not.toContain("common.actions.saved");
+
+    await act(async () => fail(new Error("Cannot persist render FPS")));
+    expect(container.textContent).toContain("Cannot persist render FPS");
+    expect(saveButton().textContent).not.toContain("common.actions.saved");
+    await saveSettings();
+    expect(persist.mock.calls).toEqual([[30], [30]]);
+    expect(container.textContent).not.toContain("Cannot persist render FPS");
+    expect(saveButton().textContent).toContain("common.actions.saved");
+    await saveSettings();
+    expect(persist).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([false, true])("reconciles a render FPS save after reopening (new draft: %s)", async edited => {
+    let finish!: () => void;
+    const pending = new Promise<void>(resolve => { finish = resolve; });
+    const persist = vi.fn(async (_fps: number) => {}).mockReturnValueOnce(pending);
+    const render = (open: boolean) => openModels(anna.path, async () => [anna], persist, open);
+    await render(true);
+    await chooseFps("fps_30");
+    await saveSettings();
+    await render(false);
+    await render(true);
+    if (edited) await chooseFps("unlimited");
+    await act(async () => finish());
+    await saveSettings();
+    expect(persist.mock.calls).toEqual(edited ? [[30], [0]] : [[30]]);
+  });
 
   it.each([
     ["delete", anna, beta, beta.path],
@@ -1151,7 +1201,7 @@ describe("SettingsPanel persona lifecycle and isolation", () => {
     expect(runtimeCalls[1]?.persona).not.toBe("Persona A Mutated");
   });
 
-  it("retries applying pending persona on subsequent save for the same character after runtime failure", async () => {
+  it.each(["Persona A Mutated", ""])("retries applying pending persona %j for the same character after runtime failure", async persona => {
     let runtimeCallCount = 0;
     const runtimeCalls: any[] = [];
     const onCharacterRuntimeChange = vi.fn(async (overrides: any) => {
@@ -1203,7 +1253,7 @@ describe("SettingsPanel persona lifecycle and isolation", () => {
           window.HTMLTextAreaElement.prototype,
           "value",
         )?.set;
-        nativeSetter?.call(personaTextarea, "Persona A Mutated");
+        nativeSetter?.call(personaTextarea, persona);
         personaTextarea.dispatchEvent(new Event("input", { bubbles: true }));
         personaTextarea.dispatchEvent(new Event("change", { bubbles: true }));
       }
@@ -1218,7 +1268,7 @@ describe("SettingsPanel persona lifecycle and isolation", () => {
     });
 
     expect(onCharacterRuntimeChange).toHaveBeenCalledTimes(1);
-    expect(runtimeCalls[0]?.persona).toBe("Persona A Mutated");
+    expect(runtimeCalls[0]?.persona).toBe(persona);
 
     // Second Save on the same character without modifying draft again:
     // personaDirty is false, but pending runtime persona for char-1 must be retried
@@ -1227,7 +1277,7 @@ describe("SettingsPanel persona lifecycle and isolation", () => {
     });
 
     expect(onCharacterRuntimeChange).toHaveBeenCalledTimes(2);
-    expect(runtimeCalls[1]?.persona).toBe("Persona A Mutated");
+    expect(runtimeCalls[1]?.persona).toBe(persona);
 
     // Third Save: pending persona was cleared after successful runtime activation,
     // so no redundant onCharacterRuntimeChange call is made

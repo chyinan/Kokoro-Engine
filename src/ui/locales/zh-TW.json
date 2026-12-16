@@ -489,6 +489,7 @@
             "mapping": {
                 "select_model": "選擇一個匯入模型來編輯其對應關係。",
                 "loading_profile": "正在載入模型設定...",
+                "save_error": "模型對應設定儲存失敗，請重試。{{error}}",
                 "placeholders": {
                     "cue_name": "cue 名稱"
                 },

@@ -123,6 +123,12 @@ fn stable_hash64(input: &str) -> String {
     format!("{hash:016x}")
 }
 
+/// Exact bytes distinguish old records that share the same normalized text.
+pub(crate) fn original_content_hash(content: &str) -> Vec<u8> {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(content.as_bytes()).to_vec()
+}
+
 fn canonical_hash(content: &str) -> String {
     stable_hash64(&normalize_memory_text(content))
 }
@@ -1207,8 +1213,22 @@ impl MemoryManager {
         let hash = canonical_hash(metadata.canonical_content.as_deref().unwrap_or(content));
         let now = now_ts();
 
+        // Older installations can already contain relocated rows without a
+        // source key. Keep the original digest before the first manual edit.
+        let mut tx = self.db.begin_with("BEGIN IMMEDIATE").await?;
+        let original = sqlx::query_scalar::<_, String>(
+            "SELECT content FROM memories WHERE id = ? AND character_id = ?
+             AND status = 'active' AND original_content_hash IS NULL",
+        )
+        .bind(id)
+        .bind(character_id)
+        .fetch_optional(&mut *tx)
+        .await?;
         let result = sqlx::query(
-            "UPDATE memories SET content = ?, embedding = ?, importance = ?, tier = ?, memory_type = ?, entity_key = ?, canonical_hash = ?, updated_at = ?, last_seen_at = ? WHERE rowid = ? AND character_id = ? AND status = 'active'",
+            "UPDATE memories SET content = ?, embedding = ?, importance = ?, tier = ?, memory_type = ?,
+             entity_key = ?, canonical_hash = ?, updated_at = ?, last_seen_at = ?,
+             original_content_hash = COALESCE(original_content_hash, ?)
+             WHERE rowid = ? AND character_id = ? AND status = 'active'",
         )
         .bind(content)
         .bind(embedding_bytes)
@@ -1219,9 +1239,10 @@ impl MemoryManager {
         .bind(hash)
         .bind(now)
         .bind(now)
+        .bind(original.as_deref().map(original_content_hash))
         .bind(id)
         .bind(character_id)
-        .execute(&self.db)
+        .execute(&mut *tx)
         .await?;
 
         if result.rows_affected() != 1 {
@@ -1230,6 +1251,7 @@ impl MemoryManager {
             );
         }
 
+        tx.commit().await?;
         Ok(())
     }
 

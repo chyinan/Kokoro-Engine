@@ -251,7 +251,7 @@ function App() {
   const [gazeTracking, setGazeTracking] = useState<boolean>(
     () => readBooleanSetting(APP_SETTING_KEYS.gazeTracking, true)
   );
-  const [renderFps, setRenderFps] = useState<number>(60);
+  const [renderFps = 60, setRenderFps] = useState<number>();
   const handleGazeTrackingChange = (enabled: boolean) => {
     setGazeTracking(enabled);
     writeBooleanSetting(APP_SETTING_KEYS.gazeTracking, enabled);
@@ -619,16 +619,10 @@ function App() {
   };
 
   const handleRenderFpsChange = async (fps: number) => {
+    const config = await commands.getPetConfig();
+    // The native save broadcasts the persisted settings to the pet window.
+    await commands.savePetConfig({ ...config, render_fps: fps });
     setRenderFps(fps);
-
-    try {
-      const cfg = await commands.getPetConfig();
-      const nextConfig = { ...cfg, render_fps: fps };
-      await commands.savePetConfig(nextConfig);
-      await events.petConfigUpdated.emit(nextConfig);
-    } catch (e) {
-      console.error("[App] Failed to persist render FPS:", e);
-    }
   };
 
   const applyOnboardingLanguage = (language: OnboardingLanguageCode) => {
@@ -685,7 +679,7 @@ function App() {
     ttsService.init();
 
     commands.getPetConfig()
-      .then((cfg) => setRenderFps(typeof cfg.render_fps === "number" ? cfg.render_fps : 60))
+      .then(cfg => setRenderFps(current => current ?? cfg.render_fps))
       .catch(err => console.error("[App] Failed to load pet config:", err));
 
     // Fetch initial data for settings
@@ -817,7 +811,7 @@ function App() {
       const raw = (data as { fps?: unknown } | undefined)?.fps;
       const fps = Number.parseInt(String(raw), 10);
       if (Number.isFinite(fps)) {
-        void handleRenderFpsChange(Math.max(0, fps));
+        return handleRenderFpsChange(Math.max(0, fps));
       }
     },
     set_background: ({ data }) => {

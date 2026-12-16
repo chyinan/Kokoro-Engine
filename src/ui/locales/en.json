@@ -497,6 +497,7 @@
             "mapping": {
                 "select_model": "Select an imported model to edit its mappings.",
                 "loading_profile": "Loading model profile...",
+                "save_error": "Could not save the model mappings. Please try again. {{error}}",
                 "placeholders": {
                     "cue_name": "cue name"
                 },

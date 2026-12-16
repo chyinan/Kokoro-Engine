@@ -2849,7 +2849,7 @@ async fn insert_skip_memory_relations(
 const MEMORY_INSERT_SKIP_SQL: &str = "INSERT OR IGNORE INTO memories \
      (id, content, embedding, created_at, updated_at, importance, character_id, tier, consolidated_from, \
       memory_type, entity_key, status, confidence, first_seen_at, last_seen_at, evidence_count, \
-      source_kind, source_refs, supersedes, canonical_hash, last_dreamed_at) \
+      source_kind, source_refs, supersedes, canonical_hash, last_dreamed_at, import_identity, original_content_hash) \
      SELECT id, content, embedding, created_at, updated_at, importance, character_id, tier, consolidated_from, \
             memory_type, entity_key, status, confidence, first_seen_at, last_seen_at, evidence_count, \
             source_kind, source_refs, \
@@ -2861,7 +2861,7 @@ const MEMORY_INSERT_SKIP_SQL: &str = "INSERT OR IGNORE INTO memories \
                     THEN '[]' \
                 ELSE supersedes \
             END, \
-            canonical_hash, last_dreamed_at FROM import_db.memories";
+            canonical_hash, last_dreamed_at, import_identity, original_content_hash FROM import_db.memories";
 
 /// Delete memories that no local character owns, together with the rows that
 /// reference them.

@@ -56,6 +56,260 @@ async fn write_legacy_archive(root: &Path, profiles: Option<&str>, stable_ids: b
 }
 
 #[tokio::test]
+async fn editing_a_relocated_memory_survives_restart_reexport_and_repeat_import() {
+    let root = tempfile::tempdir().unwrap();
+    write_legacy_archive(root.path(), None, false).await;
+    let archive = root.path().join("legacy.kokoro");
+    let bytes = fs::read(&archive).unwrap();
+    let live = root.path().join("live");
+    fs::create_dir(&live).unwrap();
+    let runtime = bot_import_fixture(&live).await;
+    let pool = open_import_pool_without_orchestrator(&live).await.unwrap();
+    sqlx::raw_sql(
+        "INSERT INTO characters(id,name) VALUES ('other','Local');
+         INSERT INTO memories(id,character_id,content,embedding,created_at)
+         VALUES (1,'other','other fact',X'',1),(2,'other','second fact',X'',2);",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let skip = || bot_import_options(true, ConflictStrategy::Skip);
+    assert_eq!(
+        import_backup(None, &live, &runtime, &archive, skip())
+            .await
+            .unwrap()
+            .imported_memories,
+        2
+    );
+    let memory = MemoryManager::new(pool.clone());
+    memory
+        .update_memory(3, "1", "correctedapple 修改后的苹果", 0.87)
+        .await
+        .unwrap();
+    memory
+        .update_memory(4, "2", "edited before archival", 0.2)
+        .await
+        .unwrap();
+    memory.delete_memory(4, "2").await.unwrap();
+    sqlx::query("DELETE FROM memories WHERE id=2")
+        .execute(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+
+    let upgraded = root.path().join("upgraded.kokoro");
+    export_data_to_path(&live, &upgraded, None).await.unwrap();
+    let second = root.path().join("second");
+    fs::create_dir(&second).unwrap();
+    let second_runtime = bot_import_fixture(&second).await;
+    import_backup(
+        None,
+        &second,
+        &second_runtime,
+        &upgraded,
+        bot_import_options(true, ConflictStrategy::Overwrite),
+    )
+    .await
+    .unwrap();
+
+    for (directory, service) in [(&live, &runtime), (&second, &second_runtime)] {
+        let result = import_backup(None, directory, service, &archive, skip())
+            .await
+            .unwrap();
+        assert_eq!(
+            result.imported_memories, 0,
+            "the local edit and archive must take precedence"
+        );
+        let db = open_import_pool_without_orchestrator(directory)
+            .await
+            .unwrap();
+        let memory = MemoryManager::new(db.clone());
+        assert_eq!(memory.count_memories("1").await.unwrap(), 1);
+        assert_eq!(memory.count_memories("2").await.unwrap(), 0);
+        let hit = memory
+            .search_memories("correctedapple", 5, "1")
+            .await
+            .unwrap()
+            .remove(0);
+        assert_eq!(
+            (hit.id, hit.content.as_str(), hit.importance),
+            (3, "correctedapple 修改后的苹果", 0.87)
+        );
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM memories")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(count, 3);
+        db.close().await;
+    }
+    assert_eq!(fs::read(archive).unwrap(), bytes);
+}
+
+#[tokio::test]
+async fn merging_the_same_archive_preserves_local_edits_even_without_an_id_collision() {
+    let root = tempfile::tempdir().unwrap();
+    write_legacy_archive(
+        root.path(),
+        Some(r#"[{"id":1,"name":"Alice"},{"id":2,"name":"Bob"}]"#),
+        false,
+    )
+    .await;
+    let archive = root.path().join("legacy.kokoro");
+    let live = root.path().join("live");
+    fs::create_dir(&live).unwrap();
+    let pool = open_import_pool_without_orchestrator(&live).await.unwrap();
+    sqlx::query("INSERT INTO characters (id,name) VALUES ('target','Alice'),('another','Other')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let runtime = bot_import_fixture(&live).await;
+    let merge = |target: &str| {
+        let mut options = bot_import_options(true, ConflictStrategy::Skip);
+        options.character_merges.push(super::super::CharacterMerge {
+            imported_id: "1".into(),
+            target_id: target.into(),
+        });
+        options
+    };
+    import_backup(None, &live, &runtime, &archive, merge("target"))
+        .await
+        .unwrap();
+    let memory = MemoryManager::new(pool.clone());
+    memory
+        .update_memory(1, "target", "Local edit", 0.7)
+        .await
+        .unwrap();
+    let repeated = import_backup(None, &live, &runtime, &archive, merge("target"))
+        .await
+        .unwrap();
+    assert_eq!(repeated.imported_memories, 0);
+    assert_eq!(memory.count_memories("target").await.unwrap(), 1);
+    let separate = import_backup(None, &live, &runtime, &archive, merge("another"))
+        .await
+        .unwrap();
+    assert_eq!(separate.imported_memories, 1);
+    assert_eq!(memory.count_memories("another").await.unwrap(), 1);
+    assert_eq!(
+        memory.list_memories("target", 10, 0).await.unwrap()[0].content,
+        "Local edit"
+    );
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn upgrading_an_existing_library_recovers_old_edits_with_evidence_only() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    write_legacy_archive(root, None, false).await;
+    let archive = root.join("legacy.kokoro");
+    let live = root.join("live");
+    fs::create_dir(&live).unwrap();
+    let runtime = bot_import_fixture(&live).await;
+    let db = sqlx::SqlitePool::connect_with(
+        SqliteConnectOptions::new()
+            .filename(live.join("kokoro.db"))
+            .create_if_missing(true),
+    )
+    .await
+    .unwrap();
+    let mut old = sqlx::migrate!("./migrations");
+    old.migrations.to_mut().retain(|entry| entry.version < 17);
+    old.run(&db).await.unwrap();
+    sqlx::raw_sql(
+        r#"INSERT INTO characters(id,name) VALUES ('other','Other'),('1','Alice'),('2','Bob');
+           INSERT INTO memories(id,character_id,content,embedding,created_at,updated_at) VALUES
+             (1,'other','local',X'',1,1), (2,'other','other',X'',2,2),
+             (3,'1','unrelated same second',X'',1234,1234),
+             (4,'1','sakuraapple 苹果',X'',1234,1234),
+             (5,'2','edited on a prior version',X'',1234,1235);
+           INSERT INTO memory_operations(character_id,memory_id,operation_type,actor,created_at,after_json)
+           VALUES ('2',5,'insert_active','memory_pipeline',1234,'{"content":"tsukipear 梨"}');"#,
+    ).execute(&db).await.unwrap();
+    crate::ai::database_migrations::run(&db).await.unwrap();
+    let memory = MemoryManager::new(db.clone());
+    memory
+        .update_memory(4, "1", "first change", 0.4)
+        .await
+        .unwrap();
+    memory
+        .update_memory(4, "1", "newest edit", 0.8)
+        .await
+        .unwrap();
+
+    for _ in 0..2 {
+        let result = import_backup(
+            None,
+            &live,
+            &runtime,
+            &archive,
+            bot_import_options(true, ConflictStrategy::Skip),
+        )
+        .await
+        .unwrap();
+        assert_eq!(result.imported_memories, 0);
+    }
+    let bound: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT id,content FROM memories WHERE import_identity IS NOT NULL ORDER BY id",
+    )
+    .fetch_all(&db)
+    .await
+    .unwrap();
+    assert_eq!(
+        bound,
+        vec![
+            (4, "newest edit".into()),
+            (5, "edited on a prior version".into())
+        ]
+    );
+    assert_eq!(memory.count_memories("1").await.unwrap(), 2);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn edited_copy_returning_to_its_original_machine_keeps_the_local_record() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    write_legacy_archive(root, None, false).await;
+    let other = root.join("other");
+    let source = root.join("source");
+    fs::create_dir(&other).unwrap();
+    fs::create_dir(&source).unwrap();
+    let pool = open_import_pool_without_orchestrator(&other).await.unwrap();
+    sqlx::raw_sql("INSERT INTO characters(id,name) VALUES ('existing','Existing');
+                   INSERT INTO memories(id,character_id,content,embedding,created_at) VALUES (1,'existing','a',X'',10);")
+        .execute(&pool).await.unwrap();
+    let runtime = bot_import_fixture(&other).await;
+    let skip = || bot_import_options(true, ConflictStrategy::Skip);
+    import_backup(None, &other, &runtime, &root.join("legacy.kokoro"), skip())
+        .await
+        .unwrap();
+    MemoryManager::new(pool.clone())
+        .update_memory(3, "1", "a distant edit", 0.6)
+        .await
+        .unwrap();
+    pool.close().await;
+    let returning = root.join("returning.kokoro");
+    export_data_to_path(&other, &returning, None).await.unwrap();
+    let pool = open_import_pool_without_orchestrator(&source)
+        .await
+        .unwrap();
+    sqlx::raw_sql("INSERT INTO characters(id,name) VALUES ('1','Alice');
+                   INSERT INTO memories(id,character_id,content,embedding,created_at) VALUES (1,'1','sakuraapple 苹果',X'',1234);")
+        .execute(&pool).await.unwrap();
+    let runtime = bot_import_fixture(&source).await;
+    import_backup(None, &source, &runtime, &returning, skip())
+        .await
+        .unwrap();
+    let rows: Vec<(i64, String)> =
+        sqlx::query_as("SELECT id,content FROM memories WHERE character_id='1'")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(rows, vec![(1, "sakuraapple 苹果".into())]);
+    pool.close().await;
+}
+
+#[tokio::test]
 async fn newer_archive_can_use_an_id_reserved_by_an_earlier_skip_import() {
     let root = tempfile::tempdir().unwrap();
     let source = root.path().join("source");
