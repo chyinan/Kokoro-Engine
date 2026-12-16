@@ -18,6 +18,11 @@ let complete: () => void;
 let fail: (error: Error) => void;
 let actions: string[];
 let refreshed: boolean;
+const pendingProposals = vi.fn((id: string | undefined) => Promise.resolve([{
+    id: id === "A" ? 1 : 2, character_id: id, source_memory_ids: id === "A" ? "[11]" : "[22]", source_memories: [],
+    proposal_type: "conflict_review", proposed_content: "proposal-" + id, status: "pending",
+}]));
+const saveConfig = vi.fn(async () => {});
 
 function button(label: string) {
     return Array.from(host.querySelectorAll("button")).find(
@@ -43,6 +48,8 @@ beforeEach(async () => {
     vi.useFakeTimers();
     actions = [];
     refreshed = false;
+    pendingProposals.mockReset();
+    saveConfig.mockReset();
     mockIPC((cmd, payload) => {
         const request = (payload as { request?: { character_id?: string; id?: number } })?.request;
         const id = request?.character_id;
@@ -52,10 +59,8 @@ beforeEach(async () => {
             case "get_memory_upgrade_config": return { dream_daily_hour: 3 };
             case "list_dream_jobs": return [];
             case "get_dreaming_summary": return { latest_job: null, pending_proposal_count: 1, auto_applied_proposal_count: 0 };
-            case "list_dream_proposals": return [{
-                id: id === "A" ? 1 : 2, character_id: id, source_memory_ids: id === "A" ? "[11]" : "[22]", source_memories: [],
-                proposal_type: "conflict_review", proposed_content: "proposal-" + id, status: "pending",
-            }];
+            case "list_dream_proposals": return pendingProposals(id);
+            case "set_memory_upgrade_config": return saveConfig();
             case "list_memories": return { total: 1, memories: [{
                 id: id === "A" ? 11 : 22, content: "memory-" + id + (refreshed ? "-new" : ""), created_at: 1,
             }] };
@@ -130,6 +135,55 @@ it("refreshes the current list if the user returns to Alice before her run compl
     await act(async () => complete());
     await click("settings.memory.tabs.list");
     expect(host.textContent).toContain("memory-A-new");
+});
+
+it("does not let a delayed poll restore a proposal rejected in the meantime", async () => {
+    let finish!: () => void;
+    const stale = await pendingProposals("A");
+    pendingProposals.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(stale); }));
+    await act(async () => vi.advanceTimersByTime(10000));
+    await click("settings.memory.dream.actions.reject");
+    pendingProposals.mockResolvedValueOnce([]);
+    await act(async () => complete());
+    expect(host.textContent).not.toContain("proposal-A");
+    await act(async () => finish());
+    expect(host.textContent).not.toContain("proposal-A");
+});
+
+it("suspends polling while hidden and never overlaps slow polls", async () => {
+    expect(pendingProposals).toHaveBeenCalledOnce();
+    let finish!: () => void;
+    pendingProposals.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve([]); }));
+    await act(async () => vi.advanceTimersByTime(30000));
+    expect(pendingProposals).toHaveBeenCalledTimes(2);
+    await click("settings.memory.tabs.list");
+    await act(async () => finish());
+    await act(async () => vi.advanceTimersByTime(30000));
+    expect(pendingProposals).toHaveBeenCalledTimes(2);
+    await click("settings.memory.tabs.dream");
+    expect(pendingProposals).toHaveBeenCalledTimes(3);
+    expect(host.textContent).toContain("proposal-A");
+});
+
+it("scopes a running dream to its character and keeps it busy on return", async () => {
+    await click("settings.memory.dream.run_now");
+    await switchTo("B");
+    expect(button("settings.memory.dream.run_now")?.disabled).toBe(false);
+    await switchTo("A");
+    expect(button("settings.memory.dream.running").disabled).toBe(true);
+    await act(async () => complete());
+    expect(button("settings.memory.dream.run_now").disabled).toBe(false);
+});
+
+it("keeps the saved dream hour and failure visible when a schedule write fails", async () => {
+    saveConfig.mockRejectedValueOnce(new Error("Disk unavailable"));
+    await click("03:00");
+    const option = Array.from(document.querySelectorAll("span")).find(s => s.textContent === "05:00")!;
+    await act(async () => option.click());
+    expect(saveConfig).toHaveBeenCalledOnce();
+    expect(button("03:00")).toBeDefined();
+    await act(async () => vi.advanceTimersByTime(10000));
+    expect(host.textContent).toContain("Disk unavailable");
 });
 
 it("reports errors and refreshes memories on a successful retry for the current character", async () => {

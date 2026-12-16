@@ -1121,6 +1121,7 @@
             "option_configs": "設定ファイルをインポート",
             "conflict_label": "競合時の処理",
             "conflict_overwrite": "上書き",
+            "overwrite_history_warning": "上書きすると、この端末の全キャラクターの記憶と会話が置き換わります。端末のデータを残すには「既存をスキップ」を選んでください。",
             "conflict_skip": "既存をスキップ"
         },
         "pet": {

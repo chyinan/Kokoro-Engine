@@ -1130,6 +1130,7 @@
             "option_configs": "Import configuration files",
             "conflict_label": "Conflict Strategy",
             "conflict_overwrite": "Overwrite",
+            "overwrite_history_warning": "Overwrite replaces memories and conversations for all characters on this device. Choose Skip Existing to keep local records.",
             "conflict_skip": "Skip Existing"
         },
         "pet": {

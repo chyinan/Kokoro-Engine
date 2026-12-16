@@ -1121,6 +1121,7 @@
             "option_configs": "설정 파일 가져오기",
             "conflict_label": "충돌 처리",
             "conflict_overwrite": "덮어쓰기",
+            "overwrite_history_warning": "덮어쓰면 이 기기의 모든 캐릭터의 기억과 대화가 교체됩니다. 기존 기록을 유지하려면 ‘기존 건너뛰기’를 선택하세요.",
             "conflict_skip": "기존 건너뛰기"
         },
         "pet": {

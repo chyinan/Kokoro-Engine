@@ -1,33 +1,103 @@
 // pattern: Imperative Shell
 
-use super::config::{ImageGenProviderConfig, ImageGenSystemConfig};
-
+use super::config::{save_config, ImageGenProviderConfig, ImageGenSystemConfig};
 use super::google::GoogleImageGenProvider;
 use super::interface::{ImageGenError, ImageGenParams, ImageGenProvider};
 use super::openai::OpenAIImageGenProvider;
 use super::stable_diffusion::StableDiffusionProvider;
+use crate::error::KokoroError;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
 #[derive(Clone, Deserialize, Serialize, specta::Type)]
 pub struct ImageGenResult {
-    pub image_url: String, // file:// path
+    pub image_url: String, // Absolute path for the frontend's convertFileSrc.
     pub prompt: String,
     pub provider_id: String,
 }
 
 #[derive(Clone)]
 pub struct ImageGenService {
-    providers: Arc<RwLock<HashMap<String, Box<dyn ImageGenProvider>>>>,
-    provider_configs: Arc<RwLock<HashMap<String, ImageGenProviderConfig>>>,
-    default_provider: Arc<RwLock<Option<String>>>,
+    providers: Arc<RwLock<ProviderSet>>,
     output_dir: PathBuf,
     generating: Arc<AtomicBool>,
+}
+
+struct ConfiguredProvider {
+    provider: Box<dyn ImageGenProvider>,
+    prompt_prefix: Option<String>,
+    negative_prompt: Option<String>,
+}
+
+#[derive(Default)]
+struct ProviderSet {
+    by_id: HashMap<String, Arc<ConfiguredProvider>>,
+    default_id: Option<String>,
+}
+
+impl ProviderSet {
+    fn from_config(config: &ImageGenSystemConfig) -> Self {
+        let mut providers = Self::default();
+        if config.enabled {
+            for entry in config.providers.iter().filter(|entry| entry.enabled) {
+                if let Some(provider) = ImageGenService::build_provider(entry) {
+                    providers.insert(provider, entry);
+                }
+            }
+            if let Some(id) = config
+                .default_provider
+                .as_ref()
+                .filter(|id| providers.by_id.contains_key(*id))
+            {
+                providers.default_id = Some(id.clone());
+            }
+        }
+        providers
+    }
+
+    fn prepare(config: &ImageGenSystemConfig) -> Result<Self, ImageGenError> {
+        let providers = Self::from_config(config);
+        if config.enabled && providers.by_id.is_empty() {
+            return Err(ImageGenError::ConfigError(
+                "no valid imagegen providers built from config; runtime providers unchanged".into(),
+            ));
+        }
+        Ok(providers)
+    }
+
+    fn insert(&mut self, provider: Box<dyn ImageGenProvider>, config: &ImageGenProviderConfig) {
+        let id = provider.id();
+        // Prefer configuration order when the selected provider is unavailable.
+        self.default_id.get_or_insert_with(|| id.clone());
+        self.by_id.insert(
+            id,
+            Arc::new(ConfiguredProvider {
+                provider,
+                prompt_prefix: config.prompt_prefix.clone(),
+                negative_prompt: config.negative_prompt.clone(),
+            }),
+        );
+    }
+
+    fn select(
+        &self,
+        requested: Option<String>,
+    ) -> Result<(String, Arc<ConfiguredProvider>), ImageGenError> {
+        let id = requested
+            .or_else(|| self.default_id.clone())
+            .ok_or_else(|| ImageGenError::ConfigError("No providers registered".to_string()))?;
+        let provider = self
+            .by_id
+            .get(&id)
+            .cloned()
+            .ok_or_else(|| ImageGenError::ProviderNotFound(id.clone()))?;
+        Ok((id, provider))
+    }
 }
 
 struct GenerationGuard {
@@ -50,42 +120,11 @@ impl ImageGenService {
             tracing::error!(target: "imagegen", "Failed to create output directory: {}", e);
         }
 
-        let service = Self {
-            providers: Arc::new(RwLock::new(HashMap::new())),
-            provider_configs: Arc::new(RwLock::new(HashMap::new())),
-            default_provider: Arc::new(RwLock::new(config.default_provider.clone())),
+        Self {
+            providers: Arc::new(RwLock::new(ProviderSet::from_config(config))),
             output_dir,
             generating: Arc::new(AtomicBool::new(false)),
-        };
-
-        if !config.enabled {
-            tracing::info!(target: "imagegen", "Service is disabled in config");
-            return service;
         }
-
-        for provider_config in &config.providers {
-            if !provider_config.enabled {
-                continue;
-            }
-
-            match Self::build_provider(provider_config) {
-                Some(provider) => {
-                    tracing::info!(target: "imagegen", "Registering provider: {}", provider.id());
-                    service
-                        .register_provider(provider, provider_config.clone())
-                        .await;
-                }
-                None => {
-                    tracing::error!(
-                        target: "imagegen",
-                        "Failed to build provider '{}' (type: {})",
-                        provider_config.id, provider_config.provider_type
-                    );
-                }
-            }
-        }
-
-        service
     }
 
     fn build_provider(config: &ImageGenProviderConfig) -> Option<Box<dyn ImageGenProvider>> {
@@ -139,11 +178,7 @@ impl ImageGenService {
         provider: Box<dyn ImageGenProvider>,
         config: ImageGenProviderConfig,
     ) {
-        let id = provider.id();
-        let mut providers = self.providers.write().await;
-        providers.insert(id.clone(), provider);
-        let mut configs = self.provider_configs.write().await;
-        configs.insert(id, config);
+        self.providers.write().await.insert(provider, &config);
     }
 
     pub async fn generate(
@@ -170,10 +205,8 @@ impl ImageGenService {
             generating: self.generating.clone(),
         };
 
-        let result = self
-            .generate_inner(prompt, provider_id, params, window_size)
-            .await;
-        result
+        self.generate_inner(prompt, provider_id, params, window_size)
+            .await
     }
 
     async fn generate_inner(
@@ -183,32 +216,9 @@ impl ImageGenService {
         params: Option<ImageGenParams>,
         window_size: Option<(u32, u32)>,
     ) -> Result<ImageGenResult, ImageGenError> {
-        let providers = self.providers.read().await;
-
-        let target_id = if let Some(id) = provider_id {
-            id
-        } else {
-            let default = self.default_provider.read().await;
-            let preferred = default.clone().ok_or(ImageGenError::ConfigError(
-                "No default provider configured".to_string(),
-            ))?;
-            // Fall back to first registered provider if the configured default isn't available
-            if providers.contains_key(&preferred) {
-                preferred
-            } else {
-                providers
-                    .keys()
-                    .next()
-                    .cloned()
-                    .ok_or(ImageGenError::ConfigError(
-                        "No providers registered".to_string(),
-                    ))?
-            }
-        };
-
-        let provider = providers
-            .get(&target_id)
-            .ok_or(ImageGenError::ProviderNotFound(target_id.clone()))?;
+        // A slow request retains its original provider and prompts without blocking a save.
+        let (target_id, selected) = self.providers.read().await.select(provider_id)?;
+        let provider = &selected.provider;
 
         if !provider.is_available().await {
             return Err(ImageGenError::Unavailable(format!(
@@ -219,18 +229,13 @@ impl ImageGenService {
 
         let mut gen_params = params.unwrap_or_default();
         if gen_params.prompt.is_empty() {
-            gen_params.prompt = prompt.clone();
+            gen_params.prompt = prompt;
         }
-        {
-            let configs = self.provider_configs.read().await;
-            if let Some(cfg) = configs.get(&target_id) {
-                if gen_params.prompt_prefix.is_none() {
-                    gen_params.prompt_prefix = cfg.prompt_prefix.clone();
-                }
-                if gen_params.negative_prompt.is_none() {
-                    gen_params.negative_prompt = cfg.negative_prompt.clone();
-                }
-            }
+        if gen_params.prompt_prefix.is_none() {
+            gen_params.prompt_prefix = selected.prompt_prefix.clone();
+        }
+        if gen_params.negative_prompt.is_none() {
+            gen_params.negative_prompt = selected.negative_prompt.clone();
         }
 
         if provider.provider_type() == "stable_diffusion" {
@@ -281,95 +286,38 @@ impl ImageGenService {
         fs::write(&path, &response.data)
             .map_err(|e| ImageGenError::GenerationFailed(format!("Failed to save image: {}", e)))?;
 
-        // Construct file URL
-        // In Tauri v2, we can't easily guess the "asset protocol" URL perfectly without knowing the scope,
-        // but typically "file://" works if scope allows, or we use the custom protocol.
-        // For now, let's return the absolute path, and frontend can convert it if needed,
-        // OR we return a `asset://` compatible URL?
-        // Actually `BackgroundLayer` likely expects a browser-compatible URL.
-        // For local files in Tauri, we usually need the `tauri-plugin-fs` or `convertFileSrc`.
-        // Ideally we return the absolute path, and the frontend helper utilizes `convertFileSrc`.
-
-        let abs_path = path.to_string_lossy().to_string();
-
         Ok(ImageGenResult {
-            image_url: abs_path,
+            image_url: path.to_string_lossy().into_owned(),
             prompt: effective_prompt,
             provider_id: target_id,
         })
     }
 
     pub async fn list_providers(&self) -> Vec<String> {
-        let providers = self.providers.read().await;
-        providers.keys().cloned().collect()
+        self.providers.read().await.by_id.keys().cloned().collect()
     }
 
     pub async fn reload_from_config(
         &self,
         config: &ImageGenSystemConfig,
     ) -> Result<(), ImageGenError> {
-        if !config.enabled {
-            let mut providers = self.providers.write().await;
-            providers.clear();
-            let mut configs = self.provider_configs.write().await;
-            configs.clear();
-            let mut default = self.default_provider.write().await;
-            *default = config.default_provider.clone();
-            tracing::info!(target: "imagegen", "Reloaded 0 providers (service disabled)");
-            return Ok(());
-        }
+        let next = ProviderSet::prepare(config)?;
+        *self.providers.write().await = next;
+        Ok(())
+    }
 
-        let mut new_providers: HashMap<String, Box<dyn ImageGenProvider>> = HashMap::new();
-        let mut new_configs: HashMap<String, ImageGenProviderConfig> = HashMap::new();
-        let mut first_provider_id: Option<String> = None;
-
-        for provider_config in &config.providers {
-            if !provider_config.enabled {
-                continue;
-            }
-            if let Some(provider) = Self::build_provider(provider_config) {
-                let id = provider.id();
-                if first_provider_id.is_none() {
-                    first_provider_id = Some(id.clone());
-                }
-                new_providers.insert(id.clone(), provider);
-                new_configs.insert(id, provider_config.clone());
-            }
-        }
-
-        if new_providers.is_empty() {
-            tracing::error!(
-                target: "imagegen",
-                "Reload skipped: no valid providers built; keeping existing runtime providers"
-            );
-            return Err(ImageGenError::ConfigError(
-                "no valid imagegen providers built from config; runtime providers unchanged"
-                    .to_string(),
-            ));
-        }
-
-        let mut new_default = config.default_provider.clone();
-        if let Some(default_id) = new_default.as_ref() {
-            if !new_providers.contains_key(default_id) {
-                tracing::warn!(
-                    target: "imagegen",
-                    "Configured default provider '{}' is unavailable after reload; falling back",
-                    default_id
-                );
-                new_default = first_provider_id.clone();
-            }
-        } else {
-            new_default = first_provider_id.clone();
-        }
-
-        let mut providers = self.providers.write().await;
-        *providers = new_providers;
-        let mut configs = self.provider_configs.write().await;
-        *configs = new_configs;
-        let mut default = self.default_provider.write().await;
-        *default = new_default;
-
-        tracing::info!(target: "imagegen", "Reloaded {} providers", providers.len());
+    pub(crate) async fn save_and_reload(
+        &self,
+        path: &Path,
+        config: &ImageGenSystemConfig,
+    ) -> Result<(), KokoroError> {
+        let next = ProviderSet::prepare(config).map_err(|error| {
+            KokoroError::Config(format!("failed to reload imagegen providers: {error}"))
+        })?;
+        // Serialize the file and runtime swap. No await between persistence and publication.
+        let mut current = self.providers.write().await;
+        save_config(path, config)?;
+        *current = next;
         Ok(())
     }
 }
@@ -441,19 +389,77 @@ mod review_tests {
             calls: AtomicUsize::new(0),
             hang_first,
         });
+        let mut providers = ProviderSet::default();
+        providers.insert(provider, &ImageGenSystemConfig::default().providers[0]);
         (
             ImageGenService {
-                providers: Arc::new(RwLock::new(HashMap::from([(
-                    "controlled".into(),
-                    provider,
-                )]))),
-                provider_configs: Arc::new(RwLock::new(HashMap::new())),
-                default_provider: Arc::new(RwLock::new(Some("controlled".into()))),
+                providers: Arc::new(RwLock::new(providers)),
                 output_dir: output,
                 generating: Arc::new(AtomicBool::new(false)),
             },
             started,
         )
+    }
+
+    #[tokio::test]
+    async fn failed_imagegen_saves_preserve_the_last_working_providers_and_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("imagegen_config.json");
+        let (service, _) = controlled_service(directory.path().into(), false);
+        let mut config = ImageGenSystemConfig::default();
+        config.providers[0].enabled = false;
+        config.providers[1].enabled = true;
+        service.save_and_reload(&path, &config).await.unwrap();
+        let saved = fs::read(&path).unwrap();
+        let mut invalid = config.clone();
+        invalid.providers.clear();
+        assert!(service.save_and_reload(&path, &invalid).await.is_err());
+        assert_eq!(fs::read(&path).unwrap(), saved);
+        assert_eq!(service.list_providers().await, ["sd_local"]);
+
+        config.enabled = false;
+        let bad_path = path.join("directory-is-a-file.json");
+        assert!(service.save_and_reload(&bad_path, &config).await.is_err());
+        assert_eq!(fs::read(&path).unwrap(), saved);
+        assert_eq!(service.list_providers().await, ["sd_local"]);
+        service.save_and_reload(&path, &config).await.unwrap();
+        assert!(service.list_providers().await.is_empty());
+        assert!(!crate::imagegen::config::load_config(&path).enabled);
+    }
+
+    #[tokio::test]
+    async fn generation_does_not_block_switching_to_the_next_configuration() {
+        let directory = tempfile::tempdir().unwrap();
+        let (service, started) = controlled_service(directory.path().into(), true);
+        let worker = service.clone();
+        let task =
+            tokio::spawn(async move { worker.generate("first".into(), None, None, None).await });
+        started.notified().await;
+        let config: ImageGenSystemConfig = serde_json::from_value(serde_json::json!({
+            "default_provider": "removed",
+            "providers": [
+                {"id":"first","provider_type":"stable_diffusion","prompt_prefix":"new"},
+                {"id":"second","provider_type":"stable_diffusion"}
+            ]
+        }))
+        .unwrap();
+        let path = directory.path().join("imagegen_config.json");
+        tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            service.save_and_reload(&path, &config),
+        )
+        .await
+        .expect("an active generation must release the provider lock")
+        .unwrap();
+        let first = service.providers.read().await.select(None).unwrap();
+        assert_eq!(first.0, "first");
+        assert_eq!(first.1.prompt_prefix.as_deref(), Some("new"));
+        let restored = ProviderSet::from_config(&crate::imagegen::config::load_config(&path));
+        assert_eq!(restored.select(None).unwrap().0, first.0);
+        assert_eq!(restored.select(Some("second".into())).unwrap().0, "second");
+        assert!(!task.is_finished());
+        task.abort();
+        assert!(matches!(task.await, Err(error) if error.is_cancelled()));
     }
 
     #[tokio::test]

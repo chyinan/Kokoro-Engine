@@ -1,5 +1,5 @@
 use crate::error::KokoroError;
-use crate::imagegen::config::{load_config, save_config, ImageGenSystemConfig};
+use crate::imagegen::config::{load_config, ImageGenSystemConfig};
 use crate::imagegen::WindowSizeState;
 use crate::imagegen::{ImageGenParams, ImageGenResult, ImageGenService};
 use crate::ipc::wire::Response;
@@ -39,12 +39,7 @@ pub async fn save_imagegen_config(
 ) -> Result<(), KokoroError> {
     let app_data = crate::utils::paths::app_data_dir();
     let config_path = app_data.join("imagegen_config.json");
-    save_config(&config_path, &config).map_err(|e| KokoroError::Config(e.to_string()))?;
-    state
-        .reload_from_config(&config)
-        .await
-        .map_err(|e| KokoroError::Config(format!("failed to reload imagegen providers: {}", e)))?;
-    Ok(())
+    state.save_and_reload(&config_path, &config).await
 }
 
 #[command]

@@ -1121,6 +1121,7 @@
             "option_configs": "匯入設定檔",
             "conflict_label": "沖突策略",
             "conflict_overwrite": "覆蓋",
+            "overwrite_history_warning": "覆蓋會取代本機所有角色的記憶和對話。若要保留本機記錄，請選擇「跳過已有」。",
             "conflict_skip": "跳過已有"
         },
         "pet": {

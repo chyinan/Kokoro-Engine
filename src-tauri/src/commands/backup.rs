@@ -3,6 +3,8 @@
 mod database_import;
 mod export;
 mod legacy_characters;
+mod memory_ids;
+pub(super) use export::write_automatic_backup;
 
 use crate::ai::context::{acquire_database_operation_write_guard, AIOrchestrator};
 use crate::bot::{BotConfig, BotRuntimeService, PreparedBotConfigCommit};
@@ -386,6 +388,15 @@ pub struct ImportOptions {
     pub ignored_characters: Vec<String>,
 }
 
+impl ImportOptions {
+    fn excluded_profile_ids(&self) -> impl Iterator<Item = &str> {
+        self.ignored_characters
+            .iter()
+            .chain(self.character_merges.iter().map(|merge| &merge.imported_id))
+            .map(|id| id.trim())
+    }
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, specta::Type)]
 #[serde(rename_all = "lowercase")]
 pub enum ConflictStrategy {
@@ -430,7 +441,7 @@ pub struct ImportResult {
 
 // ── Helpers ──────────────────────────────────────────
 
-fn app_data_dir(app: &AppHandle) -> Result<PathBuf, KokoroError> {
+pub(super) fn app_data_dir(app: &AppHandle) -> Result<PathBuf, KokoroError> {
     // Native acceptance uses the same explicit debug data root as the live DB.
     #[cfg(debug_assertions)]
     if std::env::var_os("KOKORO_TEST_DATA_ROOT").is_some() {
@@ -916,6 +927,20 @@ fn create_scoped_temp_dir_in(parent: &Path, prefix: &str) -> Result<TempDirGuard
     Ok(TempDirGuard(path))
 }
 
+fn import_staging_directory(
+    app_data: &Path,
+    with_resources: bool,
+) -> Result<TempDirGuard, KokoroError> {
+    if !with_resources {
+        return create_scoped_temp_dir("kokoro_import");
+    }
+    // Promotion and rollback use directory renames. System TEMP can be on a
+    // different volume from the installed character packages and avatars.
+    ensure_non_redirected_parent_chain(app_data, app_data)?;
+    create_non_redirected_directory_chain(app_data)?;
+    create_scoped_temp_dir_in(app_data, ".kokoro_import")
+}
+
 pub(crate) fn stage_backup_configs(
     backup_path: &Path,
 ) -> Result<Vec<(String, String)>, KokoroError> {
@@ -1158,6 +1183,30 @@ struct ResourcePromotionGuard {
 pub(crate) struct StagedCharacterResources {
     packages: Vec<(String, String)>,
     instance_ids: Vec<String>,
+}
+
+impl StagedCharacterResources {
+    /// Only restore resources referenced by an incoming profile. A merged
+    /// character contributes its history while keeping the local profile.
+    fn retain_referenced(
+        &mut self,
+        rows: &[PreparedCharacterRow],
+        excluded: &HashSet<String>,
+    ) -> HashSet<(String, String)> {
+        let mut templates = HashSet::new();
+        let mut avatars = HashSet::new();
+        for row in rows.iter().filter(|row| !excluded.contains(&row.id)) {
+            if let (Some(id), Some(version)) = (&row.template_id, &row.template_version) {
+                templates.insert((id.clone(), version.clone()));
+            }
+            if row.avatar_path.is_some() {
+                avatars.insert(row.id.as_str());
+            }
+        }
+        self.packages.retain(|key| templates.contains(key));
+        self.instance_ids.retain(|id| avatars.contains(id.as_str()));
+        templates
+    }
 }
 
 impl ResourcePromotionGuard {
@@ -1659,9 +1708,8 @@ pub(crate) async fn load_template_references(
         .collect()
 }
 
-async fn prepare_character_rows(
+async fn read_character_rows(
     source: &SqlitePool,
-    resolver: &dyn CharacterPackageResolver,
 ) -> Result<Vec<PreparedCharacterRow>, KokoroError> {
     let source_has_table: Option<String> = sqlx::query_scalar(
         "SELECT name FROM sqlite_master WHERE type='table' AND name='characters'",
@@ -1726,33 +1774,9 @@ async fn prepare_character_rows(
         let template_id: Option<String> = row.try_get("template_id")?;
         let template_version: Option<String> = row.try_get("template_version")?;
         let stored_avatar_path: Option<String> = row.try_get("avatar_path")?;
-        let managed_avatar = stored_avatar_path
-            .as_deref()
-            .and_then(parse_instance_avatar_reference)
-            .filter(|resource_id| *resource_id == id.as_str())
-            .map(|resource_id| resolver.resolve_instance_avatar(resource_id))
-            .transpose()
-            .map_err(KokoroError::Validation)?
-            .flatten();
-        let avatar_path = if managed_avatar.is_some() {
-            managed_avatar
-        } else {
-            match (&template_id, &template_version) {
-                (Some(template_id), Some(template_version)) => resolver
-                    .resolve_exact(template_id, template_version)
-                    .map_err(KokoroError::Validation)?
-                    .and_then(|package| {
-                        package.avatar_path.map(|relative| {
-                            package
-                                .package_dir
-                                .join(relative)
-                                .to_string_lossy()
-                                .into_owned()
-                        })
-                    }),
-                _ => None,
-            }
-        };
+        // Only an instance's own managed reference can claim a staged avatar.
+        let avatar_path = stored_avatar_path
+            .filter(|path| parse_instance_avatar_reference(path) == Some(id.as_str()));
         prepared.push(PreparedCharacterRow {
             preserve_existing: false,
             id,
@@ -1776,6 +1800,48 @@ async fn prepare_character_rows(
         });
     }
     Ok(prepared)
+}
+
+impl PreparedCharacterRow {
+    fn resolve_avatar(
+        &mut self,
+        resolver: &dyn CharacterPackageResolver,
+    ) -> Result<(), KokoroError> {
+        if self.avatar_path.is_some() {
+            self.avatar_path = resolver
+                .resolve_instance_avatar(&self.id)
+                .map_err(KokoroError::Validation)?;
+        }
+        if let (None, Some(id), Some(version)) =
+            (&self.avatar_path, &self.template_id, &self.template_version)
+        {
+            self.avatar_path = resolver
+                .resolve_exact(id, version)
+                .map_err(KokoroError::Validation)?
+                .and_then(|package| {
+                    package.avatar_path.map(|relative| {
+                        package
+                            .package_dir
+                            .join(relative)
+                            .to_string_lossy()
+                            .into_owned()
+                    })
+                });
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+async fn prepare_character_rows(
+    source: &SqlitePool,
+    resolver: &dyn CharacterPackageResolver,
+) -> Result<Vec<PreparedCharacterRow>, KokoroError> {
+    let mut rows = read_character_rows(source).await?;
+    for row in &mut rows {
+        row.resolve_avatar(resolver)?;
+    }
+    Ok(rows)
 }
 
 async fn apply_character_rows(
@@ -2870,9 +2936,9 @@ async fn purge_orphaned_memories(
 /// being restored.
 async fn restore_committed_runtime(
     transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    overwrite: bool,
+    options: &ImportOptions,
 ) -> Result<(), KokoroError> {
-    if !overwrite {
+    if options.conflict_strategy != ConflictStrategy::Overwrite {
         return Ok(());
     }
 
@@ -2926,6 +2992,14 @@ async fn restore_committed_runtime(
         return Ok(());
     }
 
+    // The live database may contain a profile with the same ID even though
+    // the backup's profile was ignored or its history routed elsewhere.
+    if options
+        .excluded_profile_ids()
+        .any(|id| id == parsed.runtime.character_id)
+    {
+        return Ok(());
+    }
     let character_exists: i64 =
         sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM characters WHERE id = ?)")
             .bind(&parsed.runtime.character_id)
@@ -3457,14 +3531,14 @@ async fn import_backup(
         Vec::new()
     };
 
-    // Phase 1: Extract everything from ZIP synchronously (ZipFile is !Send)
-    let tmp_guard = create_scoped_temp_dir("kokoro_import")?;
+    let inspection = inspect_backup_archive(file_path)?;
+    let with_resources = should_stage_character_resources(&options, &inspection);
+    let tmp_guard = import_staging_directory(app_data, with_resources)?;
     let tmp_dir = tmp_guard.path();
 
     // Validate every resource before touching live database rows or package paths.
-    let inspection = inspect_backup_archive(file_path)?;
     let resource_staging = tmp_dir.join("character-resources");
-    let staged_resources = if should_stage_character_resources(&options, &inspection) {
+    let mut staged_resources = if with_resources {
         stage_character_resources(file_path, &resource_staging)?
     } else {
         StagedCharacterResources::default()
@@ -3483,25 +3557,33 @@ async fn import_backup(
         .filter(|(filename, _)| should_import_config(filename, options.import_database, has_db))
         .collect();
 
-    let mut promoted_resources = if has_db
-        && (!staged_resources.packages.is_empty() || !staged_resources.instance_ids.is_empty())
-    {
-        promote_staged_resources(
-            &resource_staging,
-            &app_data.join("characters"),
-            &staged_resources,
-            options.conflict_strategy,
-        )?
-    } else {
-        ResourcePromotionGuard::empty()
-    };
-    let (prepared_characters, import_has_characters) = if has_db {
+    let mut promoted_resources = ResourcePromotionGuard::empty();
+    let database = if has_db {
         let placeholders = legacy_characters::prepare(&tmp_db, file_path).await?;
         let source_pool = open_readonly_pool(&tmp_db).await?;
+        let mut rows = read_character_rows(&source_pool).await?;
+        let import_has_characters = table_exists(&source_pool, "characters").await?;
+        source_pool.close().await;
+        let import_pool = resolve_import_pool(app, app_data).await?;
+        let mut excluded: HashSet<_> = options.excluded_profile_ids().map(str::to_owned).collect();
+        if options.conflict_strategy == ConflictStrategy::Skip {
+            let local_ids: Vec<String> = sqlx::query_scalar("SELECT id FROM characters")
+                .fetch_all(&import_pool)
+                .await?;
+            excluded.extend(local_ids);
+        }
+        let references = staged_resources.retain_referenced(&rows, &excluded);
         let catalog_root = app_data.join("characters");
+        if !staged_resources.packages.is_empty() || !staged_resources.instance_ids.is_empty() {
+            promoted_resources = promote_staged_resources(
+                &resource_staging,
+                &catalog_root,
+                &staged_resources,
+                options.conflict_strategy,
+            )?;
+        }
         let local_resolver = LocalCatalogPackageResolver::new(catalog_root.clone());
         let official_resolver = OfficialRegistryPackageResolver::new(catalog_root);
-        let references = load_template_references(&source_pool).await?;
         for (template_id, template_version) in references {
             if local_resolver
                 .resolve_exact(&template_id, &template_version)
@@ -3514,15 +3596,15 @@ async fn import_backup(
                     .map_err(KokoroError::Validation)?;
             }
         }
-        let mut rows = prepare_character_rows(&source_pool, &official_resolver).await?;
         for row in &mut rows {
             row.preserve_existing = placeholders.contains(&row.id);
+            if !excluded.contains(&row.id) {
+                row.resolve_avatar(&official_resolver)?;
+            }
         }
-        let import_has_characters = table_exists(&source_pool, "characters").await?;
-        source_pool.close().await;
-        (rows, import_has_characters)
+        Some((import_pool, rows, import_has_characters))
     } else {
-        (Vec::new(), false)
+        None
     };
 
     let (mut config_replacement, legacy_telegram_config_skip_reason) = replace_import_configs(
@@ -3538,8 +3620,7 @@ async fn import_backup(
         ..ImportResult::default()
     };
 
-    if has_db {
-        let import_pool = resolve_import_pool(app, app_data).await?;
+    if let Some((import_pool, prepared_characters, import_has_characters)) = database {
         let mut conn = database_import::restore_database(
             &import_pool,
             &tmp_db,
@@ -3602,6 +3683,7 @@ async fn import_backup(
 
 #[cfg(test)]
 mod tests {
+    mod character_resources;
     mod legacy_import;
 
     use super::*;
@@ -5609,9 +5691,12 @@ mod tests {
         .unwrap();
 
         let mut transaction = connection.begin().await.unwrap();
-        restore_committed_runtime(&mut transaction, true)
-            .await
-            .unwrap();
+        restore_committed_runtime(
+            &mut transaction,
+            &bot_import_options(true, ConflictStrategy::Overwrite),
+        )
+        .await
+        .unwrap();
         transaction.commit().await.unwrap();
 
         let restored: String = sqlx::query_scalar(
@@ -5685,9 +5770,12 @@ mod tests {
         .unwrap();
 
         let mut transaction = connection.begin().await.unwrap();
-        restore_committed_runtime(&mut transaction, true)
-            .await
-            .unwrap();
+        restore_committed_runtime(
+            &mut transaction,
+            &bot_import_options(true, ConflictStrategy::Overwrite),
+        )
+        .await
+        .unwrap();
         transaction.commit().await.unwrap();
 
         let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM character_activation_runtime")

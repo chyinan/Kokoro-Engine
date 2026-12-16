@@ -120,12 +120,32 @@ struct DatabaseSnapshot {
     _directory: TempDirGuard,
 }
 
+#[derive(Clone, Copy)]
+enum ExportMode {
+    Manual(ExportOptions),
+    Automatic,
+}
+
+impl ExportMode {
+    fn include_resources(self) -> bool {
+        match self {
+            Self::Manual(options) => options.include_character_resources,
+            Self::Automatic => false,
+        }
+    }
+}
+
 async fn snapshot_database(
     source: &Path,
-    include_resources: bool,
+    mode: ExportMode,
 ) -> Result<Option<DatabaseSnapshot>, KokoroError> {
     if open_regular_non_redirected_file(source, "database")?.is_none() {
-        return Ok(None);
+        return match mode {
+            ExportMode::Manual(_) => Ok(None),
+            ExportMode::Automatic => Err(KokoroError::NotFound(
+                "Automatic backup requires kokoro.db".into(),
+            )),
+        };
     }
     let parent = source.parent().unwrap_or_else(|| Path::new("."));
     ensure_non_redirected_parent_chain(parent, parent)?;
@@ -162,7 +182,16 @@ async fn snapshot_database(
                 "database snapshot integrity check failed: {integrity}"
             )));
         }
-        let resources = if include_resources {
+        // A zero-byte or unrelated SQLite file can also pass integrity_check.
+        // Automatic retention must only advance for a readable Kokoro snapshot.
+        if matches!(mode, ExportMode::Automatic) {
+            sqlx::query(
+                "SELECT id, content, embedding, created_at, importance FROM memories LIMIT 0",
+            )
+            .execute(&pool)
+            .await?;
+        }
+        let resources = if mode.include_resources() {
             CharacterResources {
                 packages: load_template_references(&pool).await?,
                 avatars: sqlx::query_as(
@@ -277,9 +306,25 @@ pub(super) async fn write_backup(
     out_path: &Path,
     options: ExportOptions,
 ) -> Result<ExportResult, KokoroError> {
+    write_archive(app_data, out_path, ExportMode::Manual(options)).await
+}
+
+pub(in crate::commands) async fn write_automatic_backup(
+    app_data: &Path,
+    out_path: &Path,
+) -> Result<ExportResult, KokoroError> {
+    write_archive(app_data, out_path, ExportMode::Automatic).await
+}
+
+async fn write_archive(
+    app_data: &Path,
+    out_path: &Path,
+    mode: ExportMode,
+) -> Result<ExportResult, KokoroError> {
     let _database_operation_guard = acquire_database_operation_read_guard().await;
     ensure_non_redirected_parent_chain(app_data, app_data)?;
     validate_export_target(app_data, out_path)?;
+    let snapshot = snapshot_database(&db_path(app_data), mode).await?;
     let (mut export_guard, file) = create_atomic_export_file(out_path)?;
     let mut zip = zip::ZipWriter::new(file);
     let zip_options =
@@ -289,7 +334,7 @@ pub(super) async fn write_backup(
         version: BACKUP_FORMAT_VERSION.to_string(),
         created_at: chrono::Utc::now().to_rfc3339(),
         app_version: env!("CARGO_PKG_VERSION").to_string(),
-        includes_character_resources: options.include_character_resources,
+        includes_character_resources: mode.include_resources(),
     };
     let manifest_json = serde_json::to_string_pretty(&manifest)
         .map_err(|e| KokoroError::Internal(format!("Serialize error: {e}")))?;
@@ -298,14 +343,12 @@ pub(super) async fn write_backup(
     zip.write_all(manifest_json.as_bytes())?;
 
     let mut stats = BackupStats::default();
-    if let Some(snapshot) =
-        snapshot_database(&db_path(app_data), options.include_character_resources).await?
-    {
+    if let Some(snapshot) = snapshot {
         zip.start_file("kokoro.db", zip_options)
             .map_err(|e| KokoroError::Internal(format!("ZIP error: {e}")))?;
         copy_database(snapshot.file, &mut zip)?;
         stats = snapshot.stats;
-        if options.include_character_resources {
+        if mode.include_resources() {
             write_character_resources(&mut zip, zip_options, app_data, snapshot.resources)?;
         }
     }
@@ -360,7 +403,15 @@ mod tests {
             .execute(&pool).await.unwrap();
         sqlx::query("INSERT INTO characters VALUES ('alice','cat','1.0.0','character-instance-resource://alice/avatar.png')")
             .execute(&pool).await.unwrap();
-        let snapshot = snapshot_database(&database, true).await.unwrap().unwrap();
+        let snapshot = snapshot_database(
+            &database,
+            ExportMode::Manual(ExportOptions {
+                include_character_resources: true,
+            }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
         sqlx::query("DELETE FROM characters")
             .execute(&pool)
             .await

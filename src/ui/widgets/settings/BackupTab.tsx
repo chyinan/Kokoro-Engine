@@ -383,7 +383,10 @@ export function BackupTab({
                                         type="number"
                                         min={1} max={365}
                                         value={autoBackup.keep_days}
-                                        onChange={e => setAutoBackup(prev => ({ ...prev, keep_days: Math.max(1, parseInt(e.target.value) || 1) }))}
+                                        onChange={e => {
+                                            const days = Math.trunc(e.currentTarget.valueAsNumber || 1);
+                                            setAutoBackup(prev => ({ ...prev, keep_days: Math.min(365, Math.max(1, days)) }));
+                                        }}
                                         className="w-16 px-2 py-1 rounded text-xs bg-black/30 border border-[var(--color-border)] text-[var(--color-text-primary)] text-center"
                                     />
                                     <span className="text-xs text-[var(--color-text-muted)]">{t('settings.backup.auto_keep_suffix')}</span>
@@ -600,6 +603,8 @@ export function BackupTab({
                             <div className="flex gap-2">
                                 {(["overwrite", "skip"] as const).map(s => (
                                     <button key={s} onClick={() => setConflictStrategy(s)}
+                                        aria-pressed={conflictStrategy === s}
+                                        disabled={importing}
                                         className={clsx(
                                             "px-3 py-1.5 rounded text-xs font-heading transition-colors",
                                             conflictStrategy === s
@@ -611,6 +616,12 @@ export function BackupTab({
                                     </button>
                                 ))}
                             </div>
+                            {importDb && conflictStrategy === "overwrite" && (
+                                <p className="flex items-start gap-2 text-xs text-amber-300">
+                                    <AlertTriangle size={13} className="mt-0.5 shrink-0" aria-hidden="true" />
+                                    {t('settings.backup.overwrite_history_warning')}
+                                </p>
+                            )}
                         </div>
 
                         {/* Confirm */}

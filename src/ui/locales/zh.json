@@ -1130,6 +1130,7 @@
             "option_configs": "导入配置文件",
             "conflict_label": "冲突策略",
             "conflict_overwrite": "覆盖",
+            "overwrite_history_warning": "覆盖会替换本机所有角色的记忆和对话。要保留本机记录，请选择“跳过已有”。",
             "conflict_skip": "跳过已有"
         },
         "pet": {

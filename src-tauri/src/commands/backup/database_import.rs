@@ -105,7 +105,7 @@ pub(super) async fn restore_database(
         options.conflict_strategy.as_str(),
     )
     .await?;
-    restore_committed_runtime(&mut transaction, overwrite).await?;
+    restore_committed_runtime(&mut transaction, options).await?;
 
     // Characters are restored above, so this is the first point where an
     // imported memory can be attributed to an owner. Anything still without
@@ -248,6 +248,10 @@ async fn prepare_character_routes(
         .filter(|row| ignored_ids.contains(row.id.as_str()))
         .count() as i64;
     prepared_characters.retain(|row| !ignored_ids.contains(row.id.as_str()));
+
+    if options.conflict_strategy == ConflictStrategy::Skip {
+        super::memory_ids::remember_merge_sources(transaction, &options.character_merges).await?;
+    }
 
     // Merging rewrites the remaining imported rows before they are copied, so
     // memories and conversations land on the local character the user picked.
@@ -407,10 +411,11 @@ async fn merge_history(
     // dropped instead of being attached; messages are only copied for
     // conversations that are new locally and are re-numbered above every
     // local message id so they cannot collide either.
+    let relocated = super::memory_ids::relocate_foreign_ids(transaction).await?;
     let memory_conflicts = resolve_skip_memory_conflicts(transaction).await?;
     let new_conversations = prepare_skip_conversation_scope(transaction).await?;
     result.debug_log.push(format!(
-                "skip scope: {} conflicting memory id(s), {} dropped relation row(s), {} new conversation(s)",
+                "skip scope: {relocated} relocated memory id(s), {} conflicting memory id(s), {} dropped relation row(s), {} new conversation(s)",
                 memory_conflicts.conflicting_ids,
                 memory_conflicts.dropped_relations,
                 new_conversations

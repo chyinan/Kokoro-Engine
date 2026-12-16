@@ -122,6 +122,35 @@ describe("backup preview ownership", () => {
   const pickAgain = () => act(async () => click(byText("button", "settings.backup.import_button")[0]));
   const confirm = () => byText("button", "settings.backup.confirm_import");
 
+  it("shows the scope of database replacement only while overwriting history", async () => {
+    await renderBackupTab();
+    const warning = "settings.backup.overwrite_history_warning";
+    expect(container.textContent).toContain(warning);
+    await act(async () => click(byText("button", "settings.backup.conflict_skip")[0]));
+    expect(container.textContent).not.toContain(warning);
+    await act(async () => click(byText("button", "settings.backup.conflict_overwrite")[0]));
+    await act(async () => click(byText("label", "settings.backup.option_database")[0].querySelector("input")!));
+    expect(container.textContent).not.toContain(warning);
+    expect(importData).not.toHaveBeenCalled();
+  });
+
+  it("keeps typed retention days inside the range offered by the settings panel", async () => {
+    await renderBackupTab();
+    const change = vi.fn();
+    await act(async () => root.render(<BackupTab
+      autoBackupConfig={{ enabled: true, backup_dir: "backups", auto_cleanup: true, interval_days: 1, keep_days: 30 }}
+      onAutoBackupConfigChange={change}
+    />));
+    const days = container.querySelector<HTMLInputElement>('input[type="number"][max="365"]')!;
+    for (const [input, expected] of [["1000000000", 365], ["0", 1], ["45", 45]] as const) {
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(days, input);
+        days.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      expect(change).toHaveBeenLastCalledWith(expect.objectContaining({ keep_days: expected }));
+    }
+  });
+
   it("keeps the latest preview and its import options paired with the chosen file", async () => {
     let finish!: (preview: ImportPreview) => void;
     vi.mocked(open).mockResolvedValueOnce("first.kokoro").mockResolvedValueOnce("second.kokoro");
