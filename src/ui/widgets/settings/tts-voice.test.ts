@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { normalizeTtsVoice, stripTtsProviderVoiceId, usesShortTtsVoiceId } from "./tts-voice";
+import { getTtsVoiceOptions, normalizeTtsVoice, stripTtsProviderVoiceId, usesShortTtsVoiceId } from "./tts-voice";
 import type { TtsSystemConfig, VoiceProfile } from "../../../lib/kokoro-bridge";
 
 const realtimeConfig: TtsSystemConfig = {
@@ -38,5 +38,26 @@ describe("OpenAI Realtime voice configuration", () => {
     it("uses the configured default voice after loading persisted settings", () => {
         expect(normalizeTtsVoice("openai_realtime", "", realtimeVoices, realtimeConfig)).toBe("marin");
         expect(realtimeConfig.providers[0].extra).toEqual({ instructions: "Speak calmly", retained: true });
+    });
+});
+
+describe("TTS voice options", () => {
+    it("groups Edge voices by language and keeps the original order within each language", () => {
+        const voices = ["zh", "en", "en"].map((language, index) => ({
+            ...realtimeVoices[index], provider_id: "edge", language, voice_id: `edge_${index}`,
+        }));
+        expect(getTtsVoiceOptions("edge_tts", voices)).toMatchObject([
+            { label: "EN", options: [{ value: "1", description: "neutral · cloud" }, { value: "2" }] },
+            { label: "ZH", options: [{ value: "0" }] },
+        ]);
+        expect(getTtsVoiceOptions("edge_tts", voices.slice(0, 1))).toMatchObject([{ label: "ZH" }]);
+    });
+
+    it("preserves full IDs for ordinary providers and uses short IDs for OpenAI", () => {
+        const voices = realtimeVoices.slice(0, 1);
+        expect(getTtsVoiceOptions("azure", voices)).toMatchObject([{ value: "openai_realtime_marin" }]);
+        expect(getTtsVoiceOptions("openai_realtime", voices)).toEqual([
+            { value: "marin", label: "marin", description: "neutral · multilingual" },
+        ]);
     });
 });

@@ -39,7 +39,7 @@
 ## 进程与框架边界
 
 - 未启动持久任务的简单配置读写、选择状态读取、只读远端探测和内嵌资源 URI 响应由同步代码或 Tauri 命令 future 直接完成，没有自己的后台调度器。共享 SQLite 读写和可能跨 await 的提交入口通过上表登记；SQLite 的 worker 线程由池关闭统一回收。
-- 浏览器相机和语音资源在 `src/features/camera/CameraWatcher.tsx`、`src/ui/widgets/settings/VisionTab.tsx`、`src/ui/hooks/{useVoiceInput,useWakeWord}.ts`、`src/core/services/voice-interrupt-service.ts` 管理，显式停止 media tracks、定时器、节点与 AudioContext。UI 订阅、动画、轮询的 owner 是各 webview/组件；示例为 `src/lib/chat/application.ts::disconnect`、`src/ui/widgets/settings/{BotTab,McpTab}.tsx` 和 `src/windows/{PetWindow,BubbleWindow}.tsx` 的卸载清理。它们不是 Rust 后台任务，整个 webview 随最终退出关闭。
+- 浏览器相机和语音资源由 `src/features/camera/CameraWatcher.tsx`、`src/ui/widgets/settings/VisionCameraPreview.tsx`、`src/ui/hooks/{useVoiceInput,useWakeWord}.ts`、`src/core/services/voice-interrupt-service.ts` 管理，关闭时释放媒体轨道、定时器、节点和 AudioContext。各 WebView 及其组件负责清理 UI 订阅、动画和轮询，具体见 `src/lib/chat/application.ts::disconnect`、`src/ui/widgets/settings/{BotTab,McpTab}.tsx` 和 `src/windows/{PetWindow,BubbleWindow}.tsx`。
 - 脚本、Warp/Hyper、Tauri、SQLx 和设备/模型 SDK 内部活动按所属资源的 stop/join 边界处理。直接运行的远端模型服务、用户手动启动的进程及独立 AstrBot 部署不属于此进程，关闭客户端不承诺停止这些外部服务。
 - MCP stdio、Codex app-server 和 OmniVoice 的正常关闭等待本地子进程退出。Windows 通过启用 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` 的 Job Object 管理子进程和组内后代，强制结束主进程时由系统关闭 Job 句柄并发出终止。Unix 上由应用向自有进程组发出停止信号。如果主进程在这一步前执行 `_exit`，子进程可能留下，退出报告保留未确认的 owner。MCP Streamable HTTP 等待本地 SDK 关闭并尝试删除远端会话，远端拒绝或没有确认时无法据此判断会话是否已释放。
 - Tauri 2.10.3 的 `ExitRequestApi::prevent_exit` 无法阻止框架内置的 `RESTART_EXIT_CODE`。仓库的 process restart 权限目前没有产品调用方，保留原权限；调用该底层重启或在应用收到退出事件之前被操作系统终止，不执行异步排空协议。

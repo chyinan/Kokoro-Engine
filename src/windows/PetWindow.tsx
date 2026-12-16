@@ -9,7 +9,6 @@ import Live2DViewer from "../features/live2d/Live2DViewerLoader";
 import PetContextMenu from "../features/pet/PetContextMenu";
 import { usePetChat } from "../features/pet/usePetChat";
 import type { Live2DViewerHandle } from "../features/live2d/Live2DViewer";
-import "../ui/i18n";
 import { live2dUrl } from "../lib/utils";
 import { getCommittedCharacterRuntime, BUILTIN_LIVE2D_MODEL_PATH } from "../lib/kokoro-bridge";
 import { APP_SETTING_KEYS, readStringSetting } from "../lib/app-settings";

@@ -21,10 +21,9 @@ import { onChatCue } from "../../lib/kokoro-bridge";
 import { chatApplication } from "../../lib/chat/application";
 import { chatEventMatchesView } from "../../lib/chat/projection";
 import { interactionService, type GestureEvent } from "../../core/services/interaction-service";
-import * as PIXI from "pixi.js";
+import { Application, clearTextureCache, Ticker, type InteractionEvent } from "./pixi-runtime";
 
-PIXI.utils.skipHello();
-Live2DModel.registerTicker(PIXI.Ticker);
+Live2DModel.registerTicker(Ticker);
 
 // ── Types ──────────────────────────────────────────
 
@@ -96,7 +95,7 @@ export interface Live2DViewerProps {
 const Live2DViewer = forwardRef<Live2DViewerHandle, Live2DViewerProps>(
     ({ modelUrl, modelPath = null, modelSource = "none", controller, onHitAreaTap, className, backgroundAlpha = 0, displayMode = "full", gazeTracking = true, fixedSize, scaleMultiplier = 1, maxFps = 60, onModelLoaded, enableHorizontalDrag = false, horizontalOffsetStorageKey }, ref) => {
         const containerRef = useRef<HTMLDivElement>(null);
-        const appRef = useRef<PIXI.Application | null>(null);
+        const appRef = useRef<Application | null>(null);
         const modelRef = useRef<Live2DModel | null>(null);
         const gazeTrackingRef = useRef(gazeTracking);
         const fitModelRef = useRef<(() => void) | null>(null);
@@ -231,7 +230,7 @@ const Live2DViewer = forwardRef<Live2DViewerHandle, Live2DViewerProps>(
         }, [maxFps]);
 
         // Gaze tracking: model eyes follow cursor
-        const handlePointerMove = useCallback((e: PIXI.InteractionEvent) => {
+        const handlePointerMove = useCallback((e: InteractionEvent) => {
             const model = modelRef.current;
             if (!model || !gazeTrackingRef.current) return;
             model.focus(e.data.global.x, e.data.global.y);
@@ -242,7 +241,7 @@ const Live2DViewer = forwardRef<Live2DViewerHandle, Live2DViewerProps>(
             if (!container) return;
 
             // Create PixiJS application
-            const app = new PIXI.Application({
+            const app = new Application({
                 backgroundAlpha: backgroundAlpha,
                 resizeTo: fixedSize ? undefined : container,
                 width: fixedSize?.width,
@@ -272,7 +271,7 @@ const Live2DViewer = forwardRef<Live2DViewerHandle, Live2DViewerProps>(
             let removeHorizontalDragListeners: (() => void) | null = null;
 
             // Clear PIXI texture cache to avoid stale error results from previous loads
-            PIXI.utils.clearTextureCache();
+            clearTextureCache();
 
             const loadModel = async () => {
                 try {
@@ -404,8 +403,7 @@ const Live2DViewer = forwardRef<Live2DViewerHandle, Live2DViewerProps>(
                     // Handle resize (only if not fixed size)
                     app.renderer.on('resize', fitModel);
 
-                    // Ensure model is interactive
-                    (model as any).interactive = true;
+                    model.interactive = true;
 
                     // ── Pointer-based gesture detection ──
                     // Replaces model.on("hit") with tap / long_press detection
@@ -461,7 +459,7 @@ const Live2DViewer = forwardRef<Live2DViewerHandle, Live2DViewerProps>(
                         }
                     };
 
-                    model.on("pointerdown", (e: PIXI.InteractionEvent) => {
+                    model.on("pointerdown", (e: InteractionEvent) => {
                         if (e.data.button !== 0) return; // 只处理左键
                         pointerDownTime = Date.now();
                         clearLongPress();
@@ -474,7 +472,7 @@ const Live2DViewer = forwardRef<Live2DViewerHandle, Live2DViewerProps>(
                         }, LONG_PRESS_MS);
                     });
 
-                    model.on("pointerup", (e: PIXI.InteractionEvent) => {
+                    model.on("pointerup", (e: InteractionEvent) => {
                         if (e.data.button !== 0) return; // 只处理左键
                         if (longPressTimer === null) return; // Cancelled or already fired.
                         clearLongPress();
@@ -631,7 +629,7 @@ const Live2DViewer = forwardRef<Live2DViewerHandle, Live2DViewerProps>(
                         container.removeEventListener("contextmenu", handleRightDragContextMenu, true);
                     };
 
-                    app.stage.addChild(model as unknown as PIXI.DisplayObject);
+                    app.stage.addChild(model);
 
                     // Add update loop
                     tick = (delta: number) => {

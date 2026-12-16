@@ -6,7 +6,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { VisionConfig } from "@/lib/kokoro-bridge";
-import { saveVisionConfig } from "@/lib/kokoro-bridge";
+import { getLlamaCppStatus, getVisionConfig, listOllamaModels, saveVisionConfig } from "@/lib/kokoro-bridge";
 import VisionTab from "./VisionTab";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -105,6 +105,102 @@ describe("VisionTab lifecycle", () => {
   afterEach(() => {
     document.body.replaceChildren();
     vi.clearAllMocks();
+  });
+
+  it("keeps a draft supplied while the first config read is pending and only tests saved settings", async () => {
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    const saved = { ...defaultConfig, camera_enabled: false };
+    const draft = { ...saved, vlm_enabled: false };
+    let finish!: (config: VisionConfig) => void;
+    vi.mocked(getVisionConfig).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    try {
+      await act(async () => root.render(<VisionTab />));
+      await act(async () => root.render(<VisionTab initialConfig={draft} committedConfig={saved} />));
+      await act(async () => finish(saved));
+      expect(container.querySelector('[aria-label="vlm-enable-toggle"]')?.getAttribute("aria-pressed")).toBe("false");
+      expect(container.textContent).toContain("settings.vision.test.save_first");
+      await act(async () => root.render(<VisionTab initialConfig={draft} committedConfig={draft} />));
+      expect(container.textContent).not.toContain("settings.vision.test.save_first");
+    } finally {
+      act(() => root.unmount());
+    }
+  });
+
+  it("keeps the current llama.cpp model when a previous Ollama lookup finishes late", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    const ollama = { ...defaultConfig, camera_enabled: false, vlm_provider: "ollama" };
+    const llamaCpp = { ...ollama, vlm_provider: "llama_cpp", vlm_model: "local-model", vlm_base_url: "http://localhost:8080" };
+    let finish!: () => void;
+    vi.mocked(listOllamaModels).mockReturnValueOnce(new Promise(resolve => {
+      finish = () => resolve([{ name: "stale", size: null, modified_at: null }]);
+    }));
+    vi.mocked(getLlamaCppStatus).mockResolvedValueOnce({
+      available_models: [], current_model: llamaCpp.vlm_model, context_length: null,
+    });
+    try {
+      await act(async () => root.render(<VisionTab initialConfig={ollama} />));
+      await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+      expect(listOllamaModels).toHaveBeenCalledWith(ollama.vlm_base_url);
+      await act(async () => root.render(<VisionTab initialConfig={llamaCpp} />));
+      await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+      expect(getLlamaCppStatus).toHaveBeenCalledWith(llamaCpp.vlm_base_url);
+      await act(async () => finish());
+      expect(container.textContent).toContain("local-model");
+      expect(container.textContent).not.toContain("stale");
+    } finally {
+      act(() => root.unmount());
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps an unsaved local edit when only the committed baseline changes", async () => {
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    const initial = { ...defaultConfig, camera_enabled: false };
+    try {
+      await act(async () => root.render(<VisionTab initialConfig={initial} committedConfig={initial} />));
+      const toggle = container.querySelector<HTMLButtonElement>('[aria-label="auto-vision-enable-toggle"]')!;
+      await act(async () => toggle.click());
+      await act(async () => root.render(
+        <VisionTab initialConfig={initial} committedConfig={{ ...initial, capture_interval_secs: 30 }} />,
+      ));
+      expect(toggle.getAttribute("aria-pressed")).toBe("true");
+      expect(container.textContent).toContain("settings.vision.test.save_first");
+    } finally {
+      act(() => root.unmount());
+    }
+  });
+
+  it("keeps an offline device selected until the user explicitly picks the available camera", async () => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const onConfigChange = vi.fn();
+    const media = vi.mocked(navigator.mediaDevices.getUserMedia);
+    media.mockImplementationOnce(media.getMockImplementation()!).mockRejectedValueOnce(
+      new DOMException("Camera disconnected", "OverconstrainedError"),
+    );
+    try {
+      await act(async () => root.render(
+        <VisionTab initialConfig={{ ...defaultConfig, camera_device_id: "offline" }} onConfigChange={onConfigChange} />,
+      ));
+      expect(media).toHaveBeenCalledTimes(2);
+      expect(media).toHaveBeenLastCalledWith({ video: { deviceId: { exact: "offline" } } });
+      expect(onConfigChange).not.toHaveBeenCalled();
+      const picker = [...container.querySelectorAll("button")].find(button =>
+        button.textContent === "settings.vision.camera.device.label");
+      await act(async () => picker!.click());
+      const camera = [...document.querySelectorAll("span")].find(item => item.textContent === "Camera 1");
+      await act(async () => camera!.click());
+      expect(onConfigChange).toHaveBeenCalledExactlyOnceWith(defaultConfig);
+      expect(media).toHaveBeenLastCalledWith({ video: { deviceId: { exact: "mock-camera-1" } } });
+      expect(container.querySelector("video")?.classList.contains("invisible")).toBe(false);
+    } finally {
+      act(() => root.unmount());
+    }
   });
 
   it("does not request a camera for a hidden tab on settings reopen", async () => {

@@ -3,7 +3,7 @@
 /* ── Bundled Latin UI Fonts (OFL 1.1) ───────────────────── */
 @font-face {
   font-family: 'Rajdhani';
-  src: url('/fonts/rajdhani/Rajdhani-Regular.ttf') format('truetype');
+  src: url('/fonts/rajdhani/Rajdhani-Regular.woff2') format('woff2');
   font-weight: 400;
   font-style: normal;
   font-display: swap;
@@ -11,7 +11,7 @@
 
 @font-face {
   font-family: 'Rajdhani';
-  src: url('/fonts/rajdhani/Rajdhani-Medium.ttf') format('truetype');
+  src: url('/fonts/rajdhani/Rajdhani-Medium.woff2') format('woff2');
   font-weight: 500;
   font-style: normal;
   font-display: swap;
@@ -19,7 +19,7 @@
 
 @font-face {
   font-family: 'Rajdhani';
-  src: url('/fonts/rajdhani/Rajdhani-SemiBold.ttf') format('truetype');
+  src: url('/fonts/rajdhani/Rajdhani-SemiBold.woff2') format('woff2');
   font-weight: 600;
   font-style: normal;
   font-display: swap;
@@ -27,7 +27,7 @@
 
 @font-face {
   font-family: 'Rajdhani';
-  src: url('/fonts/rajdhani/Rajdhani-Bold.ttf') format('truetype');
+  src: url('/fonts/rajdhani/Rajdhani-Bold.woff2') format('woff2');
   font-weight: 700;
   font-style: normal;
   font-display: swap;
@@ -35,7 +35,7 @@
 
 @font-face {
   font-family: 'Quicksand';
-  src: url('/fonts/quicksand/Quicksand-wght.ttf') format('truetype');
+  src: url('/fonts/quicksand/Quicksand-wght.woff2') format('woff2');
   font-weight: 300 700;
   font-style: normal;
   font-display: swap;

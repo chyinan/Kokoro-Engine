@@ -4,8 +4,8 @@
 import { act, createElement, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { BotConfig } from "@/lib/kokoro-bridge";
-import { saveBotConfig, startTelegramBot } from "@/lib/kokoro-bridge";
+import type { BotConfig, BotPlatformId } from "@/lib/kokoro-bridge";
+import { saveBotConfig, startBotPlatform, startTelegramBot } from "@/lib/kokoro-bridge";
 import zh from "@/ui/locales/zh.json";
 import BotTab from "./BotTab";
 
@@ -45,6 +45,7 @@ const changed = vi.fn();
 async function renderBot() {
   changed.mockClear();
   vi.mocked(saveBotConfig).mockClear();
+  vi.mocked(startBotPlatform).mockClear();
   vi.mocked(startTelegramBot).mockClear();
   function Harness() {
     const [config, setConfig] = useState(initialConfig);
@@ -64,12 +65,23 @@ async function renderBot() {
   await act(async () => root.render(createElement(Harness)));
 }
 
-async function addChat(value: string) {
-  const input = container.querySelector<HTMLInputElement>('input[placeholder="telegram.whitelist.placeholder"]')!;
+async function typeId(placeholder: string, value: string) {
+  const input = container.querySelector<HTMLInputElement>(`input[placeholder="${placeholder}"]`)!;
   await act(async () => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
     input.dispatchEvent(new Event("input", { bubbles: true }));
   });
+  return input;
+}
+
+async function selectPlatform(id: BotPlatformId) {
+  await act(async () => container.querySelector<HTMLButtonElement>("button")!.click());
+  const option = [...document.body.querySelectorAll("span")].find(span => span.textContent === `bot.platform.${id}`);
+  await act(async () => option!.click());
+}
+
+async function addChat(value: string) {
+  const input = await typeId("telegram.whitelist.placeholder", value);
   const add = Array.from(container.querySelectorAll("button"))
     .find(button => button.textContent === "telegram.whitelist.add")!;
   await act(async () => add.click());
@@ -82,6 +94,38 @@ afterEach(() => {
 });
 
 describe("Telegram chat authorization settings", () => {
+  it("isolates unsent allow-list entries when changing platforms and keeps the draft Telegram grant", async () => {
+    await renderBot();
+    await addChat("-123");
+    await selectPlatform("qq");
+    const user = await typeId("bot.qq.user_placeholder", "user-one");
+    const group = await typeId("bot.qq.group_placeholder", "group-one");
+    await act(async () => group.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+    expect(user.value).toBe("user-one");
+    expect(group.value).toBe("");
+    expect(changed.mock.lastCall?.[0].qq).toMatchObject({
+      allowed_user_openids: [], allowed_group_openids: ["group-one"],
+    });
+    await selectPlatform("discord");
+    await typeId("bot.discord.channel_placeholder", "pending-channel");
+    await selectPlatform("line");
+    expect(container.querySelector<HTMLInputElement>('input[placeholder="bot.line.user_placeholder"]')?.value).toBe("");
+    await selectPlatform("telegram");
+    expect(container.textContent).toContain("-123");
+    expect(saveBotConfig).not.toHaveBeenCalled();
+  });
+
+  it("saves the selected platform before starting its runtime, separate from Telegram", async () => {
+    await renderBot();
+    await selectPlatform("webhook");
+    const start = [...container.querySelectorAll("button")].find(button => button.textContent?.trim() === "telegram.start");
+    await act(async () => start!.click());
+    expect(saveBotConfig).toHaveBeenCalledExactlyOnceWith({ ...initialConfig, selected_platform: "webhook" });
+    expect(startBotPlatform).toHaveBeenCalledExactlyOnceWith("webhook");
+    expect(saveBotConfig).toHaveBeenCalledBefore(vi.mocked(startBotPlatform));
+    expect(startTelegramBot).not.toHaveBeenCalled();
+  });
+
   it("explains that running with an empty list authorizes no chats", async () => {
     await renderBot();
     expect(container.textContent).toContain("telegram.status.running");

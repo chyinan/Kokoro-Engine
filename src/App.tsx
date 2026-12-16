@@ -1,5 +1,11 @@
 import { commands, events } from "@/lib/generated/ipc";
-import { OnboardingChat } from "./features/onboarding/onboarding-chat";
+import { useHomeLayout } from "./ui/hooks/useHomeLayout";
+import { useOnboarding } from "./ui/hooks/useOnboarding";
+import { useMemoryModelDownload } from "./ui/hooks/useMemoryModelDownload";
+import { useQQAuthorization } from "./ui/hooks/useQQAuthorization";
+import { useModEvents } from "./ui/mods/useModEvents";
+import { useModBackup } from "./ui/mods/useModBackup";
+import { parseMcpJson } from "./lib/mcp-server-config";
 import { chatApplication, submitChat } from "./lib/chat/application";
 import { createImageEventHandlers } from "./lib/chat/image-events";
 import { createEventSubscriptions } from "./lib/event-subscriptions";
@@ -14,13 +20,13 @@ import { motion } from "framer-motion";
 import { Settings } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { LayoutRenderer } from "./ui/layout/LayoutRenderer";
-import { LayoutConfig, type ModMotionAnimation } from "./ui/layout/types";
 import { ThemeProvider } from "./ui/theme/ThemeContext";
 import { defaultTheme } from "./ui/theme/default";
 import { registry } from "./ui/registry/ComponentRegistry";
 import { registerCoreComponents } from "./core/init";
 import { ttsService } from "./core/services";
-import SettingsPanel, { normalizeSettingsTabId, type SettingsTabId } from "./ui/widgets/SettingsPanel";
+import SettingsPanelLoader from "./ui/widgets/SettingsPanelLoader";
+import { normalizeSettingsTabId, type SettingsTabId } from "./ui/widgets/settings/settings-groups";
 import BackgroundLayer from "./ui/widgets/BackgroundLayer";
 import { mapBackgroundAssetUrl } from "./ui/widgets/background-asset-url";
 import WindowTitleBar from "./ui/widgets/WindowTitleBar";
@@ -42,9 +48,6 @@ import {
 } from "./ui/widgets/CharacterRecommendationDialog";
 import { useBackgroundSlideshow } from "./ui/hooks/useBackgroundSlideshow";
 import type { Live2DDisplayMode } from "./features/live2d/Live2DViewer";
-import { mapLive2dModelUrl, type Live2dModelSource } from "./features/live2d/live2d-model-url";
-import { live2dUrl } from "./lib/utils";
-import { MEMORY_MODEL_DIALOG_EVENT } from "./lib/memory-model-gate";
 import { migrateLegacyCharactersToSqlite } from "./lib/legacy-character-migration";
 import {
   APP_SETTING_KEYS,
@@ -75,173 +78,15 @@ import {
   selectCharacterForEditing,
   type CharacterRuntimeOverrides,
 } from "./features/characters/character-runtime-overrides";
-import {
-  createOnboardingDraft,
-  deserializeOnboardingDraft,
-  onboardingFlowReducer,
-  serializeOnboardingDraft,
-  shouldOpenOnboarding,
-  type OnboardingDraft,
-  type OnboardingFlowEvent,
-} from "./features/onboarding/onboarding-flow";
-import {
-  discoverProviderModels,
-  providerToSetup,
-  saveProviderSetup,
-  testProviderSetup,
-  type ProviderSetup,
-} from "./features/onboarding/provider-setup";
+import { providerToSetup } from "./features/onboarding/provider-setup";
 import {
   createModActionDispatcher,
   getModActionFromEvent,
   type ModActionEnvelope,
 } from "./core/mod-actions/dispatcher";
-
-// Register components synchronously before first render
-registerCoreComponents();
-
-const CHAT_PANEL_MIN_WIDTH = 350;
-const CHAT_PANEL_RESIZE_GUTTER = 160;
-const CHAT_PANEL_WIDTH_CSS_VAR = "--kokoro-chat-panel-width";
-const HOME_LIVE2D_HORIZONTAL_OFFSET_STORAGE_KEY = "kokoro_live2d_home_horizontal_offset";
-
-function clampChatPanelWidth(width: number): number {
-  const roundedWidth = Math.round(width);
-  if (typeof window === "undefined") {
-    return Math.max(CHAT_PANEL_MIN_WIDTH, roundedWidth);
-  }
-  const viewportMax = Math.max(CHAT_PANEL_MIN_WIDTH, window.innerWidth - CHAT_PANEL_RESIZE_GUTTER);
-  return Math.min(Math.max(CHAT_PANEL_MIN_WIDTH, roundedWidth), viewportMax);
-}
-
-function applyChatPanelWidth(width: number): number {
-  const nextWidth = clampChatPanelWidth(width);
-  if (typeof document !== "undefined") {
-    document.documentElement.style.setProperty(CHAT_PANEL_WIDTH_CSS_VAR, `${nextWidth}px`);
-  }
-  return nextWidth;
-}
-
-// Build layout config as a function of displayMode
-function createLayout(options: {
-  mode: Live2DDisplayMode;
-  modelUrl: string;
-  modelPath: string | null;
-  modelSource: Live2dModelSource;
-  gazeTracking: boolean;
-  renderFps: number;
-  chatPanelWidth: number;
-  chatPanelInteractive: boolean;
-  onChatPanelWidthPreview: (width: number) => number;
-  onChatPanelWidthChange: (width: number) => void;
-}): LayoutConfig {
-  return {
-    root: {
-      id: "root-layer",
-      type: "layer",
-      children: [
-        {
-          id: "stage",
-          type: "component",
-          component: "Live2DStage",
-          zIndex: 0,
-          props: {
-            modelUrl: options.modelUrl,
-            modelPath: options.modelPath,
-            modelSource: options.modelSource,
-            displayMode: options.mode,
-            gazeTracking: options.gazeTracking,
-            maxFps: options.renderFps,
-            enableHorizontalDrag: true,
-            horizontalOffsetStorageKey: HOME_LIVE2D_HORIZONTAL_OFFSET_STORAGE_KEY,
-          }
-        },
-        {
-          id: "ui-grid",
-          type: "grid",
-          zIndex: 10,
-          style: {
-            gridTemplateColumns: `var(${CHAT_PANEL_WIDTH_CSS_VAR}, ${CHAT_PANEL_MIN_WIDTH}px) minmax(0, 1fr)`,
-            gridTemplateRows: "1fr",
-            gridTemplateAreas: `
-                        "highlight main"
-                    `,
-            pointerEvents: "none",
-            position: "absolute",
-            inset: "0"
-          },
-          children: [
-            {
-              id: "chat-panel",
-              type: "component",
-              component: "ChatPanel",
-              area: "highlight",
-              props: {
-                minWidth: CHAT_PANEL_MIN_WIDTH,
-                width: options.chatPanelWidth,
-                onWidthPreview: options.onChatPanelWidthPreview,
-                onWidthChange: options.onChatPanelWidthChange,
-                interactionDisabled: !options.chatPanelInteractive,
-              },
-              style: { pointerEvents: options.chatPanelInteractive ? "auto" : "none", margin: "48px 0 20px 20px", padding: "0" },
-              motion: "panelEntry"
-            }
-          ]
-        }
-      ]
-    }
-  };
-}
-
-function parseMcpJson(raw: string): McpServerConfig[] {
-  let trimmed = raw.trim().replace(/,\s*$/, "");
-  if (trimmed.startsWith('"') && !trimmed.startsWith("{")) {
-    trimmed = `{${trimmed}}`;
-  }
-
-  const parsed = JSON.parse(trimmed);
-  const servers = parsed.mcpServers || parsed;
-  const configs: McpServerConfig[] = [];
-
-  for (const [name, entry] of Object.entries(servers)) {
-    const server = entry as {
-      type?: string;
-      transportType?: string;
-      command?: string;
-      args?: string[];
-      env?: Record<string, string>;
-      url?: string;
-      disabled?: boolean;
-    };
-    let type = server.type || server.transportType || "stdio";
-    if (type === "stdio" && !server.command && server.url) {
-      type = server.url.replace(/\/+$/, "").endsWith("/sse") ? "sse" : "streamable_http";
-    }
-    configs.push({
-      name,
-      type,
-      command: server.command || "",
-      args: server.args || [],
-      env: server.env || {},
-      url: server.url,
-      enabled: server.disabled === true ? false : true,
-    });
-  }
-
-  return configs;
-}
-
 import { convertFileSrc } from "@tauri-apps/api/core";
 import {
   onImageGenDone,
-  onModThemeOverride,
-  onModComponentsRegister,
-  onModUiMessage,
-  onModScriptEvent,
-  onModUnload,
-  onChatTurnDelta,
-  onChatTurnFinish,
-  onChatCue,
   unloadMod,
   loadMod,
   installMod,
@@ -266,7 +111,6 @@ import {
   setJailbreakPrompt,
   getProactiveEnabled,
   getUserProfileSettings,
-  getMemoryEmbeddingModelStatus,
   setMemoryEnabled,
   // Config Getters
   getLlmConfig,
@@ -295,52 +139,41 @@ import {
   saveSttConfig,
   saveTelegramConfig,
   saveBotConfig,
-  respondQQAuthorization,
-  saveAutoBackupConfig,
-  runAutoBackupNow,
-  exportData,
-  previewImport,
-  importData,
   startTelegramBot,
   stopTelegramBot,
   startBotPlatform,
   stopBotPlatform,
-  // New: MCP Management
+  // MCP Management
   addMcpServer,
   removeMcpServer,
   reconnectMcpServer,
   refreshMcpTools,
   toggleMcpServer,
-  // New: Memory
+  // Memory
   listMemories,
   updateMemory,
   updateMemoryTier,
   deleteMemory,
-  downloadMemoryEmbeddingModel,
-  // New: ImageGen
+  // ImageGen
   testSdConnection,
   setWindowSize,
   onChatImageGen,
   generateImage,
   synthesize,
-  // New: Vision
+  // Vision
   captureScreenNow,
-  // New: Live2D
+  // Live2D
   deleteLive2dModel,
   importLive2dZip,
   importLive2dFolder,
   exportLive2dModel,
   renameLive2dModel,
-  setActiveLive2dModel,
-  BUILTIN_LIVE2D_MODEL_PATH,
-  // New: Context
+  // Context
   setUserLanguage,
   // Types
-  type ModThemeJson,
   type Live2dModelInfo,
   type TtsSystemConfig,
   type LlmConfig,
-  type LlmConnectionTestResult,
   type SttConfig,
   type VisionConfig,
   type ImageGenSystemConfig,
@@ -355,24 +188,17 @@ import {
   type BotConfig,
   type BotPlatformId,
   type BotStatus,
-  type AutoBackupConfig,
-  type ImportPreview,
-  type CharacterMerge,
   type CharacterRecord,
   type CharacterTemplateManifest,
-  type MemoryEmbeddingModelStatus,
-  type MemoryEmbeddingModelDownloadProgress,
-  type QQAuthorizationRequest,
   type CharacterActivationToken,
   getKokoroErrorMessage,
   isKokoroErrorCode,
-  onMemoryEmbeddingModelProgress,
 } from "./lib/kokoro-bridge";
-import type { ThemeConfig } from "./ui/layout/types";
-import { modMessageBus } from "./ui/mods/ModMessageBus";
 import { CameraWatcher } from "./features/camera/CameraWatcher";
 import { mapCharacterAvatarUrl } from "./ui/widgets/character-avatar-url";
-import { shouldEnableChatPanel } from "./ui/layout/layout-interaction";
+
+// Register the default slots before the first render. Mods may replace them later.
+registerCoreComponents();
 
 let _regSnap = 0;
 const _subscribeFn = (cb: () => void) => {
@@ -384,18 +210,6 @@ type ModActionData = Record<string, any>;
 type LegacyModActionEnvelope = ModActionEnvelope & {
   data?: ModActionData;
 };
-
-const ONBOARDING_STATUS_KEY = "kokoro_onboarding_status";
-const ONBOARDING_DRAFT_KEY = "kokoro_onboarding_draft";
-
-function readModThemeAnimations(animations: ModThemeJson["animations"]): Record<string, ModMotionAnimation> | undefined {
-  if (!animations) return undefined;
-  const entries: [string, ModMotionAnimation][] = [];
-  for (const [name, raw] of Object.entries(animations)) {
-    if (raw && typeof raw === "object" && !Array.isArray(raw)) entries.push([name, raw]);
-  }
-  return Object.fromEntries(entries);
-}
 
 const ONBOARDING_LANGUAGE_NAMES: Record<OnboardingLanguageCode, string> = {
   en: "English",
@@ -412,14 +226,6 @@ function App() {
   const [activeSettingsTab, setActiveSettingsTab] = useState<SettingsTabId>(() => {
     const saved = readStringSetting(APP_SETTING_KEYS.settingsActiveTab, "");
     return normalizeSettingsTabId(saved);
-  });
-  const [onboardingDraft, setOnboardingDraft] = useState<OnboardingDraft>(() =>
-    deserializeOnboardingDraft(localStorage.getItem(ONBOARDING_DRAFT_KEY)) ?? createOnboardingDraft()
-  );
-  const [onboardingOpen, setOnboardingOpen] = useState<boolean>(() => {
-    const status = localStorage.getItem(ONBOARDING_STATUS_KEY);
-    const draft = deserializeOnboardingDraft(localStorage.getItem(ONBOARDING_DRAFT_KEY));
-    return shouldOpenOnboarding(status, draft);
   });
   const [displayMode, setDisplayMode] = useState<Live2DDisplayMode>(
     () => readStringSetting(APP_SETTING_KEYS.displayMode, "full") as Live2DDisplayMode
@@ -440,49 +246,16 @@ function App() {
     () => readStringSetting(APP_SETTING_KEYS.activeCharacterId, ""),
   );
   const [runtimeReady, setRuntimeReady] = useState(false);
-  const [onboardingProviderSetup, setOnboardingProviderSetup] = useState<ProviderSetup>({
-    providerType: "ollama",
-    presetId: null,
-    endpoint: "http://localhost:11434",
-    apiKey: null,
-    model: "llama3",
-  });
-  const [onboardingConnectionResult, setOnboardingConnectionResult] = useState<LlmConnectionTestResult | null>(null);
-  const [onboardingTestingConnection, setOnboardingTestingConnection] = useState(false);
-  const [onboardingSavingProvider, setOnboardingSavingProvider] = useState(false);
-  const [onboardingCharacterError, setOnboardingCharacterError] = useState<string | null>(null);
-  const [onboardingSubmittingChat, setOnboardingSubmittingChat] = useState(false);
-  const onboardingChat = useRef(new OnboardingChat(chatApplication));
   const pendingOnboardingResponseLanguageRef = useRef<string | null>(null);
 
   const [gazeTracking, setGazeTracking] = useState<boolean>(
     () => readBooleanSetting(APP_SETTING_KEYS.gazeTracking, true)
   );
   const [renderFps, setRenderFps] = useState<number>(60);
-  const [chatPanelWidth, setChatPanelWidth] = useState(CHAT_PANEL_MIN_WIDTH);
-  const activeLive2dModelPath = customModelPath ?? BUILTIN_LIVE2D_MODEL_PATH;
-
-  const handleChatPanelWidthPreview = useCallback((width: number) => {
-    return applyChatPanelWidth(width);
-  }, []);
-
-  const handleChatPanelWidthChange = useCallback((width: number) => {
-    setChatPanelWidth(applyChatPanelWidth(width));
-  }, []);
-
   const handleGazeTrackingChange = (enabled: boolean) => {
     setGazeTracking(enabled);
     writeBooleanSetting(APP_SETTING_KEYS.gazeTracking, enabled);
   };
-
-  useEffect(() => {
-    applyChatPanelWidth(chatPanelWidth);
-    const handleResize = () => {
-      setChatPanelWidth(prev => applyChatPanelWidth(prev));
-    };
-    window.addEventListener("resize", handleResize);
-    return () => window.removeEventListener("resize", handleResize);
-  }, [chatPanelWidth]);
 
   // ── Global Settings State ──
   const [availableModels, setAvailableModels] = useState<Live2dModelInfo[]>([]);
@@ -502,14 +275,7 @@ function App() {
     setBotConfig(current => current && current.revision > config.revision ? current : config);
   }, []);
   const [botStatus, setBotStatus] = useState<BotStatus | undefined>(undefined);
-  const [autoBackupConfig, setAutoBackupConfig] = useState<AutoBackupConfig | undefined>(undefined);
-  const [backupStatus, setBackupStatus] = useState<{
-    phase: "idle" | "exporting" | "exported" | "preview" | "importing" | "imported" | "auto-running" | "auto-ran" | "error";
-    message?: string;
-    error?: string;
-    preview?: ImportPreview;
-    importFilePath?: string;
-  }>({ phase: "idle" });
+  const backup = useModBackup();
 
   // Lists
   const [mcpServers, setMcpServers] = useState<McpServerStatus[]>([]);
@@ -528,10 +294,10 @@ function App() {
     readonly recommendations: CharacterCapabilityRecommendations;
   } | null>(null);
   const [characterToEditId, setCharacterToEditId] = useState<string | null>(null);
-  const closeSettings = () => {
+  const closeSettings = useCallback(() => {
     setSettingsOpen(false);
     setCharacterToEditId(null);
-  };
+  }, []);
 
   // Mod-specific state exposed via props
   const [voiceInterrupt, setVoiceInterrupt] = useState(false);
@@ -548,17 +314,6 @@ function App() {
   const [proactiveEnabled, setProactiveEnabledState] = useState(() => {
     return readBooleanSetting(APP_SETTING_KEYS.proactiveEnabled, true);
   });
-  const [memoryModelStatus, setMemoryModelStatus] = useState<MemoryEmbeddingModelStatus | null>(null);
-  const [memoryModelProgress, setMemoryModelProgress] = useState<MemoryEmbeddingModelDownloadProgress | null>(null);
-  const [memoryModelDialogOpen, setMemoryModelDialogOpen] = useState(false);
-  const [memoryModelDownloading, setMemoryModelDownloading] = useState(false);
-  const [memoryModelError, setMemoryModelError] = useState<string | null>(null);
-  const memoryModelDownloadInFlightRef = useRef(false);
-  const [qqAuthorizationQueue, setQQAuthorizationQueue] = useState<Array<QQAuthorizationRequest>>([]);
-  const [qqAuthorizationBusy, setQQAuthorizationBusy] = useState(false);
-  const [qqAuthorizationError, setQQAuthorizationError] = useState<string | null>(null);
-  const currentQQAuthorization = qqAuthorizationQueue[0] ?? null;
-
   function readCharacterFrontendRuntime(): FrontendRuntimeState {
     const providerId = readStringSetting(APP_SETTING_KEYS.ttsProvider, "") || null;
     const isTtsEnabled = readBooleanSetting(APP_SETTING_KEYS.ttsEnabled, false);
@@ -841,49 +596,6 @@ function App() {
     };
   }
 
-  const activeModelSource: Live2dModelSource = (() => {
-    const rawSource = readStringSetting(APP_SETTING_KEYS.characterLive2dSource, "builtin");
-    return rawSource === "package" || rawSource === "user" ? rawSource : "builtin";
-  })();
-  const modelUrl = useMemo(() => {
-    const path = customModelPath ?? BUILTIN_LIVE2D_MODEL_PATH;
-    return mapLive2dModelUrl(path, activeModelSource, convertFileSrc, live2dUrl);
-  }, [customModelPath, activeModelSource]);
-
-  useEffect(() => {
-    const isAbsolutePath = /^[A-Za-z]:[\\/]/.test(activeLive2dModelPath)
-      || activeLive2dModelPath.startsWith("\\\\")
-      || activeLive2dModelPath.startsWith("/");
-    const backendModelPath = isAbsolutePath ? BUILTIN_LIVE2D_MODEL_PATH : activeLive2dModelPath;
-    setActiveLive2dModel(backendModelPath).catch((err) => {
-      console.error("[App] Failed to sync active Live2D model:", err);
-    });
-    events.live2dModelSelectionUpdated.emit({
-      modelPath: activeLive2dModelPath,
-      customModelPath,
-      modelUrl,
-      modelSource: activeModelSource,
-    }).catch((err) => {
-      console.error("[App] Failed to broadcast Live2D model selection:", err);
-    });
-  }, [activeLive2dModelPath, customModelPath, modelUrl, activeModelSource]);
-
-  const layout = useMemo(
-    () => createLayout({
-      mode: displayMode,
-      modelUrl,
-      modelPath: activeLive2dModelPath,
-      modelSource: activeModelSource,
-      gazeTracking,
-      renderFps,
-      chatPanelWidth,
-      chatPanelInteractive: shouldEnableChatPanel(onboardingOpen),
-      onChatPanelWidthPreview: handleChatPanelWidthPreview,
-      onChatPanelWidthChange: handleChatPanelWidthChange,
-    }),
-    [displayMode, modelUrl, activeLive2dModelPath, activeModelSource, gazeTracking, renderFps, chatPanelWidth, onboardingOpen, handleChatPanelWidthPreview, handleChatPanelWidthChange]
-  );
-
   const modPermissions = useMemo(
     () => Object.fromEntries(
       modList.map((mod) => [mod.id, mod.permissions ?? []]),
@@ -936,180 +648,17 @@ function App() {
     setUserLanguage(label).catch(console.error);
   };
 
-  function dispatchOnboardingEvent(event: OnboardingFlowEvent): void {
-    setOnboardingDraft((previous) => {
-      const next = onboardingFlowReducer(previous, event);
-      localStorage.setItem(ONBOARDING_DRAFT_KEY, serializeOnboardingDraft(next));
-      return next;
-    });
-  }
-
-  const previewOnboardingLanguage = (language: OnboardingLanguageCode) => {
-    dispatchOnboardingEvent({ type: "select-language", language });
-    applyOnboardingLanguage(language);
-  };
-
-  const handleOnboardingCharacterSelect = async (characterId: string): Promise<void> => {
-    setOnboardingCharacterError(null);
-    try {
-      await characterActivation.activateCharacter(characterId);
-      dispatchOnboardingEvent({ type: "select-character", characterId });
-    } catch {
-      const message = t("onboarding.workflow.errors.character_activate", {
-        defaultValue: "We couldn't activate this character. Check the character package and retry.",
-      });
-      setOnboardingCharacterError(message);
-      throw new Error(message);
-    }
-  };
-
-  const handleOnboardingProviderSave = async (): Promise<void> => {
-    if (!llmConfig) throw new Error("provider configuration is still loading");
-    // A pending save outlives the setup overlay if the user closes it.
-    setOnboardingSavingProvider(true);
-    try {
-      const saved = await saveProviderSetup(llmConfig, onboardingProviderSetup);
-      setLlmConfig(saved);
-      dispatchOnboardingEvent({ type: "configure-provider", providerId: saved.active_provider });
-    } finally {
-      setOnboardingSavingProvider(false);
-    }
-  };
-
-  const handleOnboardingConnectionTest = async (): Promise<void> => {
-    dispatchOnboardingEvent({ type: "connection-test-started" });
-    setOnboardingTestingConnection(true);
-    setOnboardingConnectionResult(null);
-    try {
-      if (!llmConfig) throw new Error("provider configuration is still loading");
-      const result = await testProviderSetup(llmConfig, onboardingProviderSetup);
-      setOnboardingConnectionResult(result);
-      dispatchOnboardingEvent({ type: "connection-test-succeeded" });
-    } catch {
-      dispatchOnboardingEvent({
-        type: "connection-test-failed",
-        error: t("onboarding.workflow.errors.connection_failed", {
-          defaultValue: "We couldn't reach this provider. Check the endpoint, model, and key, then retry.",
-        }),
-      });
-    } finally {
-      setOnboardingTestingConnection(false);
-    }
-  };
-
-  const handleOnboardingChatSubmit = async (message: string): Promise<string> => {
-    dispatchOnboardingEvent({ type: "chat-started" });
-    setOnboardingSubmittingChat(true);
-    try { return await onboardingChat.current.start(message, readStringSetting(APP_SETTING_KEYS.activeCharacterId, "") || undefined); }
-    finally { setOnboardingSubmittingChat(false); }
-  };
-
-  const handleOnboardingFirstReplySucceeded = (reply: string): void => {
-    dispatchOnboardingEvent({ type: "first-reply-succeeded", reply });
-    localStorage.setItem(ONBOARDING_STATUS_KEY, "completed");
-    setOnboardingOpen(false);
-  };
-
-  const cancelOnboardingChat = (): void => {
-    onboardingChat.current.dismiss();
-    setOnboardingSubmittingChat(false);
-  };
-
-  const refreshMemoryModelStatus = useCallback(async () => {
-    const status = await getMemoryEmbeddingModelStatus();
-    setMemoryModelStatus(status);
-    if (status.installed) {
-      setMemoryModelError(null);
-    }
-    return status;
-  }, []);
-
-  const startMemoryModelDownload = useCallback(async () => {
-    if (memoryModelDownloadInFlightRef.current) {
-      return;
-    }
-
-    memoryModelDownloadInFlightRef.current = true;
-    setMemoryModelDialogOpen(true);
-    setMemoryModelDownloading(true);
-    setMemoryModelError(null);
-    setMemoryModelProgress({
-      stage: "checking",
-      message: "",
-      current_file: "",
-      file_index: 0,
-      file_count: 0,
-      downloaded_bytes: 0,
-      total_bytes: null,
-    });
-
-    try {
-      // The command verifies the model. A later file-presence check must not
-      // turn a failed verification into a successful download.
-      const status = await downloadMemoryEmbeddingModel();
-      setMemoryModelStatus(status);
-    } catch (error) {
-      setMemoryModelError(getKokoroErrorMessage(error));
-    } finally {
-      memoryModelDownloadInFlightRef.current = false;
-      setMemoryModelDownloading(false);
-    }
-  }, []);
-
-  const openMemoryModelDialog = useCallback(async () => {
-    setMemoryModelDialogOpen(true);
-
-    try {
-      const status = memoryModelStatus ?? await refreshMemoryModelStatus();
-      if (!status.installed && !memoryModelDownloadInFlightRef.current && !memoryModelError) {
-        void startMemoryModelDownload();
-      }
-    } catch (error) {
-      setMemoryModelError(getKokoroErrorMessage(error));
-    }
-  }, [memoryModelError, memoryModelStatus, refreshMemoryModelStatus, startMemoryModelDownload]);
-
-  const closeOnboarding = (status: "completed" | "dismissed") => {
-    if (status === "dismissed") {
-      cancelOnboardingChat();
-      dispatchOnboardingEvent({ type: "dismiss" });
-      setOnboardingOpen(false);
-      return;
-    }
-    if (!onboardingDraft.completed) return;
-    localStorage.setItem(ONBOARDING_STATUS_KEY, status);
-    setOnboardingOpen(false);
-  };
-
-  useEffect(() => {
-    refreshMemoryModelStatus().catch((err) => {
-      console.error("[App] Failed to load memory model status:", err);
-      setMemoryModelError(getKokoroErrorMessage(err));
-    });
-  }, [refreshMemoryModelStatus]);
-
-  useEffect(() => {
-    const subscriptions = createEventSubscriptions();
-    subscriptions.listen(onMemoryEmbeddingModelProgress, progress => {
-      if (memoryModelDownloadInFlightRef.current) setMemoryModelProgress(progress);
-    });
-    return subscriptions.dispose;
-  }, []);
-
-  useEffect(() => {
-    if (onboardingOpen && onboardingDraft.step === "chat" && memoryModelStatus && !memoryModelStatus.installed) {
-      void openMemoryModelDialog();
-    }
-  }, [memoryModelStatus, onboardingDraft.step, onboardingOpen, openMemoryModelDialog]);
-
-  useEffect(() => {
-    const handleRequireDialog = () => {
-      void openMemoryModelDialog();
-    };
-
-    window.addEventListener(MEMORY_MODEL_DIALOG_EVENT, handleRequireDialog);
-    return () => window.removeEventListener(MEMORY_MODEL_DIALOG_EVENT, handleRequireDialog);
-  }, [openMemoryModelDialog]);
+  const onboarding = useOnboarding({
+    llmConfig,
+    setLlmConfig,
+    activateCharacter: id => characterActivation.activateCharacter(id),
+    applyLanguage: applyOnboardingLanguage,
+  });
+  const layout = useHomeLayout({
+    displayMode, customModelPath, gazeTracking, renderFps, onboardingOpen: onboarding.open,
+  });
+  const memoryModelDialog = useMemoryModelDownload(onboarding.open && onboarding.overlay.draft.step === "chat");
+  const authorizationDialog = useQQAuthorization(applyBotConfig);
 
   useEffect(() => {
     const sync = () => {
@@ -1119,50 +668,6 @@ function App() {
     window.addEventListener('resize', sync);
     return () => window.removeEventListener('resize', sync);
   }, []);
-
-  useEffect(() => {
-    const subscriptions = createEventSubscriptions();
-    subscriptions.listen(events.qqAuthorizationExpired.listen, event => {
-      setQQAuthorizationQueue(current => current.filter(
-        request => request.request_id !== event.payload.request_id,
-      ));
-      setQQAuthorizationError(null);
-    });
-    subscriptions.listen(events.qqAuthorizationRequest.listen, event => {
-      setQQAuthorizationError(null);
-      setQQAuthorizationQueue(current => {
-        if (current.some(request => request.request_id === event.payload.request_id)) {
-          return current;
-        }
-        return [...current, event.payload];
-      });
-    });
-    return subscriptions.dispose;
-  }, []);
-
-  const respondToCurrentQQAuthorization = useCallback(async (approved: boolean) => {
-    if (!currentQQAuthorization || qqAuthorizationBusy) return;
-    setQQAuthorizationBusy(true);
-    setQQAuthorizationError(null);
-    try {
-      await respondQQAuthorization(currentQQAuthorization, approved);
-      if (approved) void getBotConfig().then(applyBotConfig).catch(console.error);
-      setQQAuthorizationQueue(current => current.filter(
-        request => request.request_id !== currentQQAuthorization.request_id,
-      ));
-    } catch (error) {
-      const message = getKokoroErrorMessage(error);
-      if (message.includes("no longer pending")) {
-        setQQAuthorizationQueue(current => current.filter(
-          request => request.request_id !== currentQQAuthorization.request_id,
-        ));
-      } else {
-        setQQAuthorizationError(message);
-      }
-    } finally {
-      setQQAuthorizationBusy(false);
-    }
-  }, [currentQQAuthorization, qqAuthorizationBusy, applyBotConfig]);
 
   // Listen for pet window requesting main window to show
   useEffect(() => {
@@ -1203,7 +708,7 @@ function App() {
       setTtsConfig(tts);
       setLlmConfig(llm);
       const activeProvider = llm.providers.find((provider) => provider.id === llm.active_provider) ?? llm.providers[0];
-      if (activeProvider) setOnboardingProviderSetup(providerToSetup(activeProvider));
+      if (activeProvider) onboarding.setProviderSetup(providerToSetup(activeProvider));
       setSttConfig(stt);
       setVisionConfig(vision);
       // A duplicate startup read must not replace a config already in use.
@@ -1215,7 +720,7 @@ function App() {
       setTelegramStatus(telegramStatus);
       applyBotConfig(botConfig);
       setBotStatus(botStatus);
-      setAutoBackupConfig(autoBackup);
+      backup.setAutoBackupConfig(autoBackup);
     }).catch(err => console.error("[App] Failed to fetch initial configs:", err));
 
     // User language is application-wide. Character response language is
@@ -1282,200 +787,17 @@ function App() {
     subscriptions.listen(onImageGenDone, imageEvents.onImageDone);
     subscriptions.listen(onChatImageGen, imageEvents.onBackgroundRequested);
 
-    // ── MOD System: Theme override ──
-    subscriptions.listen(onModThemeOverride, (modTheme: ModThemeJson) => {
-      console.log("[App] Mod theme override received:", modTheme.name || modTheme.id);
-      // Convert ModThemeJson to ThemeConfig for ThemeProvider
-      const themeConfig: ThemeConfig = {
-        id: modTheme.id || "mod-theme",
-        name: modTheme.name || "Mod Theme",
-        variables: modTheme.variables,
-        assets: modTheme.assets ? {
-          fonts: modTheme.assets.fonts ?? undefined,
-          background: modTheme.assets.background ?? undefined,
-          noise_texture: modTheme.assets.noise_texture ?? undefined,
-        } : undefined,
-        animations: readModThemeAnimations(modTheme.animations),
-      };
-      // Apply the theme (ThemeProvider listens for setTheme calls)
-      // We need to access setTheme from context — handled via event
-      document.dispatchEvent(new CustomEvent("kokoro:mod-theme", { detail: themeConfig }));
-    });
-
-    // ── MOD System: Component registration ──
-    subscriptions.listen(onModComponentsRegister, components => {
-      console.log("[App] Mod components registered:", Object.keys(components));
-      for (const [slot, src] of Object.entries(components)) {
-        // Extract modId from the mod:// URL: mod://modId/path
-        const modId = src.replace("mod://", "").split("/")[0];
-        registry.registerModComponent(slot, modId, src);
-      }
-      // registry.notify() fires automatically from registerModComponent,
-      // which triggers useSyncExternalStore subscribers in both
-      // App (for SettingsPanel slot) and LayoutRenderer (for ChatPanel slot).
-    });
-
-    // ── MOD System: UI message forwarding (QuickJS → iframe) ──
-    subscriptions.listen(onModUiMessage, ({ component, payload }) => {
-      console.log(`[App] Forwarding ui-message to component '${component}'`);
-      modMessageBus.send(component, {
-        type: 'event',
-        payload: { name: 'script-data', data: payload },
-      });
-    });
-
-    // ── MOD System: Engine event bridge → broadcast to iframes + forward to QuickJS ──
-    subscriptions.listen(onChatTurnDelta, data => {
-      modMessageBus.broadcast({
-        type: 'event',
-        payload: { name: 'chat-delta', ...data },
-      });
-    });
-
-    subscriptions.listen(onChatCue, data => {
-      modMessageBus.broadcast({
-        type: 'event',
-        payload: { name: 'chat-cue', ...data },
-      });
-    });
-
-    subscriptions.listen(onChatTurnFinish, data => {
-      modMessageBus.broadcast({
-        type: 'event',
-        payload: { name: 'chat-done', ...data },
-      });
-    });
-
-    // ── MOD System: Script events → broadcast to iframes ──
-    subscriptions.listen(onModScriptEvent, ({ event, payload }) => {
-      console.log(`[App] Script event '${event}' → broadcasting to iframes`);
-      modMessageBus.broadcast({
-        type: 'event',
-        payload: { name: `script:${event}`, data: payload },
-      });
-    });
-
-    // ── MOD System: Unload — reset to native mode ──
-    subscriptions.listen(onModUnload, () => {
-      console.log("[App] Mod unloaded, restoring native mode");
-      // 清除所有 mod 注册的组件
-      registry.clearAllModComponents();
-      // 重新注册核心组件
-      registerCoreComponents();
-      // 重置主题：通知 ThemeProvider 恢复默认
-      document.dispatchEvent(new CustomEvent("kokoro:mod-theme", { detail: null }));
-    });
-
     return subscriptions.dispose;
   }, []);
 
-  const formatBytes = (bytes: number): string => {
-    if (bytes < 1024) return `${bytes} B`;
-    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-  };
-
-  const handleExportBackup = async () => {
-    setBackupStatus({ phase: "exporting", message: "正在导出备份..." });
-    try {
-      const filePath = await save({
-        defaultPath: `kokoro-backup-${new Date().toISOString().slice(0, 10)}.kokoro`,
-        filters: [{ name: 'Kokoro Backup', extensions: ['kokoro'] }],
-      });
-      if (!filePath) {
-        setBackupStatus({ phase: "idle" });
-        return;
-      }
-      await migrateLegacyCharactersToSqlite();
-      const result = await exportData(filePath, { include_character_resources: false });
-      setBackupStatus({
-        phase: "exported",
-        message: `已导出 ${formatBytes(result.size_bytes)} · 记忆 ${result.stats.memories} · 对话 ${result.stats.conversations} · 配置 ${result.stats.configs}`,
-      });
-    } catch (error) {
-      setBackupStatus({ phase: "error", error: getKokoroErrorMessage(error) });
-    }
-  };
-
-  const handleSelectImportBackup = async () => {
-    try {
-      const selected = await open({
-        multiple: false,
-        filters: [{ name: 'Kokoro Backup', extensions: ['kokoro'] }],
-      });
-      if (!selected) return;
-      const filePath = Array.isArray(selected) ? selected[0] : selected;
-      const preview = await previewImport(filePath);
-      setBackupStatus({ phase: "preview", preview, importFilePath: filePath });
-    } catch (error) {
-      setBackupStatus({ phase: "error", error: getKokoroErrorMessage(error) });
-    }
-  };
-
-  const handleConfirmImportBackup = async (options: {
-    import_database?: boolean;
-    import_configs?: boolean;
-    conflict_strategy?: "skip" | "overwrite";
-    character_merges?: CharacterMerge[];
-    ignored_characters?: string[];
-  }) => {
-    const filePath = backupStatus.importFilePath;
-    if (!filePath) return;
-    setBackupStatus(prev => ({ ...prev, phase: "importing", message: "正在导入备份..." }));
-    try {
-      const importDb = options.import_database ?? true;
-      const importConfigs = options.import_configs ?? true;
-      const conflictStrategy = options.conflict_strategy ?? "overwrite";
-
-      if (importDb) {
-        await migrateLegacyCharactersToSqlite();
-      }
-
-      // The backup's own `characters` rows are authoritative. Callers may route a
-      // character into an existing local instance with `character_merges`, or
-      // leave one out entirely with `ignored_characters`; anything unlisted is
-      // imported as a new character.
-      const result = await importData(filePath, {
-        import_database: importDb,
-        import_configs: importConfigs,
-        conflict_strategy: conflictStrategy,
-        character_merges: importDb ? options.character_merges ?? [] : [],
-        ignored_characters: importDb ? options.ignored_characters ?? [] : [],
-      });
-
-      const legacyTelegramSkip = result.legacy_telegram_config_skip_reason;
-      const summary = `导入完成 · 记忆 ${result.imported_memories} · 对话 ${result.imported_conversations} · 配置 ${result.imported_configs}`;
-      setBackupStatus({
-        phase: "imported",
-        message: legacyTelegramSkip
-          ? `${summary}\n${t('settings.backup.legacy_telegram_skipped.' + legacyTelegramSkip)}`
-          : summary,
-      });
-      if (!legacyTelegramSkip || importDb || result.imported_configs > 0) {
-        window.setTimeout(() => window.location.reload(), 1500);
-      }
-    } catch (error) {
-      setBackupStatus(prev => ({ ...prev, phase: "error", importFilePath: prev.importFilePath, preview: prev.preview, error: getKokoroErrorMessage(error) }));
-    }
-  };
-
-  const handlePickAutoBackupDir = async () => {
-    try {
-      const selected = await open({ directory: true, multiple: false });
-      if (!selected || Array.isArray(selected)) return;
-      const next = {
-        ...(autoBackupConfig ?? { enabled: false, backup_dir: "", interval_days: 1, auto_cleanup: false, keep_days: 30 }),
-        backup_dir: selected,
-      };
-      setAutoBackupConfig(next);
-      await saveAutoBackupConfig(next);
-    } catch (error) {
-      setBackupStatus({ phase: "error", error: getKokoroErrorMessage(error) });
-    }
-  };
+  useModEvents();
 
   // ── MOD System: Action listener for UI components ──
   const dispatchSimpleModAction = createModActionDispatcher({
+    export_backup: backup.exportBackup,
+    select_import_backup: backup.selectBackup,
+    run_auto_backup_now: backup.runNow,
+    pick_auto_backup_dir: backup.pickDirectory,
     close_settings: () => {
       closeSettings();
     },
@@ -1728,29 +1050,11 @@ function App() {
         })
         .catch(console.error);
     }
-    if (detail.action === 'export_backup') {
-      void handleExportBackup();
-    }
-    if (detail.action === 'select_import_backup') {
-      void handleSelectImportBackup();
-    }
     if (detail.action === 'confirm_import_backup') {
-      void handleConfirmImportBackup(detail.data ?? {});
+      void backup.importBackup(detail.data ?? {});
     }
     if (detail.action === 'save_auto_backup_config' && detail.data?.config) {
-      setAutoBackupConfig(detail.data.config);
-      saveAutoBackupConfig(detail.data.config)
-        .then(() => setBackupStatus({ phase: "idle", message: "自动备份设置已保存" }))
-        .catch(error => setBackupStatus({ phase: "error", error: getKokoroErrorMessage(error) }));
-    }
-    if (detail.action === 'pick_auto_backup_dir') {
-      void handlePickAutoBackupDir();
-    }
-    if (detail.action === 'run_auto_backup_now') {
-      setBackupStatus({ phase: "auto-running", message: "正在执行自动备份..." });
-      runAutoBackupNow()
-        .then(path => setBackupStatus({ phase: "auto-ran", message: `自动备份完成：${path}` }))
-        .catch(error => setBackupStatus({ phase: "error", error: getKokoroErrorMessage(error) }));
+      backup.saveSchedule(detail.data.config);
     }
 
     // New Actions for Mod Settings
@@ -2257,28 +1561,9 @@ function App() {
     });
   };
 
-  // Determine active background based on mode
-  let activeBackgroundUrl = characterBackground ?? bgSlideshow.currentUrl;
-
-  if (bgSlideshow.config.mode === "generated" && generatedImage) {
-    activeBackgroundUrl = generatedImage;
-  } else if (bgSlideshow.config.mode === "static" && characterBackground === null) {
-    // For static, we might just use the first image in the list, or the current selected one?
-    // Since 'static' usually implies 'user selected one image', but we don't have a specific UI for that yet
-    // beyond the 'slideshow' list. 
-    // Let's assume 'static' just means 'no rotation' which is handled by background hook if we set interval to 0?
-    // Actually, useBackgroundSlideshow doesn't fully support 'static' mode in the hook logic itself cleanly
-    // aside from 'slideshow' mode.
-    // But based on our update, 'useBackgroundSlideshow' now has 'mode' in config.
-    // If config.mode is 'static', existing hook might just pause?
-    // Let's just use currentUrl from hook, assuming hook handles 'static' logic (or we treat it as slideshow paused)
-    activeBackgroundUrl = bgSlideshow.currentUrl;
-  }
-
-  // If in 'generated' mode but no generated image yet, fallback to current slideshow image (or blank?)
-  // Better to fallback to slideshow image so it's not empty.
-  // Code above does this: default is bgSlideshow.currentUrl, override if generated & mode is generated.
-
+  const activeBackgroundUrl = bgSlideshow.config.mode === "generated" && generatedImage
+    ? generatedImage
+    : characterBackground ?? bgSlideshow.currentUrl;
   const renderedBackgroundUrl = mapBackgroundAssetUrl(activeBackgroundUrl, convertFileSrc);
 
   if (!runtimeReady) {
@@ -2351,7 +1636,7 @@ function App() {
 
       {/* SettingsPanel is retrieved from registry to allow mod overrides */}
       {(() => {
-        const SettingsComponent = registry.get("SettingsPanel") || SettingsPanel;
+        const SettingsComponent = registry.get("SettingsPanel") || SettingsPanelLoader;
         const isMod = registry.isModComponent("SettingsPanel");
         const component = (
             <SettingsComponent
@@ -2389,8 +1674,8 @@ function App() {
             telegramConfig={botConfig?.telegram}
             botConfig={botConfig}
             botStatus={botStatus}
-            autoBackupConfig={autoBackupConfig}
-            backupStatus={backupStatus}
+            autoBackupConfig={backup.autoBackupConfig}
+            backupStatus={backup.backupStatus}
             mcpServers={mcpServers}
             modList={modList}
             ttsProviders={ttsProviders}
@@ -2444,18 +1729,18 @@ function App() {
         return component;
       })()}
 
-      {onboardingDraft.dismissed && !onboardingOpen && (
+      {onboarding.overlay.draft.dismissed && !onboarding.open && (
         <button
           type="button"
-          onClick={() => setOnboardingOpen(true)}
+          onClick={onboarding.show}
           className="pointer-events-auto fixed bottom-5 right-5 z-[130] rounded-full border border-[var(--color-border-accent)] bg-[var(--color-bg-surface)]/95 px-4 py-2 text-xs font-semibold uppercase tracking-[0.14em] text-[var(--color-accent)] shadow-lg backdrop-blur-xl transition hover:bg-[var(--color-accent)]/10"
         >
           {t("onboarding.workflow.resume", { defaultValue: "Resume setup" })}
         </button>
       )}
-      {onboardingOpen && (
+      {onboarding.open && (
         <OnboardingOverlay
-          draft={onboardingDraft}
+          {...onboarding.overlay}
           characters={characters.map<OnboardingCharacter>((character) => ({
             id: character.id,
             name: character.name,
@@ -2464,49 +1749,11 @@ function App() {
               ? mapCharacterAvatarUrl(character.avatar_path, convertFileSrc)
               : null,
           }))}
-          providerSetup={onboardingProviderSetup}
-          connectionResult={onboardingConnectionResult}
-          isTestingConnection={onboardingTestingConnection}
-          isSavingProvider={onboardingSavingProvider}
-          characterError={onboardingCharacterError}
-          isSubmittingChat={onboardingSubmittingChat}
-          onEvent={dispatchOnboardingEvent}
-          onLanguageSelect={previewOnboardingLanguage}
-          onCharacterSelect={handleOnboardingCharacterSelect}
-          onProviderChange={setOnboardingProviderSetup}
-          onDiscoverModels={() => discoverProviderModels(onboardingProviderSetup)}
-          onProviderSave={handleOnboardingProviderSave}
-          onTestConnection={() => void handleOnboardingConnectionTest()}
-          onChatSubmit={handleOnboardingChatSubmit}
-          onFirstReplySucceeded={handleOnboardingFirstReplySucceeded}
-          onDismiss={() => closeOnboarding("dismissed")}
-          onResume={() => setOnboardingOpen(true)}
         />
       )}
 
-      <MemoryModelDownloadDialog
-        open={memoryModelDialogOpen}
-        status={memoryModelStatus}
-        progress={memoryModelProgress}
-        downloading={memoryModelDownloading}
-        error={memoryModelError}
-        onClose={() => setMemoryModelDialogOpen(false)}
-        onDownload={() => {
-          if (memoryModelStatus?.installed) {
-            setMemoryModelDialogOpen(false);
-            return;
-          }
-          void startMemoryModelDownload();
-        }}
-      />
-
-      <QQAuthorizationDialog
-        request={currentQQAuthorization}
-        busy={qqAuthorizationBusy}
-        error={qqAuthorizationError}
-        onAllow={() => { void respondToCurrentQQAuthorization(true); }}
-        onReject={() => { void respondToCurrentQQAuthorization(false); }}
-      />
+      <MemoryModelDownloadDialog {...memoryModelDialog} />
+      <QQAuthorizationDialog {...authorizationDialog} />
 
       {/* Camera watcher — lives at app root so it persists when settings panel closes */}
       <CameraWatcher

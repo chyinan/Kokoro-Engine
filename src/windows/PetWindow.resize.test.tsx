@@ -25,7 +25,6 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}), e
 vi.mock("../features/live2d/Live2DViewerLoader", () => ({ default: (props: Live2DViewerProps) => { viewer = props; return null; } }));
 vi.mock("../core/services", () => ({ ttsService: { init: vi.fn(), cleanup: vi.fn() } }));
 vi.mock("../features/pet/usePetChat", () => ({ usePetChat: () => ({ isStreaming: false, sendMessage: vi.fn() }) }));
-vi.mock("../ui/i18n", () => ({}));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 let config: PetConfig_Serialize;

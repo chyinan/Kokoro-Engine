@@ -14,8 +14,8 @@ import { chatApplication } from "../../lib/chat/application";
 import { listen } from "@tauri-apps/api/event";
 
 vi.mock("../../lib/chat/application", () => ({ chatApplication: { getSnapshot: vi.fn() } }));
-vi.mock("pixi.js", () => ({
-  utils: { skipHello: vi.fn(), clearTextureCache: vi.fn() }, Ticker: class {},
+vi.mock("./pixi-runtime", () => ({
+  clearTextureCache: vi.fn(), Ticker: class {},
   Application: class {
     view = document.createElement("canvas");
     stage = { addChild: vi.fn(), on: vi.fn(), off: vi.fn(), interactive: false, hitArea: null };

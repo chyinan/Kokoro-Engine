@@ -22,6 +22,13 @@ export const SETTINGS_TAB_IDS = [
 export type SettingsTabId = typeof SETTINGS_TAB_IDS[number];
 export type SettingsGroupId = "basic" | "advanced";
 
+const SETTINGS_TAB_ID_SET = new Set<string>(SETTINGS_TAB_IDS);
+
+export function normalizeSettingsTabId(tab: string | null | undefined): SettingsTabId {
+    if (tab === "telegram") return "bot";
+    return tab && SETTINGS_TAB_ID_SET.has(tab) ? (tab as SettingsTabId) : "bg";
+}
+
 export interface SettingsGroup {
     id: SettingsGroupId;
     tabs: readonly SettingsTabId[];

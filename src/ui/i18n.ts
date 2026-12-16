@@ -1,31 +1,35 @@
-import i18n from 'i18next';
+import i18n, { type BackendModule } from 'i18next';
 import { initReactI18next } from 'react-i18next';
 import LanguageDetector from 'i18next-browser-languagedetector';
-
 import en from './locales/en.json';
-import zh from './locales/zh.json';
-import zhTW from './locales/zh-TW.json';
-import ja from './locales/ja.json';
-import ko from './locales/ko.json';
-import ru from './locales/ru.json';
 
-i18n
-    // detect user language
-    // learn more: https://github.com/i18next/i18next-browser-languagedetector
+const languages = {
+    zh: () => import('./locales/zh.json'),
+    'zh-TW': () => import('./locales/zh-TW.json'),
+    ja: () => import('./locales/ja.json'),
+    ko: () => import('./locales/ko.json'),
+    ru: () => import('./locales/ru.json'),
+};
+
+// English stays available during startup and if an optional locale fails to load.
+const bundledLocales: BackendModule = {
+    type: 'backend',
+    init() {},
+    read(language, _namespace, done) {
+        const load = languages[language as keyof typeof languages];
+        if (!load) return done(null, {});
+        void load().then(messages => done(null, messages.default), error => done(error, false));
+    },
+};
+
+export const translationsReady = i18n
     .use(LanguageDetector)
-    // pass the i18n instance to react-i18next.
+    .use(bundledLocales)
     .use(initReactI18next)
-    // init i18next
-    // for all options read: https://www.i18next.com/overview/configuration-options
     .init({
-        resources: {
-            en: { translation: en },
-            zh: { translation: zh },
-            'zh-TW': { translation: zhTW },
-            ja: { translation: ja },
-            ko: { translation: ko },
-            ru: { translation: ru },
-        },
+        resources: { en: { translation: en } },
+        supportedLngs: ['en', ...Object.keys(languages)],
+        partialBundledLanguages: true,
         fallbackLng: 'en',
         debug: import.meta.env.DEV,
 

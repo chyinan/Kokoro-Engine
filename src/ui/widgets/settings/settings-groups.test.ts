@@ -6,9 +6,16 @@ import {
   SETTINGS_GROUPS,
   getSettingsGroupForTab,
   getSettingsTabIds,
+  normalizeSettingsTabId,
 } from "./settings-groups";
 
 describe("settings groups", () => {
+  it("normalizes persisted tab IDs before loading the settings UI", () => {
+    for (const id of getSettingsTabIds()) expect(normalizeSettingsTabId(id)).toBe(id);
+    expect(normalizeSettingsTabId("telegram")).toBe("bot");
+    for (const id of [undefined, null, "", "unknown"]) expect(normalizeSettingsTabId(id)).toBe("bg");
+  });
+
   it("does not expose redundant group labels", () => {
     expect(SETTINGS_GROUPS.basic).not.toHaveProperty("label");
     expect(SETTINGS_GROUPS.advanced).not.toHaveProperty("label");

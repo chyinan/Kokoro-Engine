@@ -1,13 +1,30 @@
 import path from "path";
+import { cp } from "node:fs/promises";
 import { defineConfig } from "vitest/config";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 
 const host = process.env.TAURI_DEV_HOST;
+const desktopBuild = Boolean(process.env.TAURI_ENV_PLATFORM);
 
 // https://vite.dev/config/
 export default defineConfig(async () => ({
-  plugins: [react(), tailwindcss()],
+  plugins: [
+    react(),
+    tailwindcss(),
+    desktopBuild && {
+      name: "desktop-public-assets",
+      apply: "build" as const,
+      async writeBundle({ dir }) {
+        if (!dir) return;
+        // The live2d:// handler reads these from Tauri's resource directory.
+        // Keep the web build standalone without embedding models twice on desktop.
+        const publicDir = path.resolve(__dirname, "public");
+        const models = path.join(publicDir, "live2d");
+        await cp(publicDir, dir, { recursive: true, filter: source => source !== models });
+      },
+    },
+  ],
   resolve: {
     alias: {
       "@": path.resolve(__dirname, "./src"),
@@ -36,6 +53,7 @@ export default defineConfig(async () => ({
     },
   },
   build: {
+    copyPublicDir: !desktopBuild,
     rollupOptions: {
       input: {
         main: path.resolve(__dirname, "index.html"),

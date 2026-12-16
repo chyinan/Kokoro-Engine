@@ -4,7 +4,7 @@ import { useTranslation } from "react-i18next";
 import { clsx } from "clsx";
 import { getEngineInfo } from "../../../lib/kokoro-bridge";
 import { sectionHeadingClasses } from "../../styles/settings-primitives";
-import logoUrl from "../../../../logo.png";
+import logoUrl from "../../../../src-tauri/icons/128x128@2x.png";
 
 const GITHUB_REPO_URL = "https://github.com/chyinan/Kokoro-Engine";
 const GITHUB_RELEASES_URL = `${GITHUB_REPO_URL}/releases`;

@@ -1238,6 +1238,35 @@ describe("SettingsPanel persona lifecycle and isolation", () => {
     expect(onCharacterRuntimeChange).toHaveBeenCalledTimes(2);
   });
 
+  it("keeps the same edited control mounted while switching settings groups", async () => {
+    const baseline = { enabled: false, backup_dir: "", interval_days: 1, auto_cleanup: false, keep_days: 30 };
+    vi.mocked(getAutoBackupConfig).mockResolvedValueOnce(baseline);
+    localStorage.setItem(APP_SETTING_KEYS.settingsActiveTab, "backup");
+    await act(async () => root.render(createElement(SettingsPanel, {
+      isOpen: true, onClose: vi.fn(),
+      backgroundControls: { ...dummyBackgroundControls(), config: DEFAULT_BACKGROUND_CONFIG },
+      displayMode: "full", onDisplayModeChange: vi.fn(), customModelPath: null,
+      onCustomModelChange: vi.fn(), renderFps: 60, onRenderFpsChange: vi.fn(),
+      onActivateCharacter: vi.fn(), onCharacterRuntimeChange: vi.fn(),
+    })));
+    const enabled = container.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+    await act(async () => enabled.click());
+    const switchTab = (tab: SettingsTabId) => act(async () => {
+      const button = Array.from(container.querySelectorAll<HTMLButtonElement>("[data-settings-group-tab]"))
+        .find(candidate => candidate.textContent === `settings.tabs.${tab}`);
+      button!.click();
+    });
+    await switchTab("bg");
+    expect(enabled.isConnected).toBe(true);
+    expect(enabled.closest(".hidden")).not.toBeNull();
+    await switchTab("backup");
+    expect(enabled.isConnected).toBe(true);
+    expect(enabled.closest(".hidden")).toBeNull();
+    expect(enabled.checked).toBe(true);
+    expect(localStorage.getItem(APP_SETTING_KEYS.settingsActiveTab)).toBe("backup");
+    expect(getAutoBackupConfig).toHaveBeenCalledOnce();
+  });
+
   it("dismisses the language menu on Escape before cancelling unsaved settings", async () => {
     const onClose = vi.fn();
     const baseline = { enabled: false, backup_dir: "", interval_days: 1, auto_cleanup: false, keep_days: 30 };

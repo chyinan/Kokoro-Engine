@@ -304,6 +304,13 @@ async function run() {
       return { windows: await windows(pet), turn, persistedMessageIds: state.messages.map(message => message.id) };
     });
   }
+  // Vite serves enough modules to fill the WebView resource timing buffer.
+  // Observe requests before creating the main WebView so eager loads count too.
+  let settingsRequests = 0;
+  const trackSettings = request => {
+    if (new URL(request.url()).pathname.endsWith("/SettingsPanel.tsx")) settingsRequests++;
+  };
+  if (!editPasteOnly) context.on("request", trackSettings);
   await pet.evaluate(async () => {
     localStorage.setItem("kokoro_onboarding_status", "completed");
     const { WebviewWindow } = await import("/node_modules/@tauri-apps/api/webviewWindow.js");
@@ -311,6 +318,40 @@ async function run() {
   });
   const main = await waitFor(() => context.pages().find(page => !page.url().includes("pet.html") && !page.url().includes("bubble.html") && page.url().includes("1420")));
   await main.locator("textarea[data-onboarding-id='chat-input']").waitFor({ state: "visible", timeout: 20000 });
+  if (!editPasteOnly) {
+    await check("settings load on demand, retain a provider draft across tabs and discard it on cancel", async () => {
+      const open = main.locator('[data-onboarding-id="settings-button"]');
+      const close = main.locator('[data-onboarding-id="settings-cancel-button"]');
+      const api = main.locator('[data-onboarding-id="settings-tab-api"]');
+      const endpoint = main.locator('input[type="url"]:visible').first();
+      assert.equal(settingsRequests, 0);
+      await open.click();
+      await api.click();
+      const original = "http://127.0.0.1:19334/v1";
+      await waitFor(async () => await endpoint.inputValue() === original);
+      const draft = original + "/draft";
+      await endpoint.fill(draft);
+      const tabs = await main.evaluate(async () => {
+        const { SETTINGS_GROUPS } = await import("/src/ui/widgets/settings/settings-groups.ts");
+        return Object.values(SETTINGS_GROUPS).flatMap(group => group.tabs);
+      });
+      for (const id of ["tts", "vision", "bot", "api"]) {
+        await main.locator("[data-settings-group-tab]").nth(tabs.indexOf(id)).click();
+        await waitFor(() => main.evaluate(id => localStorage.getItem("kokoro_settings_active_tab") === id, id));
+      }
+      assert.equal(await endpoint.inputValue(), draft);
+      await close.click();
+      await close.waitFor({ state: "hidden" });
+      await open.click();
+      await close.waitFor();
+      await waitFor(async () => await endpoint.inputValue() === original);
+      await main.keyboard.press("Escape");
+      await close.waitFor({ state: "hidden" });
+      context.off("request", trackSettings);
+      assert.equal(settingsRequests, 1);
+      return { visited: ["tts", "vision", "bot", "api"], settingsRequests };
+    });
+  }
   await checkTextareaEdits(main, report.setup.characterId);
   if (editPasteOnly) {
     report.completedAt = new Date().toISOString(); save();
