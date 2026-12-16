@@ -1692,6 +1692,7 @@ function App() {
               removeImage: bgSlideshow.removeImage,
               clearImages: bgSlideshow.clearImages,
               imageCount: bgSlideshow.imageCount,
+              imagesLoaded: bgSlideshow.imagesLoaded,
             }}
             displayMode={displayMode}
             onDisplayModeChange={handleDisplayModeChange}
