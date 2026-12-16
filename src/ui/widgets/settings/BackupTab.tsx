@@ -76,6 +76,16 @@ export function BackupTab({
         { value: IGNORE_CHARACTER_TARGET, label: t('settings.backup.character_target_ignore') },
     ], [localCharacters, t]);
 
+    const targetOptionsFor = (importedId: string) => {
+        if (!localCharacters.some(local => local.id === importedId)) return characterTargetOptions;
+        // Native restore already handles this identity; an explicit self-merge is invalid.
+        return characterTargetOptions
+            .filter(option => option.value !== importedId)
+            .map(option => option.value === NEW_CHARACTER_TARGET
+                ? { ...option, label: t('settings.backup.character_target_existing_id') }
+                : option);
+    };
+
     const ignoredCharacterCount = useMemo(
         () => Object.values(characterTargets).filter(target => target === IGNORE_CHARACTER_TARGET).length,
         [characterTargets],
@@ -568,7 +578,7 @@ export function BackupTab({
                                                 ...prev,
                                                 [character.id]: value,
                                             }))}
-                                            options={characterTargetOptions}
+                                            options={targetOptionsFor(character.id)}
                                         />
                                         <div className="text-xs text-[var(--color-text-muted)] mt-1">
                                             {t('settings.backup.character_data_summary', {

@@ -1108,6 +1108,7 @@
             "character_mapping_hint": "角色实例 ID 因设备而异。请为备份中的每个角色选择：它的记忆和对话要归到哪个本地角色。",
             "character_data_summary": "{{memories}} 条记忆 · {{conversations}} 个对话",
             "character_target_new": "作为新角色导入",
+            "character_target_existing_id": "按已有角色 ID 恢复",
             "character_target_merge": "合并到「{{name}}」",
             "character_target_ignore": "忽略（不导入）",
             "character_ignore_warning": "被忽略的角色不会导入；覆盖模式下它的记忆和对话也不会恢复。",

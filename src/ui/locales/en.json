@@ -1108,6 +1108,7 @@
             "character_mapping_hint": "Character instance ids differ per device. Choose where each backup character's memories and conversations should go.",
             "character_data_summary": "{{memories}} memories · {{conversations}} conversations",
             "character_target_new": "Import as a new character",
+            "character_target_existing_id": "Restore with the existing ID",
             "character_target_merge": "Merge into \"{{name}}\"",
             "character_target_ignore": "Ignore (do not import)",
             "character_ignore_warning": "Ignored characters are not restored. In overwrite mode their memories and conversations are not recovered.",

@@ -5,7 +5,7 @@ import type {
     CharacterMerge,
 } from "../../../lib/kokoro-bridge";
 
-/** Selector value meaning "import this character as a new instance". */
+/** Selector value meaning "keep the backup's character id", without a merge. */
 export const NEW_CHARACTER_TARGET = "";
 /** Selector value meaning "do not restore this character at all". */
 export const IGNORE_CHARACTER_TARGET = "__ignore__";
@@ -27,18 +27,21 @@ function normalizedName(name: string): string {
 /**
  * Preselects a target for every character in the backup.
  *
- * Instance ids are generated per machine, so a backup never matches a local id.
- * A single same-named local character is offered as a merge — that is the common
- * migration case — while anything ambiguous (no match, or several characters
- * sharing the name) defaults to importing a new instance. The user can change
- * every entry before confirming; nothing is merged or dropped implicitly.
+ * A matching id restores in place according to the selected conflict policy.
+ * For a distinct id, a unique same-name match remains the suggested merge.
+ * The user can still choose a different target or ignore the archived character.
  */
 export function defaultCharacterTargets(
     backupCharacters: ReadonlyArray<BackupCharacterSummary>,
     localCharacters: ReadonlyArray<LocalCharacterOption>,
 ): CharacterTargets {
+    const localIds = new Set(localCharacters.map(local => local.id));
     const targets: Record<string, string> = {};
     for (const backup of backupCharacters) {
+        if (localIds.has(backup.id)) {
+            targets[backup.id] = NEW_CHARACTER_TARGET;
+            continue;
+        }
         const expected = normalizedName(backup.name);
         const sameName = localCharacters.filter(
             (local) => normalizedName(local.name) === expected,
