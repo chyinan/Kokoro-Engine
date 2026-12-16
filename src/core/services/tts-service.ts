@@ -6,12 +6,14 @@ import { chatEventMatchesView } from "../../lib/chat/projection";
 import type { ChatPlaybackScope } from "../../lib/kokoro-bridge";
 import { audioPlayer } from "../services";
 import { VoiceInterruptService } from "./voice-interrupt-service";
+import { stopBrowserSpeech, trackBrowserSpeech } from "./browser-speech-timing";
 
 /**
  * Browser-native SpeechSynthesis wrapper.
  * Used as fallback when the Rust backend signals BrowserDelegate.
  */
 class BrowserSpeechSynthesis {
+    private generation = 0;
     private synthesis: SpeechSynthesis | null;
 
     constructor() {
@@ -36,9 +38,17 @@ class BrowserSpeechSynthesis {
 
         if (speed != null) utterance.rate = speed;
         if (pitch != null) utterance.pitch = pitch;
-        utterance.onstart = onStart;
-        utterance.onend = onEnd;
-        utterance.onerror = event => onError(`Browser speech playback failed: ${event.error}`);
+        const generation = this.generation;
+        utterance.onstart = () => {
+            if (generation !== this.generation) return;
+            trackBrowserSpeech(utterance);
+            onStart();
+        };
+        utterance.onend = () => { stopBrowserSpeech(utterance); onEnd(); };
+        utterance.onerror = event => {
+            stopBrowserSpeech(utterance);
+            onError(`Browser speech playback failed: ${event.error}`);
+        };
 
         // Try to find the requested voice
         if (voice) {
@@ -53,6 +63,8 @@ class BrowserSpeechSynthesis {
     }
 
     cancel(): void {
+        this.generation++;
+        stopBrowserSpeech();
         this.synthesis?.cancel();
     }
 

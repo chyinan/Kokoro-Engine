@@ -4,6 +4,8 @@ import {
 } from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { vrmModelUrl } from "@/lib/vrm";
+import { DEFAULT_VRM_MODEL_ID } from "@/lib/generated/ipc";
+import { tuneKokoroLace } from "./vrm-lighting";
 import type { AvatarDisplayMode } from "../avatar/AvatarStage";
 
 export async function loadVrm(modelId: string, signal: AbortSignal): Promise<VRM> {
@@ -31,6 +33,7 @@ export async function loadVrm(modelId: string, signal: AbortSignal): Promise<VRM
       throw new Error("Missing VRM humanoid");
     }
     VRMUtils.rotateVRM0(vrm);
+    if (modelId === DEFAULT_VRM_MODEL_ID) tuneKokoroLace(vrm);
     // Rest-pose bounds don't account for later changes to the skeleton.
     vrm.scene.traverse(node => { node.frustumCulled = false; });
     return vrm;

@@ -1353,6 +1353,9 @@ mod tests {
 
     #[tokio::test]
     async fn cancelling_after_start_ends_playback_without_audio_or_error() {
+        // The timeout measures playback cancellation, not loading the Steam
+        // classifier for the first time in an isolated test process.
+        check_speech_text("message").await.unwrap();
         let service = TtsService::new();
         let provider = Arc::new(PlaybackProvider {
             id: "test",

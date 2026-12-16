@@ -21,6 +21,7 @@ export function bindVrmInput(input: VrmInput, signal: AbortSignal) {
   const head = new Vector3();
   const raycaster = new Raycaster();
   let gaze: Vector2 | null = null;
+  let lastMove = -Infinity;
   let drag: { id: number; start: number; offset: number } | null = null;
   let press: { id: number; area: string; timer: number } | null = null;
 
@@ -69,6 +70,7 @@ export function bindVrmInput(input: VrmInput, signal: AbortSignal) {
     }
     if (input.view().gazeTracking !== false && locate(event)) {
       gaze ??= new Vector2();
+      lastMove = performance.now();
       head.copy(bounds.head).project(camera);
       gaze.set(pointer.x - head.x, pointer.y - head.y).clampScalar(-1, 1);
     }
@@ -103,5 +105,9 @@ export function bindVrmInput(input: VrmInput, signal: AbortSignal) {
     cancelPress();
     resetDrag();
   });
-  return () => input.view().gazeTracking === false ? null : gaze;
+  window.addEventListener("blur", () => { gaze = null; }, { signal });
+  return () => {
+    if (input.view().gazeTracking === false || performance.now() - lastMove > 3600) gaze = null;
+    return gaze;
+  };
 }

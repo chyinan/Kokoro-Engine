@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { PhysicalSize } from "@tauri-apps/api/dpi";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -139,9 +139,19 @@ it("keeps a saved community model untouched when the Steam pet opens", async () 
     }
 });
 
+// These scenarios explicitly exercise the library and model selection listener
+// that only the community build exposes, regardless of Vitest's build mode.
+function useCommunityModels() {
+    const policy = vi.spyOn(distributionModule, "distribution", "get").mockReturnValue({
+        channel: "community", allowCustomLive2d: true, allowJailbreak: true, restrictExplicitContent: false,
+    });
+    onTestFinished(() => policy.mockRestore());
+}
+
 it.each(["live2d-model-selection-updated", "character-runtime-committed"] as const)(
     "does not overwrite %s with an older startup model snapshot",
     async name => {
+        useCommunityModels();
         const recovered = deferred<ReturnType<typeof savedModel>>();
         const getSnapshot = vi.mocked(invoke).getMockImplementation()!;
         vi.mocked(invoke).mockImplementation((command, ...rest) => command === "get_committed_character_runtime"
@@ -163,6 +173,7 @@ it.each(["live2d-model-selection-updated", "character-runtime-committed"] as con
 );
 
 it("waits for the model listener before taking a fallback snapshot", async () => {
+    useCommunityModels();
     const register = deferred<() => void>();
     vi.mocked(listen).mockImplementation((event) => event === "character-runtime-committed"
         ? register.promise : Promise.resolve(() => {}));
@@ -183,6 +194,7 @@ it("waits for the model listener before taking a fallback snapshot", async () =>
 it.each(["committed", "display"] as const)(
     "only overrides an earlier %s update with a provably newer snapshot",
     async kind => {
+        useCommunityModels();
         const register = deferred<() => void>();
         const delayed = kind === "committed" ? "live2d-model-selection-updated" : "character-runtime-committed";
         vi.mocked(listen).mockImplementation((event) => event === delayed
@@ -212,6 +224,7 @@ it.each(["committed", "display"] as const)(
 );
 
 it("keeps the user's model on a role with no model and uses the next explicit selection", async () => {
+    useCommunityModels();
     const modelPath = "Custom/Custom.model3.json";
     localStorage.setItem(APP_SETTING_KEYS.customModelPath, modelPath);
     localStorage.setItem(APP_SETTING_KEYS.characterLive2dSource, "user");
@@ -265,6 +278,7 @@ it("keeps the latest logical size when leaving resize mode before the debounce",
 });
 
 it("keeps a first-session manual size across a model change", async () => {
+    useCommunityModels();
     const resize = await openResize();
     await act(async () => viewer.onModelLoaded!({ width: 250, height: 400 }));
     await resize(960, 1280);

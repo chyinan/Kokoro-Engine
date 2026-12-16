@@ -8,6 +8,8 @@ export interface AudioAnalysis {
     lowFreqEnergy: number;
     /** High-frequency energy ~1500-4000Hz (0-1) — narrower/tighter mouth shapes */
     highFreqEnergy: number;
+    /** Energy between the two existing bands, for VRM vowel blending. */
+    midFreqEnergy?: number;
 }
 
 export type AudioContainer = "mp3" | "wav" | "pcm_s16_le" | "unknown";
@@ -559,7 +561,10 @@ export class AudioStreamManager {
             const lowFreqEnergy = lowCount > 0 ? Math.min((lowSum / lowCount) / 180, 1.0) : 0;
             const highFreqEnergy = highCount > 0 ? Math.min((highSum / highCount) / 180, 1.0) : 0;
 
-            this.broadcastAnalysis({ amplitude, lowFreqEnergy, highFreqEnergy });
+            let midSum = 0;
+            for (let i = lowEnd + 1; i < highStart; i++) midSum += freqDomain[i];
+            const midFreqEnergy = Math.min(midSum / (180 * Math.max(1, highStart - lowEnd - 1)), 1);
+            this.broadcastAnalysis({ amplitude, lowFreqEnergy, midFreqEnergy, highFreqEnergy });
             this.animationFrameId = requestAnimationFrame(update);
         };
 
