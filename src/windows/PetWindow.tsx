@@ -557,7 +557,8 @@ export default function PetWindow() {
     }, [chatInput, sendMessage]);
 
     const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
-        if (e.key === "Enter") handleSendChat();
+        if (e.nativeEvent.isComposing) return;
+        if (e.key === "Enter") void handleSendChat();
         if (e.key === "Escape") setChatInputVisible(false);
     }, [handleSendChat]);
 
