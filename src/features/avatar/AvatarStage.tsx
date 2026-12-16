@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { distribution } from "@/lib/distribution";
 import { createEventSubscriptions } from "@/lib/event-subscriptions";
@@ -45,7 +45,7 @@ const builtinModel = {
 
 type VrmRenderer = typeof import("../vrm/VrmViewer").default;
 
-function VrmStage({ modelId, backgroundLight, ...view }: AvatarViewProps & {
+function VrmStage({ modelId, backgroundLight, onModelLoaded, ...view }: AvatarViewProps & {
   modelId: string;
   backgroundLight?: BackgroundLight | null;
 }) {
@@ -53,35 +53,56 @@ function VrmStage({ modelId, backgroundLight, ...view }: AvatarViewProps & {
   const [Viewer, setViewer] = useState<VrmRenderer | null>(null);
   // Only change the displayed model. Keep the character's own ID through a
   // missing library file so reimporting it restores both windows automatically.
-  const [displayId, setDisplayId] = useState<string | null>(modelId);
-  const onLoadError = useCallback((error: unknown) => {
-    console.warn("[AvatarStage] VRM unavailable, trying the built-in fallback", error);
-    setDisplayId(current => current === DEFAULT_VRM_MODEL_ID ? null : DEFAULT_VRM_MODEL_ID);
+  const [attempt, setAttempt] = useState<{ id: string | null; revision: number }>({ id: modelId, revision: 0 });
+  const currentAttempt = useRef(attempt);
+  const ready = useRef(false);
+  const startAttempt = useCallback((id: string | null) => {
+    const next = { id, revision: currentAttempt.current.revision + 1 };
+    currentAttempt.current = next;
+    ready.current = false;
+    setAttempt(next);
   }, []);
+  const onVrmLoaded = useCallback<NonNullable<AvatarViewProps["onModelLoaded"]>>(bounds => {
+    if (currentAttempt.current !== attempt) return;
+    ready.current = true;
+    onModelLoaded?.(bounds);
+  }, [attempt, onModelLoaded]);
+  const onLoadError = useCallback((error: unknown) => {
+    if (currentAttempt.current !== attempt) return;
+    console.warn("[AvatarStage] VRM unavailable, trying the built-in fallback", error);
+    startAttempt(attempt.id === DEFAULT_VRM_MODEL_ID ? null : DEFAULT_VRM_MODEL_ID);
+  }, [attempt, startAttempt]);
   useEffect(() => {
     let disposed = false;
+    let rendererFailed = false;
     const subscriptions = createEventSubscriptions();
     void subscriptions.listen(events.vrmModelImported.listen, ({ payload }) => {
-      if (payload === modelId) setDisplayId(modelId);
+      // Even when the ID is unchanged, an older read of the missing file may
+      // still be pending. Retry that load, but leave a healthy model in place.
+      if (!rendererFailed && payload === modelId && (currentAttempt.current.id !== modelId || !ready.current)) {
+        startAttempt(modelId);
+      }
     });
     void import("../vrm/VrmViewer")
       .then(({ default: renderer }) => { if (!disposed) setViewer(() => renderer); })
       .catch(error => {
         if (disposed) return;
         console.warn("[AvatarStage] VRM renderer unavailable", error);
-        setDisplayId(null);
+        rendererFailed = true;
+        startAttempt(null);
       });
     return () => {
       disposed = true;
       subscriptions.dispose();
     };
-  }, [modelId]);
+  }, [modelId, startAttempt]);
 
   return <>
-    {displayId === null
-      ? <AvatarStage {...view} model={builtinModel} />
-      : Viewer && <Viewer {...view} modelId={displayId} backgroundLight={backgroundLight} onLoadError={onLoadError} />}
-    {displayId !== modelId && <div role="status" className="pointer-events-none absolute top-4 inset-x-4 text-center text-xs">
+    {attempt.id === null
+      ? <AvatarStage {...view} model={builtinModel} onModelLoaded={onModelLoaded} />
+      : Viewer && <Viewer key={attempt.revision} {...view} modelId={attempt.id}
+          backgroundLight={backgroundLight} onModelLoaded={onVrmLoaded} onLoadError={onLoadError} />}
+    {attempt.id !== modelId && <div role="status" className="pointer-events-none absolute top-4 inset-x-4 text-center text-xs">
       <span className="rounded-lg bg-black/60 px-3 py-2 text-white">{t("settings.model.vrm.loadFailed")}</span>
     </div>}
   </>;
