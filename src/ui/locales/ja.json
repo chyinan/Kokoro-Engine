@@ -1126,6 +1126,7 @@
             "description": "透明な浮動ウィンドウで Live2D モデルをデスクトップに表示",
             "shortcut_label": "グローバルショートカット",
             "shortcut_hint": "変更はすぐに反映されます",
+            "shortcut_apply_failed": "ショートカットを適用できませんでした：{{error}}。再試行するか、別のキーの組み合わせを登録してください。",
             "record": "録音",
             "recording": "録音中...",
             "record_prompt": "ショートカットキーを押してください...",
