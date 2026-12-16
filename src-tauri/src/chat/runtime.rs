@@ -759,6 +759,13 @@ impl ChatRuntimeState {
                     entry.snapshot.error_code = Some(KokoroError::CHAT_PERSISTENCE_CODE);
                     entry.snapshot.persistence_retryable = entry.pending_save.is_some();
                 }
+                if matches!(error, KokoroError::ContentBlocked(_)) {
+                    entry.snapshot.error_code = Some(KokoroError::CONTENT_BLOCKED_CODE);
+                    entry.snapshot.persistence_retryable = false;
+                    entry.snapshot.text.clear();
+                    entry.snapshot.translation = None;
+                    entry.pending_save = None;
+                }
                 entry.snapshot.error = Some(match error {
                     KokoroError::ChatPersistence(message) => message.clone(),
                     _ => error.to_string(),

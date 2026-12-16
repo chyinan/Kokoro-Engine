@@ -788,6 +788,8 @@ impl MemoryManager {
 
         let id: i64 = row.get("id");
         let existing_content: String = row.get("content");
+        // Never replace a filtered legacy entry or copy it into an audit record.
+        crate::moderation::check_text(&existing_content)?;
         let existing_importance: f64 = row.get("importance");
         let evidence_count: i64 = row.get("evidence_count");
         let first_seen_at: i64 = row.get("first_seen_at");
@@ -924,7 +926,11 @@ impl MemoryManager {
         .bind(character_id)
         .fetch_all(&self.db)
         .await?;
-        Ok(rows.iter().map(|r| r.get::<String, _>("content")).collect())
+        Ok(rows
+            .iter()
+            .map(|r| r.get::<String, _>("content"))
+            .filter(|text| !crate::moderation::is_blocked(text))
+            .collect())
     }
 
     // Compare embeddings outside the write transaction. Exact or keyed matches
@@ -1026,6 +1032,9 @@ impl MemoryManager {
             );
             return Ok(());
         }
+        // All extraction formats and the manual remember tool converge here.
+        // Screen the full payload, including structured tags, before embedding.
+        crate::moderation::check_text(content)?;
         let metadata = infer_memory_metadata(content);
         let storage_probe = metadata.canonical_content.as_deref().unwrap_or(content);
         let hash = canonical_hash(storage_probe);
@@ -1122,7 +1131,9 @@ impl MemoryManager {
 
             if (CONTRADICTION_BAND_LOW..CONTRADICTION_BAND_HIGH).contains(&sim) {
                 let existing_content: String = row.get("content");
-                if is_likely_contradiction(new_content, &existing_content) {
+                if !crate::moderation::is_blocked(&existing_content)
+                    && is_likely_contradiction(new_content, &existing_content)
+                {
                     let id: i64 = row.get("id");
                     self.create_dream_proposal(DreamProposalInsert {
                         character_id,
@@ -1202,6 +1213,7 @@ impl MemoryManager {
         if character_id.trim().is_empty() {
             anyhow::bail!("character_id must not be empty");
         }
+        crate::moderation::check_text(content)?;
         let embedding = self.embed(content).await?;
         let embedding_bytes: Vec<u8> = bincode::serialize(&embedding)?;
         let clamped = importance.clamp(0.0, 1.0);

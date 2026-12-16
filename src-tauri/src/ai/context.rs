@@ -129,6 +129,7 @@ pub fn is_vision_context_message(message: &Message) -> bool {
 pub fn is_memory_candidate_message(message: &Message) -> bool {
     !is_vision_context_message(message)
         && !is_unfinished_draft(message)
+        && !crate::moderation::is_blocked(&message.content)
         && message
             .metadata
             .as_ref()
@@ -161,10 +162,29 @@ fn should_include_message_for_llm_history(
         .and_then(|value| value.as_str());
 
     if is_unfinished_draft(message)
+        || crate::moderation::is_blocked(&message.content)
         || matches!(
             technical_type,
             Some("translation_instruction") | Some("invalid_failure_event")
         )
+    {
+        return false;
+    }
+
+    // These fields also leave the app via history_message_to_llm_chat_message.
+    if crate::distribution::RESTRICT_EXPLICIT_CONTENT
+        && matches!(message.role.as_str(), "assistant" | "tool")
+        && message.metadata.as_ref().is_some_and(|metadata| {
+            [
+                "tool_calls",
+                "tool_call_id",
+                "reasoning_content",
+                "provider_data",
+            ]
+            .iter()
+            .filter_map(|key| metadata.get(*key))
+            .any(|field| crate::moderation::check_json(field).is_err())
+        })
     {
         return false;
     }
@@ -659,7 +679,10 @@ impl AIOrchestrator {
         summary_language: String,
         scope: Option<Arc<crate::chat::ownership::MemoryWriteScope>>,
     ) {
-        if *self.context_strategy.lock().await != "summary" || !self.is_memory_enabled() {
+        if *self.context_strategy.lock().await != "summary"
+            || !self.is_memory_enabled()
+            || crate::moderation::is_blocked(&summary_language)
+        {
             return;
         }
         let scope = scope.unwrap_or_else(|| {
@@ -1072,6 +1095,94 @@ mod tests {
             assert_eq!(system.content.contains("Community prefix for Ada"), !steam);
             assert_eq!(system.content.contains("<content_policy>"), steam);
             assert_eq!(system.content.contains("explicit sexual content"), steam);
+        }
+    }
+
+    #[tokio::test]
+    async fn historical_content_is_filtered_only_when_building_steam_prompts() {
+        let entry = Message {
+            role: "assistant".into(),
+            content: "KOKORO_MODERATION_TEST_BLOCK".into(),
+            metadata: None,
+        };
+        let included = !cfg!(feature = "steam");
+        assert_eq!(is_memory_candidate_message(&entry), included);
+        assert_eq!(is_summary_candidate_message(&entry), included);
+        let state = setup_test_orchestrator().await;
+        state.set_memory_enabled(false).await;
+        state.push_history_message(entry.clone()).await;
+        let (prompt, _) = state
+            .compose_prompt("hello", false, None, true, "default")
+            .await
+            .unwrap();
+        assert_eq!(
+            prompt
+                .iter()
+                .any(|message| message.content == entry.content),
+            included
+        );
+        assert_eq!(
+            state.selection.history.lock().await.back().unwrap().content,
+            entry.content
+        );
+    }
+
+    #[tokio::test]
+    async fn historical_tool_calls_and_results_are_filtered_as_complete_exchanges() {
+        let state = setup_test_orchestrator().await;
+        state.set_memory_enabled(false).await;
+        let blocked = "KOKORO_MODERATION_TEST_BLOCK";
+        let calls = |argument: &str| Message {
+            role: "assistant".into(),
+            content: "tool request".into(),
+            metadata: Some(serde_json::json!({
+                "type": "assistant_tool_calls",
+                "tool_calls": [
+                    {"id":"one", "tool_name":"first", "arguments":"{}"},
+                    {"id":"two", "tool_name":"second", "arguments":argument}
+                ]
+            })),
+        };
+        let result = |id: &str, content: &str| Message {
+            role: "tool".into(),
+            content: content.into(),
+            metadata: Some(serde_json::json!({ "type":"tool_result", "tool_call_id":id })),
+        };
+        let history = vec![
+            calls("{}"),
+            result("one", "unused"),
+            result("two", blocked),
+            calls(&serde_json::json!({"query":blocked}).to_string()),
+            result("two", "hidden result"),
+            result("one", "sibling"),
+            calls("{}"),
+            result("two", "kept result"),
+            result("one", "kept sibling"),
+        ];
+        let snapshot = state.prompt_snapshot("default").await.unwrap();
+        let (messages, _) = state
+            .compose_chat_prompt(
+                "safe",
+                false,
+                None,
+                true,
+                "default",
+                None,
+                Some(history),
+                true,
+                &snapshot,
+            )
+            .await
+            .unwrap();
+        let kept: Vec<_> = messages
+            .iter()
+            .filter(|m| m.role != "system")
+            .map(|m| m.content.as_str())
+            .collect();
+        if cfg!(feature = "steam") {
+            assert_eq!(kept, ["tool request", "kept result", "kept sibling"]);
+        } else {
+            assert_eq!(kept.len(), 9);
         }
     }
 

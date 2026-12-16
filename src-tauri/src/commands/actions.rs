@@ -505,6 +505,7 @@ fn hook_error_message(error: &KokoroError) -> String {
         | KokoroError::Internal(message)
         | KokoroError::Chat(message)
         | KokoroError::ChatPersistence(message)
+        | KokoroError::ContentBlocked(message)
         | KokoroError::Validation(message) => message.clone(),
     }
 }
@@ -673,6 +674,8 @@ pub async fn execute_action(
     character_id: Option<String>,
 ) -> Result<Response<ActionResult>, KokoroError> {
     let _action = crate::ipc::admit_operation(&app, "actions", "manual-execution")?;
+    crate::moderation::check_text(&name)?;
+    crate::moderation::check_arguments(&args)?;
     let character_id = character_id.unwrap_or_else(|| "default".to_string());
     let raw_invocation = build_direct_invocation(&name, &args);
 
@@ -757,7 +760,7 @@ pub async fn execute_action(
     // handler checks its captured connection/catalog before issuing remote I/O.
     let result = dispatch_handler(handler.as_ref(), effective_args, ctx)
         .await
-        .map_err(|e| KokoroError::Internal(e.to_string()));
+        .map_err(|e| crate::moderation::from_code(&e.0).unwrap_or(KokoroError::Internal(e.0)));
 
     emit_after_action_hook(&app, &character_id, &raw_invocation, Some(&action), &result).await;
     result.map(Response)

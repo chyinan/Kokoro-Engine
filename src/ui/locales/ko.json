@@ -147,6 +147,7 @@
             "sample_notice": "This content uses sample data owned and copyrighted by Live2D Inc.",
             "updates_desc": "GitHub Releases에서 새 버전이 있는지 확인합니다.",
             "steam_updates": "이 버전의 업데이트는 Steam에서 관리합니다.",
+            "steam_moderation": "기기에서 콘텐츠를 검사합니다. 잘못 판단하거나 놓치는 경우가 있을 수 있습니다. 요청은 설정한 서비스 제공업체에도 전송됩니다.",
             "model_credits": "일러스트 Kani Biimu · 모델링 Live2D",
             "sample_terms": "Live2D 샘플 데이터 이용약관",
             "vrm_credits": "원본 모델 VRoid Project (pixiv Inc.) · 수정 Kokoro",
@@ -1206,6 +1207,8 @@
         },
         "errors": {
             "history_turns_interleaved": "서로 다른 대화 차례의 메시지가 섞여 있습니다. 여기서 계속하면 답변의 일부가 삭제될 수 있습니다.",
+            "content_blocked": "기기의 콘텐츠 검사에서 차단되었습니다. 표현을 바꾸거나 다른 이미지를 선택해 주세요.",
+            "image_moderation_unavailable": "지금은 이미지를 검사할 수 없습니다. 텍스트만 보내거나 나중에 다시 시도해 주세요.",
             "image_too_large": "이미지가 너무 큽니다 (최대 5MB)",
             "only_images": "이미지 파일만 지원됩니다",
             "upload_failed": "이미지 업로드 실패",

@@ -111,7 +111,22 @@ pub(crate) async fn dispatch_handler(
             .ensure_owner_current()
             .map_err(|error| ActionError(error.to_string()))?;
     }
-    handler.execute(args, ctx).await
+    if !crate::distribution::RESTRICT_EXPLICIT_CONTENT {
+        return handler.execute(args, ctx).await;
+    }
+    crate::moderation::check_arguments(&args).map_err(|error| ActionError(error.to_string()))?;
+    let result = handler.execute(args, ctx).await;
+    let review = match &result {
+        Ok(value) => crate::moderation::check_text(&value.message).and_then(|_| {
+            value
+                .data
+                .as_ref()
+                .map_or(Ok(()), crate::moderation::check_json)
+        }),
+        Err(error) => crate::moderation::check_text(&error.0),
+    };
+    review.map_err(|error| ActionError(error.to_string()))?;
+    result
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, specta::Type)]

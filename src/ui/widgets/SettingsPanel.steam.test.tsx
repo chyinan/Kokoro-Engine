@@ -255,6 +255,7 @@ it("leaves updates to Steam and displays the bundled model credits", async () =>
   vi.stubGlobal("fetch", vi.fn());
   await render("about");
   expect(host.textContent).toContain("settings.about.steam_updates");
+  expect(host.textContent).toContain("settings.about.steam_moderation");
   expect(host.textContent).not.toContain("settings.about.check_updates");
   expect(host.textContent).not.toContain("settings.about.open_releases");
   expect(host.textContent).toContain("Hiyori Momose © Live2D Inc.");

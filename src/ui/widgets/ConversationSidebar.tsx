@@ -14,6 +14,7 @@ import {
 import type { Conversation } from "../../lib/kokoro-bridge";
 import { chatApplication } from "../../lib/chat/application";
 import { useTranslation } from "react-i18next";
+import { moderationMessage } from "@/lib/moderation";
 
 type ConversationSidebarProps = {
     open: boolean;
@@ -41,6 +42,7 @@ export default function ConversationSidebar({
     const isActionBlocked = isCreating || isSwitchingConversation;
     const [editingId, setEditingId] = useState<string | null>(null);
     const [editTitle, setEditTitle] = useState("");
+    const [renameNotice, setRenameNotice] = useState<string | null>(null);
     const editInputRef = useRef<HTMLInputElement>(null);
     const containerRef = useRef<HTMLDivElement>(null);
     const [deletingConv, setDeletingConv] = useState<Conversation | null>(null);
@@ -144,6 +146,7 @@ export default function ConversationSidebar({
         setDeletingConv(null);
         setEditingId(null);
         setEditTitle("");
+        setRenameNotice(null);
         setIsCreating(false);
         if (open) void refresh();
         return () => { activeDrawer.current = null; };
@@ -192,6 +195,7 @@ export default function ConversationSidebar({
     const handleRenameStart = (e: React.MouseEvent, conv: Conversation) => {
         e.stopPropagation();
         if (activeDrawer.current !== drawer) return;
+        setRenameNotice(null);
         setEditingId(conv.id);
         setEditTitle(conv.title);
     };
@@ -205,7 +209,9 @@ export default function ConversationSidebar({
             await renameConversation(id, trimmed);
             await refresh();
         } catch (err) {
-            console.error("[ConversationSidebar] Failed to rename conversation:", err);
+            const notice = moderationMessage(err, t);
+            if (!notice) console.error("[ConversationSidebar] Failed to rename conversation:", err);
+            else if (activeDrawer.current === drawer) setRenameNotice(notice);
         }
     };
 
@@ -277,6 +283,7 @@ export default function ConversationSidebar({
                         </button>
                     </div>
 
+                    {renameNotice && <p role="alert" className="px-3 pt-2 text-xs text-red-300">{renameNotice}</p>}
                     {/* New chat button */}
                     <div className="px-3 py-2">
                         <button

@@ -152,16 +152,29 @@ impl MemoryManager {
             let Ok(embedding) = bincode::deserialize::<Vec<f32>>(&bytes) else {
                 continue;
             };
+            let content: String = row.get("content");
+            let memory_type: String = row.get("memory_type");
+            let entity_key: Option<String> = row.get("entity_key");
+            // A legacy row can stay in the shared library without becoming a
+            // prompt, proposal or automatic merge input in the current edition.
+            if crate::moderation::is_blocked(&content)
+                || crate::moderation::is_blocked(&memory_type)
+                || entity_key
+                    .as_deref()
+                    .is_some_and(crate::moderation::is_blocked)
+            {
+                continue;
+            }
             entries.push(DreamCandidateEntry {
                 id: row.get("id"),
-                content: row.get("content"),
+                content,
                 embedding,
                 created_at: row.get("created_at"),
                 updated_at: row.get("updated_at"),
                 importance: row.get("importance"),
                 tier: row.get("tier"),
-                memory_type: row.get("memory_type"),
-                entity_key: row.get("entity_key"),
+                memory_type,
+                entity_key,
                 canonical_hash: row.get("canonical_hash"),
                 evidence_count: row.get("evidence_count"),
             });
@@ -270,6 +283,8 @@ impl MemoryManager {
             .map(str::to_string)
             .or_else(|| metadata.canonical_content.clone())
             .unwrap_or_else(|| keeper.content.clone());
+        crate::moderation::check_text(&merged_content)?;
+        crate::moderation::check_text(rationale)?;
 
         // Capture revisions before the potentially slow embedding call so a
         // concurrent manual edit cannot be mistaken for the input snapshot.
@@ -956,6 +971,7 @@ impl MemoryManager {
         target_language: Option<String>,
         scope: Option<&crate::chat::ownership::MemoryWriteScope>,
     ) -> Result<MemoryDreamRunResult> {
+        let target_language = target_language.filter(|text| !crate::moderation::is_blocked(text));
         let scope_guard = memory_scope_guard(scope).await?;
         let started_at = now_ts();
         let job_id = sqlx::query(

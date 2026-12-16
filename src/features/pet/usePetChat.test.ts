@@ -5,12 +5,14 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 import { usePetChat, type PetChatState } from "./usePetChat";
+import * as channel from "@/lib/distribution";
 import { chatViewFixture as chat } from "../../lib/chat/view-test-fixture";
 import type { ChatTurnSnapshot } from "../../lib/kokoro-bridge";
 import { deferred } from "../../lib/chat/__tests__/harness";
 import type { StreamChatResponse } from "../../lib/kokoro-bridge";
 vi.mock("../../lib/chat/application", async () => ({ chatApplication: (await import("../../lib/chat/view-test-fixture")).chatViewFixture }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => {}) }));
+vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const snapshot = (status: ChatTurnSnapshot["status"] = "streaming", revision = 2): ChatTurnSnapshot => ({
  revision, client_request_id: "pet_a", turn_id: "a", character_id: "char-1", conversation_id: "conv-1", user_message_id: 1, assistant_message_id: 2,
@@ -29,6 +31,23 @@ describe("pet chat display adapter", () => {
   await act(async () => state.sendMessage("  hello  "));
   expect(chat.send).toHaveBeenCalledWith({ message: "  hello  ", client_request_id: expect.stringMatching(/^pet_/), character_id: "char-1", conversation_id: "conv-1", conversation_generation: 1 });
   expect(invoke).not.toHaveBeenCalledWith("stream_chat", expect.anything(), undefined);
+ });
+ it("replaces rejected Steam responses with local notices, including a direct command rejection", async () => {
+  const policy = vi.spyOn(channel, "distribution", "get").mockReturnValue({
+    ...channel.distribution, channel: "steam", restrictExplicitContent: true,
+  });
+  try {
+    await act(async () => chat.set({ turns: [snapshot()], busy: true }));
+    vi.mocked(invoke).mockClear();
+    await act(async () => chat.set({
+      turns: [{ ...snapshot("error", 3), text: "private answer", error: "content_blocked" }], busy: false,
+    }));
+    expect(invoke).toHaveBeenCalledWith("show_bubble_window", { text: "chat.errors.content_blocked" }, undefined);
+    expect(JSON.stringify(vi.mocked(invoke).mock.calls)).not.toContain("private answer");
+    chat.send.mockRejectedValueOnce({ code: "ContentBlocked", message: "image_moderation_unavailable" });
+    await act(async () => state.sendMessage("hello"));
+    expect(invoke).toHaveBeenLastCalledWith("show_bubble_window", { text: "chat.errors.image_moderation_unavailable" }, undefined);
+  } finally { policy.mockRestore(); }
  });
  it("coalesces duplicate clicks while the same user intent is in flight", async () => {
   let done!: (value: any) => void; chat.send.mockImplementationOnce(() => new Promise(resolve => { done = resolve; }));

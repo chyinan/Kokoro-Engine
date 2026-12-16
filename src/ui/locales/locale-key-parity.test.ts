@@ -41,6 +41,14 @@ type Locale = Readonly<{
 const locales: Readonly<Record<string, Locale>> = { en, zh, zhTw, ja, ko, ru };
 
 describe("locale keys parity", () => {
+  it("translates the Steam safety notice and local check failures", () => {
+    for (const { settings, chat } of [en, zh, zhTw, ja, ko, ru]) {
+      expect(settings.about.steam_moderation.trim()).toBeTruthy();
+      expect(chat.errors.content_blocked.trim()).toBeTruthy();
+      expect(chat.errors.image_moderation_unavailable.trim()).toBeTruthy();
+    }
+  });
+
   it("credits the original VRM and its adaptation in every locale", () => {
     for (const { settings: { about, model } } of [en, zh, zhTw, ja, ko, ru]) {
       expect(about.vrm_credits).toContain("VRoid Project");

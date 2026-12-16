@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useReducer, useRef, useState } from "react"
 import { Clock, Moon, Play } from "lucide-react";
 import { clsx } from "clsx";
 import { useTranslation } from "react-i18next";
+import { moderationMessage } from "@/lib/moderation";
 import { Select } from "@/components/ui/select";
 import {
     approveDreamProposal, getDreamingSummary, getKokoroErrorMessage, getMemoryUpgradeConfig,
@@ -91,7 +92,7 @@ export function MemoryDreamView({ active, characterId, memoryEnabled, refreshMem
             if (currentCharacter.current !== characterId) return;
             await refreshMemories();
         } catch (error) {
-            if (currentCharacter.current === characterId) setActionError(getKokoroErrorMessage(error));
+            if (currentCharacter.current === characterId) setActionError(moderationMessage(error, t) ?? getKokoroErrorMessage(error));
         }
     };
 

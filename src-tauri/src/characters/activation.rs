@@ -309,6 +309,7 @@ impl ActivationCoordinator {
             row.try_get::<Option<i64>, _>("greeting_consumed_at")?,
             greeting.trim().is_empty(),
         ) {
+            (None, false) if crate::moderation::is_blocked(&greeting) => GreetingAction::None,
             (None, true) => GreetingAction::ConsumeWithoutEmit,
             (None, false) => GreetingAction::Emit { content: greeting },
             (Some(_), _) => GreetingAction::None,

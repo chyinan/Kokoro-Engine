@@ -72,6 +72,7 @@ impl OpenAIRealtimeTtsProvider {
             .extra
             .get("instructions")
             .and_then(Value::as_str)
+            .filter(|style| !crate::moderation::is_blocked(style))
             .unwrap_or_default()
             .trim()
             .chars()
@@ -1044,6 +1045,21 @@ mod tests {
         assert_eq!(request["response"]["input"][0]["role"], "user");
         assert_eq!(request["response"]["input"][0]["content"][0]["text"], text);
         assert!(request["response"].get("instructions").is_none());
+    }
+
+    #[test]
+    fn blocked_style_is_ignored_without_rewriting_the_saved_provider_config() {
+        let mut config = provider_config();
+        let marker = "KOKORO_MODERATION_TEST_BLOCK";
+        config
+            .extra
+            .insert("instructions".to_string(), json!(marker));
+        let provider = OpenAIRealtimeTtsProvider::from_config(&config).unwrap();
+        assert_eq!(
+            provider.effective_instructions().contains(marker),
+            !cfg!(feature = "steam")
+        );
+        assert_eq!(config.extra["instructions"], marker);
     }
 
     #[test]

@@ -116,15 +116,24 @@ jobs:
         shell: bash
         run: bash .github/scripts/validate-sherpa-onnx-cache.sh
       - run: npm ci
-      - name: Check Steam settings, avatar slots and packaging
+      - name: Check Steam settings, avatars, moderation and packaging
         run: >-
           npm test -- --mode steam scripts/package-steam-windows.test.mjs
           src/ui/registry/ComponentRegistry.test.ts
           src/ui/widgets/SettingsPanel.steam.test.tsx src/features/avatar src/features/vrm
+          src/lib/moderation.test.ts src/ui/widgets/chat/chat-send-error.test.tsx
+          src/features/pet/usePetChat.test.ts src/lib/chat/image-events.test.ts
       - name: Build Steam directory
         env:
           CARGO_PROFILE_RELEASE_OPT_LEVEL: "0"
         run: npm run build:steam
+      - name: Test native Steam moderation
+        env:
+          ORT_DYLIB_PATH: ${{ github.workspace }}/src-tauri/onnxruntime.dll
+        run: >-
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --features steam --lib --
+          moderation:: content_review:: steam_ image_review_errors
+          desktop_webhook_and_telegram_execute_the_same_bound_chat
       - uses: actions/upload-artifact@v4
         with:
           name: Kokoro-Engine-windows-steam

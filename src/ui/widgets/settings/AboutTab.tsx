@@ -273,6 +273,11 @@ export default function AboutTab() {
                 )}
             </div>
 
+            {distribution.restrictExplicitContent && (
+                <p className="text-xs leading-relaxed text-[var(--color-text-muted)]">
+                    {t("settings.about.steam_moderation")}
+                </p>
+            )}
             <div className="space-y-1 text-xs leading-relaxed text-[var(--color-text-muted)]">
                 <p>Hiyori Momose © Live2D Inc.</p>
                 <p>{t("settings.about.model_credits")}</p>

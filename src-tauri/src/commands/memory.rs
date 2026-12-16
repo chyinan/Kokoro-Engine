@@ -60,6 +60,13 @@ pub struct UpdateMemoryRequest {
     pub importance: f64,
 }
 
+fn memory_write_error(error: anyhow::Error) -> KokoroError {
+    match error.downcast_ref::<KokoroError>() {
+        Some(blocked @ KokoroError::ContentBlocked(_)) => blocked.clone(),
+        _ => KokoroError::Database(error.to_string()),
+    }
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn update_memory(
@@ -81,7 +88,7 @@ pub async fn update_memory(
             request.importance,
         )
         .await
-        .map_err(|e| KokoroError::Database(e.to_string()))
+        .map_err(memory_write_error)
 }
 
 #[derive(Deserialize, specta::Type)]
@@ -256,7 +263,7 @@ pub async fn approve_dream_proposal(
         .memory_manager
         .approve_dream_proposal(request.id)
         .await
-        .map_err(|e| KokoroError::Database(e.to_string()))
+        .map_err(memory_write_error)
 }
 
 #[tauri::command]
@@ -296,6 +303,18 @@ pub async fn download_memory_embedding_model(
 #[cfg(test)]
 mod tests {
     use super::{DeleteMemoryRequest, UpdateMemoryRequest, UpdateMemoryTierRequest};
+
+    #[cfg(feature = "steam")]
+    #[test]
+    fn memory_write_preserves_policy_errors_and_database_errors() {
+        use crate::error::KokoroError;
+        let blocked = crate::moderation::check_text("KOKORO_MODERATION_TEST_BLOCK").unwrap_err();
+        assert_eq!(super::memory_write_error(blocked.clone().into()), blocked);
+        assert_eq!(
+            super::memory_write_error(anyhow::anyhow!("query failed")),
+            KokoroError::Database("query failed".into())
+        );
+    }
 
     #[test]
     fn memory_mutation_requests_require_character_id() {

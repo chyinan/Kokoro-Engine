@@ -3,6 +3,7 @@ import { useState, useEffect, useCallback, useRef, useLayoutEffect } from "react
 import { motion, AnimatePresence } from "framer-motion";
 import { clsx } from "clsx";
 import { useTranslation } from "react-i18next";
+import { moderationMessage } from "@/lib/moderation";
 import { Trash2, Pencil, Check, X, Search, Brain, ChevronDown, List, Calendar, Share2, UserCircle, Moon } from "lucide-react";
 import { inputClasses } from "../styles/settings-primitives";
 import { Select } from "@/components/ui/select";
@@ -161,7 +162,7 @@ export default function MemoryPanel({ characterId }: MemoryPanelProps) {
             const current = activeView.current;
             if (current?.characterId === selectedCharId) await current.fetchMemories();
         } catch (error) {
-            if (activeView.current === origin) setWriteError(getKokoroErrorMessage(error));
+            if (activeView.current === origin) setWriteError(moderationMessage(error, t) ?? getKokoroErrorMessage(error));
         } finally {
             setPendingWrites(ids => ids.filter(other => other !== id));
         }

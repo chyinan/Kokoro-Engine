@@ -753,6 +753,166 @@ async fn seed_character(pool: &sqlx::SqlitePool, id: &str) {
     .expect("Failed to seed character");
 }
 
+const BLOCKED: &str = "KOKORO_MODERATION_TEST_BLOCK";
+
+#[tokio::test]
+async fn policy_checks_precede_embedding_and_candidate_writes() {
+    let pool = setup_test_pool().await;
+    seed_character(&pool, "alice").await;
+    let manager = MemoryManager::new(pool.clone());
+    let old = review_seed_memory(&pool, "alice").await;
+    // If either write reaches the embedding worker, fail the test rather
+    // than waiting indefinitely for a worker release.
+    #[cfg(feature = "steam")]
+    let _pause = manager.pause_embedding_for(BLOCKED);
+    let steam = cfg!(feature = "steam");
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        assert_eq!(manager.add_memory(BLOCKED, "alice").await.is_err(), steam);
+        assert_eq!(
+            manager
+                .update_memory(old, "alice", BLOCKED, 0.9)
+                .await
+                .is_err(),
+            steam
+        );
+    })
+    .await
+    .unwrap();
+    let counts: (i64, i64, i64) = sqlx::query_as(
+        "SELECT (SELECT COUNT(*) FROM memories), (SELECT COUNT(*) FROM memory_candidates),
+                (SELECT COUNT(*) FROM memory_operations)",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(counts, if steam { (1, 0, 0) } else { (2, 1, 1) });
+    let current: String = sqlx::query_scalar("SELECT content FROM memories WHERE id = ?")
+        .bind(old)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(current, if steam { "original memory" } else { BLOCKED });
+}
+
+#[tokio::test]
+async fn shared_memory_is_visible_in_library_but_filtered_from_steam_recall_and_dreams() {
+    let pool = setup_test_pool().await;
+    seed_character(&pool, "alice").await;
+    let manager = MemoryManager::new(pool.clone());
+    let vector = bincode::serialize(&test_embedding("apples")).unwrap();
+    for content in [format!("apples {BLOCKED}"), "apples are green".into()] {
+        sqlx::query("INSERT INTO memories (character_id, content, embedding, created_at, status) VALUES ('alice', ?, ?, ?, 'active')")
+            .bind(content).bind(&vector).bind(now_ts()).execute(&pool).await.unwrap();
+    }
+    let visible = if cfg!(feature = "steam") { 1 } else { 2 };
+    let recalled = manager.search_memories("apples", 5, "alice").await.unwrap();
+    assert_eq!(recalled.len(), visible);
+    assert!(recalled.iter().any(|m| m.content == "apples are green"));
+    assert_eq!(
+        manager.load_dream_entries("alice").await.unwrap().len(),
+        visible
+    );
+    assert_eq!(
+        manager
+            .get_all_memory_contents("alice")
+            .await
+            .unwrap()
+            .len(),
+        visible
+    );
+    let original = manager.list_memories("alice", 20, 0).await.unwrap();
+    assert_eq!(original.len(), 2);
+    assert!(original.iter().any(|m| m.content.contains(BLOCKED)));
+}
+
+#[cfg(feature = "steam")]
+#[tokio::test]
+async fn imported_dream_proposal_cannot_write_a_filtered_fact_on_approval() {
+    let pool = setup_test_pool().await;
+    let manager = MemoryManager::new(pool.clone());
+    let memory_id = review_seed_memory(&pool, "alice").await;
+    let proposal_id = review_seed_proposal(&manager, "alice", memory_id).await;
+    sqlx::query("UPDATE memory_dream_proposals SET proposed_content = ? WHERE id = ?")
+        .bind(BLOCKED)
+        .bind(proposal_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(manager.approve_dream_proposal(proposal_id).await.is_err());
+    let row: (String, String) = sqlx::query_as(
+        "SELECT m.content, p.status FROM memories m JOIN memory_dream_proposals p ON m.id = p.target_memory_id WHERE p.id = ?",
+    )
+    .bind(proposal_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(row, ("original memory".into(), "pending".into()));
+}
+
+#[cfg(feature = "steam")]
+#[tokio::test]
+async fn summaries_filter_legacy_input_and_reject_blocked_output_without_stalling() {
+    let pool = setup_test_pool().await;
+    let manager = MemoryManager::new(pool.clone());
+    sqlx::query("INSERT INTO conversations (id, character_id, title, created_at, updated_at) VALUES ('c', 'alice', 'summary', '1', '1')")
+        .execute(&pool).await.unwrap();
+    for index in 0..9 {
+        sqlx::query("INSERT INTO conversation_messages (conversation_id, role, content, created_at) VALUES ('c', 'user', ?, '1')")
+            .bind(if index == 3 { BLOCKED.to_string() } else { format!("message-{index}") })
+            .execute(&pool).await.unwrap();
+    }
+    let task = manager
+        .get_conversation_summary_task("c", "alice")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!task.transcript.contains(BLOCKED));
+    assert!(task.transcript.contains("message-8"));
+    manager
+        .mark_conversation_summary_running(task.record_id)
+        .await
+        .unwrap();
+    assert!(manager
+        .complete_conversation_summary(task.record_id, BLOCKED)
+        .await
+        .is_err());
+    let row: (String, String) =
+        sqlx::query_as("SELECT summary, status FROM conversation_summaries WHERE id = ?")
+            .bind(task.record_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(row, (String::new(), "failed".into()));
+    assert!(manager
+        .get_conversation_summary_task("c", "alice")
+        .await
+        .unwrap()
+        .is_some());
+    assert!(manager
+        .save_session_summary("alice", BLOCKED)
+        .await
+        .is_err());
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM session_summaries")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        0
+    );
+    sqlx::query(
+        "INSERT INTO session_summaries (character_id, summary, created_at) VALUES ('alice', ?, 1)",
+    )
+    .bind(BLOCKED)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert!(manager
+        .get_recent_summaries("alice", 1)
+        .await
+        .unwrap()
+        .is_empty());
+}
+
 #[tokio::test]
 async fn memory_write_rechecks_owner_after_embedding() {
     let pool = setup_test_pool().await;

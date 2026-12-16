@@ -7478,6 +7478,7 @@ dependencies = [
 name = "tauri-appkokoro-engine"
 version = "0.4.6"
 dependencies = [
+ "aho-corasick",
  "anyhow",
  "async-openai",
  "async-trait",
@@ -7537,6 +7538,7 @@ dependencies = [
  "tokio-util",
  "tracing",
  "tracing-subscriber",
+ "unicode-normalization",
  "ureq 3.3.0",
  "uuid",
  "warp",

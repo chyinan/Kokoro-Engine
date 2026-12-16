@@ -20,6 +20,7 @@ mod lifecycle;
 pub mod live2d;
 pub mod llm;
 pub mod mcp;
+mod moderation;
 pub mod mods;
 pub mod qqbot;
 pub mod registry;

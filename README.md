@@ -109,7 +109,11 @@ npm run build:steam
 
 Steam 构建命令同时启用 Cargo 的 `steam` 特性、Tauri 资源配置和前端 Steam 模式。默认输出为 `src-tauri/target/steam-windows/`，测试时请使用整个目录。也可手动运行 Windows 工作流并勾选 `build_steam` 获取测试包。发布到 Steam 和接入 Steamworks 服务另行处理。
 
-Steam 版的聊天与图像生成请求带有面向一般受众的内容约束。实际生成结果仍取决于模型和服务商。上架前请验证各服务商的输入、流式输出及图片审核，并根据 [Steam 内容调查](https://partner.steamgames.com/doc/gettingstarted/contentsurvey) 说明实时生成内容的防护措施。
+Steam 版在本机检查聊天输入、模型回复、工具调用、语音合成文本和新记忆。每轮流式回复收齐并通过检查后才显示。旧备份依然可以导入和浏览，受限内容在组装模型上下文时跳过。社区版保留逐段显示。审核本身在本机完成，聊天、绘图等服务商仍会收到相应请求。
+
+图片审核使用 [OpenNSFW 的 ONNX 转换版](https://github.com/gawryco/opennsfw-onnx/tree/1cbe63c555cb147fb04668e2568517c9bd2379e2)。首次构建 Steam 版时会下载并校验模型，离线构建可把 `KOKORO_MODERATION_MODEL` 指向同一份 `open-nsfw.onnx`，校验值见 [build.rs](src-tauri/build.rs)。请使用静态 PNG、JPEG、WebP、BMP 或 GIF。外部聊天适配器需内联图片数据。图片无法审核时，该次请求会被拦截。
+
+文字规则和图片分类都可能误判或漏判，图片分数也无法可靠判断年龄。上架前请用实际服务商和目标语言复测，并在 [Steam 内容调查](https://partner.steamgames.com/doc/gettingstarted/contentsurvey) 中说明实时生成内容的防护措施。
 
 ### 路径三：Nix / Flakes（仅 Linux）
 

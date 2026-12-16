@@ -26,6 +26,7 @@ import { useBotSettingsDraft } from "./settings/useBotSettingsDraft";
 import { useSpeechSettingsDraft } from "./settings/useSpeechSettingsDraft";
 import { useProviderSettingsDraft, type ProviderSettingsProps } from "./settings/useProviderSettingsDraft";
 import { useTranslation } from "react-i18next";
+import { moderationMessage } from "@/lib/moderation";
 import {
     setUserLanguage,
     getJailbreakPrompt,
@@ -621,7 +622,8 @@ export default function SettingsPanel(props: SettingsPanelProps) {
 
         if (writeRevisionRef.current !== saveRevision) return;
         if (botSaveFailed || saveErrors.length > 0) {
-            setSaveError(saveErrors.length > 0 ? saveErrors.join("; ") : null);
+            const messages = saveErrors.map(error => moderationMessage(error, t) ?? error);
+            setSaveError(messages.length > 0 ? messages.join("; ") : null);
             return;
         }
 

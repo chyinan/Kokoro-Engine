@@ -6,6 +6,7 @@ import { motion } from "framer-motion";
 import { inputClasses, labelClasses, sectionHeadingClasses } from "../../styles/settings-primitives";
 import { Select } from "@/components/ui/select";
 import { createEventSubscriptions } from "@/lib/event-subscriptions";
+import { moderationMessage } from "@/lib/moderation";
 import {
     createTtsRequestId, getKokoroErrorMessage, synthesize, onTtsPlaybackError,
     type ProviderStatus, type VoiceProfile, type TtsSystemConfig,
@@ -361,7 +362,7 @@ export default function TtsTab({
                     )}
                     {testError && (
                         <p role="alert" className="mt-2 text-xs text-[var(--color-error)]">
-                            {testError}
+                            {moderationMessage(testError, t) ?? testError}
                         </p>
                     )}
                 </div>

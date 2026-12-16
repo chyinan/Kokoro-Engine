@@ -445,6 +445,7 @@ pub async fn resize_pet_window(
 #[tauri::command]
 #[specta::specta]
 pub async fn show_bubble_window(app: tauri::AppHandle, text: String) -> Result<(), KokoroError> {
+    crate::moderation::check_text(&text)?;
     let scope = pet_scope(&app);
     let _show = scope
         .lease("show-bubble")
@@ -518,6 +519,7 @@ pub async fn show_bubble_window(app: tauri::AppHandle, text: String) -> Result<(
 #[tauri::command]
 #[specta::specta]
 pub async fn update_bubble_text(app: tauri::AppHandle, text: String) -> Result<(), KokoroError> {
+    crate::moderation::check_text(&text)?;
     if let Some(win) = app.get_webview_window("bubble") {
         sync_bubble_window_to_pet(&app)?;
         emit(&win, BubbleTextUpdate(text)).map_err(|e| KokoroError::Internal(e.to_string()))?;

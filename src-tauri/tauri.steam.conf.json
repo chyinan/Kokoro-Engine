@@ -8,7 +8,8 @@
       "../mods": null,
       "../public/live2d": null,
       "../public/live2d/hiyori": "live2d/hiyori",
-      "../LICENSE": "LICENSE"
+      "../LICENSE": "LICENSE",
+      "resources/licenses/open-nsfw": "licenses/open-nsfw"
     }
   }
 }

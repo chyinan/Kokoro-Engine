@@ -10,6 +10,21 @@ use anyhow::Result;
 use sqlx::{Row, Sqlite};
 use std::collections::{HashMap, HashSet};
 
+fn check_proposal_text(
+    rationale: &str,
+    content: Option<&str>,
+    memory_type: Option<&str>,
+    entity_key: Option<&str>,
+) -> Result<()> {
+    for field in [Some(rationale), content, memory_type, entity_key]
+        .into_iter()
+        .flatten()
+    {
+        crate::moderation::check_text(field)?;
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, sqlx::FromRow)]
 struct MemoryDreamProposalRow {
     pub id: i64,
@@ -80,6 +95,12 @@ impl MemoryManager {
         proposal: DreamProposalInsert<'_>,
         source_memory_versions: &str,
     ) -> Result<i64> {
+        check_proposal_text(
+            proposal.rationale,
+            proposal.proposed_content,
+            proposal.proposed_memory_type,
+            proposal.proposed_entity_key,
+        )?;
         let now = now_ts();
         let applied_at = if matches!(proposal.status, "auto_applied" | "approved") {
             Some(now)
@@ -257,6 +278,13 @@ impl MemoryManager {
             return Ok(());
         }
 
+        // An existing proposal may have been created by a different edition.
+        check_proposal_text(
+            &proposal.rationale,
+            proposal.proposed_content.as_deref(),
+            proposal.proposed_memory_type.as_deref(),
+            proposal.proposed_entity_key.as_deref(),
+        )?;
         let source_ids = parse_proposal_ids(&proposal.source_memory_ids);
         let target_id = proposal
             .target_memory_id
@@ -324,6 +352,7 @@ impl MemoryManager {
                     "dream proposal memory {memory_id} is no longer active"
                 ));
             }
+            crate::moderation::check_text(&content)?;
             if updated_at != expected.updated_at
                 || canonical_hash(&content) != expected.content_hash
             {

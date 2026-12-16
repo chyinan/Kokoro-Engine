@@ -147,6 +147,7 @@
             "sample_notice": "This content uses sample data owned and copyrighted by Live2D Inc.",
             "updates_desc": "Check GitHub Releases to see whether a newer version is available.",
             "steam_updates": "Steam manages updates for this version.",
+            "steam_moderation": "Content checks run on this device and may miss or misclassify content. Requests still go to the providers you configure.",
             "model_credits": "Illustration by Kani Biimu · Modeling by Live2D",
             "sample_terms": "Live2D sample data terms",
             "vrm_credits": "Original model by VRoid Project (pixiv Inc.) · Adapted by Kokoro",
@@ -1215,6 +1216,8 @@
         },
         "errors": {
             "history_turns_interleaved": "Messages from different turns are interleaved. Continuing here could remove part of a reply.",
+            "content_blocked": "Content blocked by the local safety check. Try rephrasing or choosing another image.",
+            "image_moderation_unavailable": "The image check is unavailable. Send text only or try again later.",
             "image_too_large": "Image too large (max 5MB)",
             "only_images": "Only image files are supported",
             "upload_failed": "Failed to upload image",

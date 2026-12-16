@@ -1738,7 +1738,7 @@ export type JsonValue_Deserialize = boolean | number | null | string | JsonValue
 export type JsonValue_Serialize = boolean | number | null | string | JsonValue_Serialize[] | { [key in string]: JsonValue_Serialize };
 
 /**  统一的 Kokoro 错误类型，支持结构化序列化 */
-export type KokoroError = { code: "Config"; message: string } | { code: "BotConfigConflict"; message: string } | { code: "Database"; message: string } | { code: "Llm"; message: string } | { code: "Tts"; message: string } | { code: "Stt"; message: string } | { code: "Io"; message: string } | { code: "ExternalService"; message: string } | { code: "Mod"; message: string } | { code: "NotFound"; message: string } | { code: "Unauthorized"; message: string } | { code: "Internal"; message: string } | { code: "Chat"; message: string } | { code: "ChatPersistence"; message: string } | { code: "Validation"; message: string };
+export type KokoroError = { code: "Config"; message: string } | { code: "BotConfigConflict"; message: string } | { code: "Database"; message: string } | { code: "Llm"; message: string } | { code: "Tts"; message: string } | { code: "Stt"; message: string } | { code: "Io"; message: string } | { code: "ExternalService"; message: string } | { code: "Mod"; message: string } | { code: "NotFound"; message: string } | { code: "Unauthorized"; message: string } | { code: "Internal"; message: string } | { code: "Chat"; message: string } | { code: "ChatPersistence"; message: string } | { code: "ContentBlocked"; message: string } | { code: "Validation"; message: string };
 
 export type LegacyChatError = string | ChatErrorEvent;
 

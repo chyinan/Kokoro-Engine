@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { moderationCode, moderationMessage } from "@/lib/moderation";
 import { Check, ChevronRight, Languages, Loader2, MessageCircle, RotateCcw, Sparkles, X } from "lucide-react";
 
 import {
@@ -105,6 +106,8 @@ export default function OnboardingOverlay(props: OnboardingOverlayProps) {
   const isDismissed = props.draft.dismissed;
   const activeStep = props.draft.step;
   const activeStepIndex = STEP_ORDER.indexOf(activeStep);
+  const chatFailure = chatError ?? props.draft.chat.error;
+  const blockedMessage = moderationMessage(chatFailure, t);
 
   const submitChat = async (): Promise<void> => {
     const message = chatMessage.trim();
@@ -115,8 +118,8 @@ export default function OnboardingOverlay(props: OnboardingOverlayProps) {
       if (reply.trim().length > 0) {
         props.onFirstReplySucceeded(reply);
       }
-    } catch {
-      const errorMessage = t("onboarding.workflow.errors.chat_failed", {
+    } catch (error) {
+      const errorMessage = moderationCode(error) ?? t("onboarding.workflow.errors.chat_failed", {
         defaultValue: "We couldn't send that message. Check the provider connection and retry.",
       });
       setChatError(errorMessage);
@@ -295,13 +298,13 @@ export default function OnboardingOverlay(props: OnboardingOverlayProps) {
                     {t("onboarding.workflow.send", { defaultValue: "Send" })}
                   </button>
                 </div>
-                {(chatError || props.draft.chat.error) && (
+                {chatFailure && (
                   <div className="space-y-2">
-                    <p role="alert" className="rounded-xl border border-red-300/30 bg-red-400/10 px-3 py-2 text-xs leading-5 text-red-200">{chatError ?? props.draft.chat.error}</p>
-                    <button type="button" data-onboarding-action="retry-chat" onClick={() => void submitChat()} disabled={props.isSubmittingChat || chatMessage.trim().length === 0} className="inline-flex items-center gap-2 rounded-xl border border-[var(--color-border)] px-4 py-2 text-xs font-semibold uppercase tracking-[0.13em] text-[var(--color-text-secondary)] transition hover:border-[var(--color-border-accent)] disabled:opacity-50">
+                    <p role="alert" className="rounded-xl border border-red-300/30 bg-red-400/10 px-3 py-2 text-xs leading-5 text-red-200">{blockedMessage ?? chatFailure}</p>
+                    {!blockedMessage && <button type="button" data-onboarding-action="retry-chat" onClick={() => void submitChat()} disabled={props.isSubmittingChat || chatMessage.trim().length === 0} className="inline-flex items-center gap-2 rounded-xl border border-[var(--color-border)] px-4 py-2 text-xs font-semibold uppercase tracking-[0.13em] text-[var(--color-text-secondary)] transition hover:border-[var(--color-border-accent)] disabled:opacity-50">
                       <RotateCcw size={13} aria-hidden="true" />
                       {t("onboarding.workflow.retry", { defaultValue: "Retry" })}
-                    </button>
+                    </button>}
                   </div>
                 )}
               </div>

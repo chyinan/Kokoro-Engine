@@ -147,6 +147,7 @@
             "sample_notice": "This content uses sample data owned and copyrighted by Live2D Inc.",
             "updates_desc": "檢查 GitHub Releases，確認是否有新版本可用。",
             "steam_updates": "此版本由 Steam 管理更新。",
+            "steam_moderation": "內容審核在本機執行，可能出現誤判或漏判。你設定的服務供應商仍會收到相關請求。",
             "model_credits": "原畫 Kani Biimu · 建模 Live2D",
             "sample_terms": "Live2D 範例資料使用條款",
             "vrm_credits": "原模型 VRoid Project（pixiv Inc.） · Kokoro 精修",
@@ -1206,6 +1207,8 @@
         },
         "errors": {
             "history_turns_interleaved": "不同輪次的訊息交錯，從這裡繼續可能會刪除部分回覆。",
+            "content_blocked": "此內容未通過本機審核。請調整措辭或更換圖片。",
+            "image_moderation_unavailable": "圖片審核暫時無法使用。請改傳純文字或稍後再試。",
             "image_too_large": "圖片過大 (最大 5MB)",
             "only_images": "僅支援圖片檔案",
             "upload_failed": "圖片上傳失敗",

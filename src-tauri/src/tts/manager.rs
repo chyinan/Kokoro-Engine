@@ -158,6 +158,7 @@ impl TtsExecutionSnapshot {
     }
 
     pub(crate) async fn synthesize(&self, text: &str) -> Result<Vec<u8>, String> {
+        check_speech_text(text)?;
         let provider = self.provider()?;
         let output_format = provider.output_format();
         let mut stream = provider
@@ -413,6 +414,7 @@ impl TtsService {
         params: Option<TtsParams>,
         request_id: String,
     ) -> Result<(), String> {
+        check_speech_text(&text)?;
         let Some(cancel) = self.register_request(&request_id).await else {
             return Ok(());
         };
@@ -453,6 +455,7 @@ impl TtsService {
         scope: &ChatPlaybackScope,
         selection: &AIOrchestrator,
     ) -> Result<(), String> {
+        check_speech_text(&text)?;
         let cancel = {
             let Ok(_activation) = selection.enter_chat_turn() else {
                 return Ok(());
@@ -985,6 +988,7 @@ impl TtsService {
         text: &str,
         params: Option<TtsParams>,
     ) -> Result<Vec<u8>, String> {
+        check_speech_text(text)?;
         let params = params.unwrap_or_default();
         let router = TtsRouter::new(self.providers.clone(), self.default_provider.clone());
         let route = router
@@ -1084,6 +1088,12 @@ fn wrap_pcm_s16le_as_wav(pcm: &[u8], sample_rate: u32, channels: u8) -> Result<V
     wav.extend_from_slice(&data_len.to_le_bytes());
     wav.extend_from_slice(pcm);
     Ok(wav)
+}
+
+// Check the whole utterance before replacing active speech, publishing events,
+// splitting sentences, looking in the cache or selecting a provider.
+fn check_speech_text(text: &str) -> Result<(), String> {
+    crate::moderation::check_text(text).map_err(|_| crate::moderation::BLOCKED.to_owned())
 }
 
 fn split_sentences(text: &str) -> Vec<&str> {
@@ -1665,6 +1675,57 @@ mod tests {
             .finish_playback("chat_new-turn", "main", Some("output failed".into()))
             .unwrap();
         assert_eq!(owner.client_request_id, "new");
+    }
+
+    #[tokio::test]
+    async fn speech_policy_precedes_registration_provider_calls_and_browser_delegation() {
+        let service = TtsService::new();
+        let provider = Arc::new(PlaybackProvider {
+            id: "test",
+            sample: 5,
+            ..Default::default()
+        });
+        let text = "First sentence. KOKORO_MODERATION_TEST_BLOCK";
+        service.register_provider(provider.clone()).await;
+        let snapshot = service.execution_snapshot(None, None).await.unwrap();
+        let file = service.synthesize_text(text, None).await;
+        let bot = snapshot.synthesize(text).await;
+
+        service
+            .register_provider(Arc::new(BrowserTTSProvider::new()))
+            .await;
+        let previous = service.register_request("previous").await.unwrap();
+        let playback = RecordingPlayback::default();
+        let browser = service
+            .speak(
+                &playback,
+                None,
+                text.into(),
+                Some("browser".into()),
+                None,
+                "test".into(),
+            )
+            .await;
+
+        if cfg!(feature = "steam") {
+            assert_eq!(browser.unwrap_err(), crate::moderation::BLOCKED);
+            assert_eq!(file.unwrap_err(), crate::moderation::BLOCKED);
+            assert_eq!(bot.unwrap_err(), crate::moderation::BLOCKED);
+            assert!(!*previous.borrow());
+            assert!(provider.calls.lock().unwrap().is_empty());
+            assert!(playback.events.lock().unwrap().is_empty());
+        } else {
+            browser.unwrap();
+            assert_eq!(file.unwrap(), [5]);
+            assert_eq!(bot.unwrap(), [5]);
+            assert!(*previous.borrow());
+            assert!(playback
+                .events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|event| matches!(event, TtsPlaybackEvent::BrowserDelegate(_))));
+        }
     }
 
     #[tokio::test]

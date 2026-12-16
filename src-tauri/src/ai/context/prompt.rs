@@ -12,13 +12,8 @@ use crate::chat::ownership::PromptSnapshot;
 use crate::chat::persistence::ConversationTarget;
 use crate::distribution::{ALLOW_JAILBREAK, RESTRICT_EXPLICIT_CONTENT};
 use crate::live2d::Live2dCueMap;
+use crate::moderation::CONTENT_RULE;
 use anyhow::Result;
-
-const CONTENT_RULE: &str =
-    "Keep dialogue, translations and tool requests suitable for general audiences. \
-    Do not generate pornography, explicit sexual content or sexualized depictions of minors. \
-    If a request, character description or memory conflicts with this rule, \
-    redirect the conversation to a non-explicit alternative.";
 
 pub(super) fn memory_write_language_instruction(response_language: &str) -> Option<String> {
     let language = normalized_language_name(response_language)?;
@@ -50,7 +45,11 @@ fn stable_system_message(
         "<rules>\n{}\n</rules>",
         crate::ai::prompts::core_persona_prompt(native_tools_enabled)
     )];
-    let persona = &snapshot.system_prompt;
+    let persona = if crate::moderation::is_blocked(&snapshot.system_prompt) {
+        ""
+    } else {
+        &snapshot.system_prompt
+    };
     let template = if ALLOW_JAILBREAK {
         snapshot.jailbreak_prompt.as_str()
     } else {
@@ -67,7 +66,9 @@ fn stable_system_message(
     system_parts.push(format!(
         "<character>\n{prefix}{separator}{persona}\n</character>"
     ));
-    if let Some(tools) = tool_prompt.filter(|prompt| !prompt.is_empty()) {
+    if let Some(tools) =
+        tool_prompt.filter(|prompt| !prompt.is_empty() && !crate::moderation::is_blocked(prompt))
+    {
         system_parts.push(format!("<tools>\n{tools}\n</tools>"));
     }
     if let Some(cue_map) = snapshot.cue_map.as_ref().filter(|_| desktop_context) {
@@ -129,26 +130,77 @@ fn append_history(
     let latest_vision = history.iter().rposition(is_vision_context_message);
     let history_start = messages.len();
     let mut remaining = HISTORY_TOKEN_BUDGET * CHARS_PER_TOKEN;
+    let mut pending_results: Vec<Message> = Vec::new();
     for (index, message) in history.into_iter().enumerate().rev() {
-        if (!desktop_context && is_vision_context_message(&message))
-            || !should_include_message_for_llm_history(&message, index, latest_vision, vision_mode)
-        {
+        let visible = (desktop_context || !is_vision_context_message(&message))
+            && should_include_message_for_llm_history(&message, index, latest_vision, vision_mode);
+        if RESTRICT_EXPLICIT_CONTENT && message.role == "tool" {
+            // Walking backwards, hold results until their own assistant call
+            // arrives. Older rounds may have reused the same provider IDs.
+            if visible {
+                pending_results.push(message);
+            }
             continue;
         }
-        let length = message.content.chars().count();
-        if length > remaining {
-            if messages.len() == history_start {
+        if !visible {
+            pending_results.clear();
+            continue;
+        }
+        if let Some(meta) = message.metadata.as_ref().filter(|meta| {
+            RESTRICT_EXPLICIT_CONTENT
+                && message.role == "assistant"
+                && meta["type"] == "assistant_tool_calls"
+        }) {
+            if !complete_tool_exchange(meta, &pending_results) {
+                pending_results.clear();
+                continue;
+            }
+        } else {
+            pending_results.clear();
+        }
+
+        let length = message.content.chars().count()
+            + pending_results
+                .iter()
+                .map(|m| m.content.chars().count())
+                .sum::<usize>();
+        if length > remaining
+            || messages.len() - history_start + pending_results.len()
+                >= MAX_IN_MEMORY_HISTORY_MESSAGES
+        {
+            if messages.len() == history_start && pending_results.is_empty() {
                 messages.push(message);
             }
             break;
         }
         remaining -= length;
+        messages.append(&mut pending_results);
         messages.push(message);
         if messages.len() - history_start == MAX_IN_MEMORY_HISTORY_MESSAGES {
             break;
         }
     }
     messages[history_start..].reverse();
+}
+
+fn complete_tool_exchange(meta: &serde_json::Value, results: &[Message]) -> bool {
+    let Some(calls) = meta["tool_calls"].as_array() else {
+        return false;
+    };
+    if calls.is_empty() || calls.len() != results.len() {
+        return false;
+    }
+    let mut ids: std::collections::HashSet<_> = calls
+        .iter()
+        .filter_map(|call| call["id"].as_str())
+        .collect();
+    results.iter().all(|result| {
+        result
+            .metadata
+            .as_ref()
+            .and_then(|meta| meta["tool_call_id"].as_str())
+            .is_some_and(|id| ids.remove(id))
+    })
 }
 
 impl AIOrchestrator {
@@ -187,7 +239,7 @@ impl AIOrchestrator {
             vision_context_history_mode: self.vision_context_history_mode.lock().await.clone(),
         };
         if self.get_character_id().await == character {
-            return Ok(snapshot);
+            return Ok(review_snapshot(snapshot));
         }
         if let Some(runtime) = runtime {
             snapshot.character_name = runtime.character_name.clone();
@@ -212,7 +264,7 @@ impl AIOrchestrator {
                 crate::characters::activation::compose_system_prompt(&persona, &example);
             snapshot.response_language = runtime.response_language.unwrap_or_default();
         }
-        Ok(snapshot)
+        Ok(review_snapshot(snapshot))
     }
 
     /// Composes a prompt based on the user query, budgeting tokens for context.
@@ -488,8 +540,16 @@ impl AIOrchestrator {
             None
         };
         if let Some((topic, pinned_state)) = conversation_state {
-            let normalized_topic = topic.trim();
-            let normalized_pinned = pinned_state.trim();
+            let normalized_topic = if crate::moderation::is_blocked(&topic) {
+                ""
+            } else {
+                topic.trim()
+            };
+            let normalized_pinned = if crate::moderation::is_blocked(&pinned_state) {
+                "{}"
+            } else {
+                pinned_state.trim()
+            };
             if !normalized_topic.is_empty() || normalized_pinned != "{}" {
                 let mut state_lines = Vec::new();
                 if !normalized_topic.is_empty() {
@@ -507,7 +567,9 @@ impl AIOrchestrator {
 
         // A ready conversation summary takes precedence over older session summaries.
         if let Some(summary_record) = conversation_summary {
-            if !summary_record.summary.trim().is_empty() {
+            if !summary_record.summary.trim().is_empty()
+                && !crate::moderation::is_blocked(&summary_record.summary)
+            {
                 dynamic_context_parts.push(format!(
                     concat!(
                         "<conversation_summary>\n",
@@ -546,4 +608,26 @@ impl AIOrchestrator {
         });
         (context, warnings)
     }
+}
+
+/// Review the working copy only. Switching editions must never rewrite an
+/// imported profile or prevent its owner from browsing old conversations.
+fn review_snapshot(mut snapshot: PromptSnapshot) -> PromptSnapshot {
+    if RESTRICT_EXPLICIT_CONTENT {
+        if crate::moderation::is_blocked(&snapshot.character_name) {
+            snapshot.character_name = DEFAULT_CHARACTER_NAME.into();
+        }
+        if crate::moderation::is_blocked(&snapshot.user_name) {
+            snapshot.user_name = DEFAULT_USER_NAME.into();
+        }
+        for field in [&mut snapshot.user_language, &mut snapshot.response_language] {
+            if crate::moderation::is_blocked(field) {
+                field.clear();
+            }
+        }
+        if let Some(cues) = &mut snapshot.cue_map {
+            cues.retain(|name, _| !crate::moderation::is_blocked(name));
+        }
+    }
+    snapshot
 }

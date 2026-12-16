@@ -2,7 +2,7 @@
 
 use sha2::{Digest, Sha256};
 use std::fs;
-use std::io::{self, Read, Seek};
+use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use tempfile::NamedTempFile;
 
@@ -29,6 +29,11 @@ fn main() {
 
     // --- Auto-download ONNX Runtime shared library for `ort` (load-dynamic) ---
     let project_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
+    if std::env::var_os("CARGO_FEATURE_STEAM").is_some() {
+        prepare_image_moderation(&project_dir).expect(
+            "Steam image classifier unavailable. Set KOKORO_MODERATION_MODEL to a verified open-nsfw.onnx for offline builds",
+        );
+    }
     let target_dir = project_dir.join("target").join("ort-dist");
 
     let (lib_name, archive_url) = ort_platform_info();
@@ -215,6 +220,50 @@ fn archive_filename() -> String {
     };
     let ext = if target_os == "windows" { "zip" } else { "tgz" };
     format!("onnxruntime-{}-{}.{}", arch_label, ORT_VERSION, ext)
+}
+
+// The Steam binary contains the classifier. No end-user download or network
+// moderation service is involved; community builds never acquire these weights.
+fn prepare_image_moderation(project: &Path) -> io::Result<()> {
+    const SIZE: u64 = 23_590_724;
+    const SHA256: &str = "864bb37bf8863564b87eb330ab8c785a79a773f4e7c43cb96db52ed8611305fa";
+    const URL: &str = "https://raw.githubusercontent.com/gawryco/opennsfw-onnx/1cbe63c555cb147fb04668e2568517c9bd2379e2/src/opennsfw_onnx/open-nsfw.onnx";
+    println!("cargo:rerun-if-env-changed=KOKORO_MODERATION_MODEL");
+    let local = std::env::var_os("KOKORO_MODERATION_MODEL").map(PathBuf::from);
+    let cache = project
+        .join("target/moderation")
+        .join(format!("{SHA256}.onnx"));
+    let path = local.as_deref().unwrap_or(&cache);
+    let mut bytes = Vec::new();
+    let download = local.is_none() && !path.try_exists()?;
+    if download {
+        let response = ureq::get(URL).call().map_err(io::Error::other)?;
+        response
+            .into_body()
+            .into_reader()
+            .take(SIZE + 1)
+            .read_to_end(&mut bytes)?;
+    } else {
+        fs::File::open(path)?
+            .take(SIZE + 1)
+            .read_to_end(&mut bytes)?;
+    }
+    if bytes.len() as u64 != SIZE || format!("{:x}", Sha256::digest(&bytes)) != SHA256 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "image model SHA-256 mismatch",
+        ));
+    }
+    if download {
+        let parent = cache.parent().unwrap();
+        fs::create_dir_all(parent)?;
+        let mut staged = NamedTempFile::new_in(parent)?;
+        staged.write_all(&bytes)?;
+        staged.persist(&cache).map_err(|error| error.error)?;
+    }
+    println!("cargo:rerun-if-changed={}", path.display());
+    let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    fs::write(out.join("open-nsfw.onnx"), bytes)
 }
 
 fn download(url: &str, dest: &Path) -> Result<(), ureq::Error> {

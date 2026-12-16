@@ -200,6 +200,9 @@ pub(super) async fn generate_bot_images(
         match imagegen.generate(prompt.clone(), None, None, None).await {
             Ok(result) => match tokio::fs::read(&result.image_url).await {
                 Ok(data) => {
+                    if crate::moderation::check_image(&data).await.is_err() {
+                        continue;
+                    }
                     let file_name = Path::new(&result.image_url)
                         .file_name()
                         .and_then(|name| name.to_str())

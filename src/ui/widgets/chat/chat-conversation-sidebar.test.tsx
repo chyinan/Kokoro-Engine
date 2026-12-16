@@ -8,6 +8,7 @@ import ConversationSidebar from "../ConversationSidebar";
 import { deferred } from "../../../lib/chat/__tests__/harness";
 import { listConversations, deleteConversation, renameConversation, updateConversationState } from "../../../lib/kokoro-bridge";
 import type { Conversation } from "../../../lib/kokoro-bridge";
+import * as channel from "@/lib/distribution";
 
 vi.mock("framer-motion", () => ({
     motion: {
@@ -168,6 +169,20 @@ describe("ConversationSidebar", () => {
             await act(async () => { target.dispatchEvent(event); });
             return event;
         };
+
+        it("localizes Steam title rejections and keeps the saved conversation", async () => {
+            const policy = vi.spyOn(channel, "distribution", "get").mockReturnValue({
+                ...channel.distribution, channel: "steam", restrictExplicitContent: true,
+            });
+            try {
+                const { input, type } = await edit();
+                vi.mocked(renameConversation).mockRejectedValueOnce({ code: "ContentBlocked", message: "content_blocked" });
+                await type("Proposed title");
+                await press(input, "Enter");
+                expect(container.querySelector('[role="alert"]')?.textContent).toBe("chat.errors.content_blocked");
+                expect(container.textContent).toContain(sampleConversation.title);
+            } finally { policy.mockRestore(); }
+        });
 
         it.each(["Enter", "Escape"])("leaves %s to the IME, then saves only the final title", async key => {
             const { input, onClose, type } = await edit();

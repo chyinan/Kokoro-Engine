@@ -22,6 +22,9 @@ function steamFiles(release, root) {
     [release, "tauri-appkokoro-engine.exe"],
     [path.join(root, "src-tauri"), "onnxruntime.dll"],
     [root, "LICENSE"],
+    ...["LICENSE", "NOTICE", "THIRD_PARTY_LICENSES/open_nsfw-BSD-2-Clause.txt",
+      "THIRD_PARTY_LICENSES/opennsfw-standalone-MIT.txt",
+    ].map(file => [path.join(root, "src-tauri/resources"), path.join("licenses/open-nsfw", file)]),
     ...["kokoro", "pico", "seren"].flatMap(id =>
       ["character.json", "cues.json", "LICENSE.md"].map(file => [root, path.join("characters", id, file)]),
     ),

@@ -147,6 +147,7 @@
             "sample_notice": "This content uses sample data owned and copyrighted by Live2D Inc.",
             "updates_desc": "GitHub Releases を確認して、新しいバージョンがあるか調べます。",
             "steam_updates": "このバージョンのアップデートは Steam が管理します。",
+            "steam_moderation": "コンテンツは端末上でチェックされます。誤判定や見落としが生じることがあります。リクエストは設定したサービスにも送信されます。",
             "model_credits": "イラスト Kani Biimu · モデリング Live2D",
             "sample_terms": "Live2D サンプルデータ利用規約",
             "vrm_credits": "原作モデル VRoid Project（pixiv Inc.） · 改変 Kokoro",
@@ -1206,6 +1207,8 @@
         },
         "errors": {
             "history_turns_interleaved": "複数のターンのメッセージが混在しています。ここから続けると、返信の一部が削除される可能性があります。",
+            "content_blocked": "端末のコンテンツチェックでブロックされました。表現を変えるか、別の画像を選んでください。",
+            "image_moderation_unavailable": "現在、画像をチェックできません。テキストのみで送信するか、後でもう一度お試しください。",
             "image_too_large": "画像が大きすぎます (最大 5MB)",
             "only_images": "画像ファイルのみ対応しています",
             "upload_failed": "画像のアップロードに失敗しました",

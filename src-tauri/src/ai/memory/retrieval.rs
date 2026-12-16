@@ -70,7 +70,11 @@ fn fuse_candidates(
 
     let mut fused: Vec<_> = scores.into_values().collect();
     let fused_candidates = fused.len();
-    fused.retain(|(score, _)| *score >= MIN_RRF_SCORE);
+    // Apply the policy to the bounded, deduplicated candidate set, not every
+    // historical row. The memory browser still lists the original data.
+    fused.retain(|(score, memory)| {
+        *score >= MIN_RRF_SCORE && !crate::moderation::is_blocked(&memory.content)
+    });
     fused.sort_by(|a, b| compare_scored_memory(a.0, &a.1, b.0, &b.1));
     let snippets: Vec<_> = fused
         .into_iter()
@@ -119,6 +123,7 @@ impl MemoryManager {
         limit: usize,
         character_id: &str,
     ) -> Result<MemorySearchResult> {
+        crate::moderation::check_text(query)?;
         let candidate_limit = limit.saturating_mul(2);
         let (semantic, mode) = match self
             .semantic_search(query, candidate_limit, character_id)
