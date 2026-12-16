@@ -1135,6 +1135,7 @@
             "description": "Display a transparent floating Live2D model on your desktop",
             "shortcut_label": "Global Shortcut",
             "shortcut_hint": "Changes take effect immediately",
+            "shortcut_apply_failed": "Could not apply the shortcut: {{error}}. Try again or record a different shortcut.",
             "record": "Record",
             "recording": "Recording...",
             "record_prompt": "Press a shortcut key...",

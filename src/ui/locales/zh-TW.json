@@ -1126,6 +1126,7 @@
             "description": "在桌面顯示透明懸浮 Live2D 模型",
             "shortcut_label": "全域快捷鍵",
             "shortcut_hint": "修改後立即生效",
+            "shortcut_apply_failed": "快捷鍵未能生效：{{error}}。請重試或錄製其他組合鍵。",
             "record": "錄製",
             "recording": "錄製中...",
             "record_prompt": "請按下快捷鍵...",
