@@ -156,6 +156,52 @@ it("fades toward a backdrop tint without resizing, replacing the model or alteri
   expect(loaded).toHaveBeenCalledOnce();
 });
 
+it("cancels VRM presses and drags on window blur and accepts the next long press", async () => {
+  vi.spyOn(GLTFLoader.prototype, "parseAsync").mockResolvedValue(model().gltf);
+  const onHitAreaTap = vi.fn();
+  await act(async () => root.render(<VrmViewer {...pet} modelId="user" enableHorizontalDrag onHitAreaTap={onHitAreaTap} />));
+  frame(0);
+  const stage = host.firstElementChild as HTMLDivElement;
+  vi.spyOn(stage, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 300, 400));
+  stage.setPointerCapture = vi.fn();
+  const pointer = (type: string, button = 0) => stage.dispatchEvent(Object.assign(
+    new MouseEvent(type, { button, clientX: 150, clientY: 50 }), { pointerId: 1 },
+  ));
+
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    pointer("pointerdown");
+    vi.advanceTimersByTime(100);
+    window.dispatchEvent(new Event("blur"));
+    vi.advanceTimersByTime(600);
+    expect(interactionService.handleGesture).not.toHaveBeenCalled();
+    expect(onHitAreaTap).not.toHaveBeenCalled();
+
+    window.dispatchEvent(new Event("focus"));
+    pointer("pointerdown");
+    window.dispatchEvent(new Event("blur"));
+    pointer("pointerup");
+    expect(interactionService.handleGesture).not.toHaveBeenCalled();
+
+    window.dispatchEvent(new Event("focus"));
+    pointer("pointerdown", 2);
+    expect(stage.style.cursor).toBe("ew-resize");
+    window.dispatchEvent(new Event("blur"));
+    expect(stage.style.cursor).toBe("");
+
+    window.dispatchEvent(new Event("focus"));
+    pointer("pointerdown");
+    vi.advanceTimersByTime(600);
+    pointer("pointerup");
+    expect(interactionService.handleGesture).toHaveBeenCalledOnce();
+    expect(interactionService.handleGesture).toHaveBeenCalledWith(
+      { gesture: "long_press", hitArea: "head", consecutiveTaps: 1 }, expect.anything(),
+    );
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("frames the same avatar at three heights and keeps the main window drag offset", async () => {
   vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(600);
   vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(400);

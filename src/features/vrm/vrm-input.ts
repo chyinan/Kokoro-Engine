@@ -101,11 +101,13 @@ export function bindVrmInput(input: VrmInput, signal: AbortSignal) {
   }, { signal });
   container.addEventListener("pointercancel", cancelPress, { signal });
   container.addEventListener("lostpointercapture", resetDrag, { signal });
-  signal.addEventListener("abort", () => {
+  const cancelInput = () => {
+    gaze = null;
     cancelPress();
     resetDrag();
-  });
-  window.addEventListener("blur", () => { gaze = null; }, { signal });
+  };
+  signal.addEventListener("abort", cancelInput);
+  window.addEventListener("blur", cancelInput, { signal });
   return () => {
     if (input.view().gazeTracking === false || performance.now() - lastMove > 3600) gaze = null;
     return gaze;
