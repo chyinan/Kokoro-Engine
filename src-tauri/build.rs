@@ -126,8 +126,8 @@ fn configure_avatars() {
     }
     let live2d = !disabled("KOKORO_STEAM_NO_LIVE2D");
     let hiyori = !disabled("KOKORO_STEAM_NO_HIYORI") && live2d;
-    let mut code = String::from("match path {\n");
-    if steam && hiyori {
+    let code = if steam && hiyori {
+        let mut code = String::from("match path {\n");
         let root = Path::new("../public/live2d/hiyori");
         let manifest = "hiyori_pro_t11.model3.json";
         let model: serde_json::Value =
@@ -160,8 +160,11 @@ fn configure_avatars() {
                 "{key:?} => Some(include_bytes!({source:?}).as_slice()),\n"
             ));
         }
-    }
-    code.push_str("_ => None }");
+        code.push_str("_ => None }");
+        code
+    } else {
+        String::from("{ let _ = path; None }")
+    };
     fs::write(
         PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("hiyori.rs"),
         code,
