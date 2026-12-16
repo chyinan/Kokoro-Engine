@@ -44,6 +44,8 @@ jobs:
           cache: 'npm'
       - name: Prepare licensed Cubism Core
         env:
+          KOKORO_CUBISM_CORE_BR_1: ${{ secrets.KOKORO_CUBISM_CORE_BR_1 }}
+          KOKORO_CUBISM_CORE_BR_2: ${{ secrets.KOKORO_CUBISM_CORE_BR_2 }}
           KOKORO_CUBISM_CORE_URL: ${{ secrets.KOKORO_CUBISM_CORE_URL }}
         run: node scripts/prepare-cubism-core.mjs
 

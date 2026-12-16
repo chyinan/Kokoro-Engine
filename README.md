@@ -99,7 +99,7 @@ Tauri 启动入口会在当前 PATH 找不到 Cargo 时，自动查找 `CARGO_HO
 
 首次启动或打包桌面端前，请从 [Cubism SDK for Web](https://www.live2d.com/en/sdk/download/web/) 阅读并接受适用协议，使用随 SDK 提供的 Core 5.1.0。将 `Core/live2dcubismcore.min.js` 放到 Git 已忽略的 `public/live2dcubismcore.min.js`，或将环境变量 `KOKORO_CUBISM_CORE` 指向该文件再运行 `npm run prepare:core`。开发启动和桌面打包会自动校验文件。现有检出更新前请在仓库外保留已授权的原件，Git 更新可能清掉原先跟踪的文件。
 
-三平台发行工作流使用仓库 Actions Secret `KOKORO_CUBISM_CORE_URL`，指向有权限使用的私有 HTTPS 直链，要求无需重定向。配置后将 Actions Variable `KOKORO_CORE_READY` 设为 `true` 恢复 main 分支自动打包。手动和标签发行也会校验原件。公开源码测试无需下载 Core。请勿上传单独的 Core 或包含该文件的前端 dist。
+三平台发行工作流优先使用仓库 Actions Secrets `KOKORO_CUBISM_CORE_BR_1` 和 `KOKORO_CUBISM_CORE_BR_2`。将校验通过的官方文件用 Brotli 压缩，整体编码成 Base64 后等分为两段，按顺序保存。更新时同时更换两段和校验值。也可清空两段，改用仓库 Actions Secret `KOKORO_CUBISM_CORE_URL`，指向有权限使用的私有 HTTPS 直链，要求无需重定向。配置后将 Actions Variable `KOKORO_CORE_READY` 设为 `true` 恢复 main 分支自动打包。手动和标签发行也会校验原件。公开源码测试无需下载 Core。请勿上传单独的 Core 或包含该文件的前端 dist。
 
 #### 最终用户许可
 
