@@ -5,19 +5,11 @@ import {
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-const hiyori = "live2d/hiyori";
-const modelName = "hiyori_pro_t11.model3.json";
 const repository = fileURLToPath(new URL("../", import.meta.url));
 
 // Cargo's build directory layout varies by toolchain. Only the executable
 // comes from release/. Read fresh resources from their declared source paths.
 function steamFiles(release, root) {
-  const model = path.join(root, "public", hiyori, modelName);
-  const refs = JSON.parse(readFileSync(model, "utf8")).FileReferences;
-  const modelFiles = [
-    modelName, "NOTICE.md", refs.Moc, refs.Physics, refs.Pose, refs.DisplayInfo,
-    ...refs.Textures, ...Object.values(refs.Motions).flat().map(motion => motion.File),
-  ];
   return [
     [release, "tauri-appkokoro-engine.exe"],
     [path.join(root, "src-tauri"), "onnxruntime.dll"],
@@ -41,12 +33,7 @@ function steamFiles(release, root) {
     ...["kokoro", "pico", "seren"].flatMap(id =>
       ["character.json", "cues.json", "LICENSE.md"].map(file => [root, path.join("characters", id, file)]),
     ),
-    ...modelFiles.map(file => {
-      if (path.isAbsolute(file) || file.split(/[\\/]/).includes("..")) {
-        throw new Error("Invalid Hiyori resource: " + file);
-      }
-      return [path.join(root, "public"), path.join(hiyori, file)];
-    }),
+    [root, "public/live2d/hiyori/NOTICE.md", "licenses/hiyori/NOTICE.md"],
   ];
 }
 

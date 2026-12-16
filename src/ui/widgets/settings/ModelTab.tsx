@@ -103,10 +103,16 @@ export default function ModelTab(props: ModelTabProps) {
     const { vrmModel = null, onVrmModelChange, onVrmBusyChange, vrmQuality, onVrmQualityChange } = props;
     const { t } = useTranslation();
     const lastVrm = useRef<string | null>(null);
-    const showVrm = vrmModel !== null;
+    const [choosingVrm, setChoosingVrm] = useState(false);
+    const showVrm = choosingVrm || vrmModel !== null || !import.meta.env.KOKORO_HAS_HIYORI;
 
     const switchModelType = (vrm: boolean) => {
         if (vrm === showVrm) return;
+        if (vrm && !lastVrm.current && !import.meta.env.KOKORO_HAS_DEFAULT_VRM) {
+            setChoosingVrm(true);
+            return;
+        }
+        setChoosingVrm(false);
         if (!vrm) lastVrm.current = vrmModel;
         // The built-in ID is available even before an asynchronous library scan finishes.
         onVrmModelChange?.(vrm ? lastVrm.current ?? DEFAULT_VRM_MODEL_ID : null);
@@ -114,7 +120,7 @@ export default function ModelTab(props: ModelTabProps) {
 
     return (
         <div className="space-y-5">
-            {onVrmModelChange && (
+            {onVrmModelChange && import.meta.env.KOKORO_HAS_HIYORI && (
                 <div role="group" aria-label={t("settings.model.type")}
                     className="grid grid-cols-2 gap-1 rounded-lg border border-[var(--color-border)] bg-black/10 p-1">
                     {(["Live2D", "VRM"] as const).map(format => {
@@ -135,8 +141,11 @@ export default function ModelTab(props: ModelTabProps) {
             )}
             {showVrm && onVrmModelChange && (
                 <VrmModelPicker
-                    selectedId={vrmModel}
-                    onSelect={id => onVrmModelChange(id ?? props.savedVrmModel ?? DEFAULT_VRM_MODEL_ID)}
+                    selectedId={vrmModel ?? DEFAULT_VRM_MODEL_ID}
+                    onSelect={id => {
+                        setChoosingVrm(false);
+                        onVrmModelChange(id ?? props.savedVrmModel ?? (import.meta.env.KOKORO_HAS_DEFAULT_VRM ? DEFAULT_VRM_MODEL_ID : null));
+                    }}
                     onBusyChange={onVrmBusyChange}
                 />
             )}

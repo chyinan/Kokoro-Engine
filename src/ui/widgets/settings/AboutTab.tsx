@@ -60,7 +60,7 @@ function stringifyError(error: unknown): string {
     return String(error);
 }
 
-async function openExternalUrl(url: string): Promise<void> {
+export async function openExternalUrl(url: string): Promise<void> {
     try {
         const { openUrl } = await import("@tauri-apps/plugin-opener");
         await openUrl(url);

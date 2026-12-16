@@ -41,6 +41,19 @@ pub fn handle_mod_request<R: tauri::Runtime>(
         }
     };
 
+    if cfg!(feature = "steam")
+        && !matches!(
+            std::path::Path::new(&clean_path)
+                .extension()
+                .and_then(|v| v.to_str()),
+            Some("png" | "jpg" | "jpeg" | "webp" | "woff" | "woff2" | "ttf" | "otf")
+        )
+    {
+        return tauri::http::Response::builder()
+            .status(403)
+            .body(Vec::new())
+            .unwrap();
+    }
     let mods_base = crate::utils::paths::mods_dir();
     let file_path = mods_base.join(clean_path);
 

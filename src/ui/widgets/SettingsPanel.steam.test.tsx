@@ -251,6 +251,15 @@ it("falls back from a community-only tab and saves display changes without touch
     .toEqual([{ modelPath: BUILTIN_LIVE2D_MODEL_PATH }]);
 });
 
+it("offers voluntary private-by-default feedback routes without opening an external page", async () => {
+  const launch = vi.spyOn(window, "open").mockReturnValue(null);
+  await render("privacy");
+  expect(host.textContent).toContain("settings.privacy.route");
+  expect(host.textContent).toContain("settings.privacy.issue");
+  expect(host.textContent).toContain("Steam Support");
+  expect(launch).not.toHaveBeenCalled();
+});
+
 it("leaves updates to Steam and displays the bundled model credits", async () => {
   vi.stubGlobal("fetch", vi.fn());
   await render("about");

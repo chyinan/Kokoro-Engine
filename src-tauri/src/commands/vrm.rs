@@ -74,6 +74,15 @@ pub(crate) fn serve_model(
     request: http::Request<Vec<u8>>,
     responder: tauri::UriSchemeResponder,
 ) {
+    if !crate::distribution::allows_avatar_request(context.webview_label(), request.method()) {
+        responder.respond(
+            http::Response::builder()
+                .status(403)
+                .body(Vec::<u8>::new())
+                .unwrap(),
+        );
+        return;
+    }
     let admission = admit_operation(context.app_handle(), "vrm-library", "read");
     tauri::async_runtime::spawn_blocking(move || {
         let id = request.uri().path().strip_prefix('/').unwrap_or_default();

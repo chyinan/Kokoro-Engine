@@ -42,7 +42,7 @@
 
 1. **角色设计与署名。** [个别条款](https://www.live2d.com/learn/sample/model-terms/)禁止改变 Hiyori 的设计。保留原画、发色、服装、比例、模型名与权利信息。聊天昵称、人格和语音与原模型身份分开说明。对其他角色规定的姓名或设定限制应按各自条款理解。随样本提供的音频另受 §2.1.3 限制。当前 Steam 包仅含模型运行数据和声明。
 2. **用户能看到什么。** [AI FAQ](https://help.live2d.com/other/other_33/)原则上允许在条款范围内制作 AI 头像和聊天界面。Hiyori 官方页注意事项第 3 条看重观众是否会把色情、暴力、猎奇等表达归于角色。素材协议 §4.1.7 还涉及侮辱、歧视、鼓吹犯罪、政治或宗教主张等。应测试自定义人格、旧记录回放、桌宠气泡、朗读、Mod、图片背景、用户自带服务和 VRM 加载失败后的回退。现有审核只能降低风险，社区版尤其要确认自由对话条件。
-3. **作品与素材副本。** 素材协议 §§1.9–1.10、2.1.3、4.1.1 区分作品中的配布和原件副本的再配布。[官方早期答复](https://forum.live2d.com/discussion/659/サンプルモデルの桃瀬-ひよりについて)明确拒绝把样本作为 FaceRig 创意工坊项目发布。当前 Steam 包散装运行文件可直接复制，协议只核对路径和文件名。建议确认交付形式，并优先考虑仅随应用提供只读资源、禁止单独导出。未查到强制加密要求，封装方式本身也无法替代许可。
+3. **作品与素材副本。** 素材协议 §§1.9–1.10、2.1.3、4.1.1 区分作品中的配布和原件副本的再配布。[官方早期答复](https://forum.live2d.com/discussion/659/サンプルモデルの桃瀬-ひよりについて)明确拒绝把样本作为 FaceRig 创意工坊项目发布。当前 Steam 版在编译时将 Hiyori 运行数据内嵌为只读资源，主界面和桌宠通过模型协议加载。安装目录中同名文件不会替换模型。应向 Live2D 确认该交付形式。未查到强制加密要求，封装方式本身也无法替代许可。
 4. **商店。** 在应用介绍和 Steam 商品介绍有足够空间的位置按[官方长版](https://www.live2d.com/en/learn/sample/model-terms/)标注，短版用于空间受限的场合。工程的长版在 [en.json 的 settings.about.sample_notice](../../src/ui/locales/en.json)。建议用实机截图，保留角色身份，商标及主视觉另请确认。避免将 Hiyori 当作自有品牌形象、改画角色或暗示官方推荐。
 
 ## 3. 精修版 AvatarSample_A
@@ -62,7 +62,7 @@
 | 公开源码 | [官方 Web 手册](https://docs.live2d.com/en/cubism-sdk-manual/cubism-sdk-for-web/)说明其 GitHub 仓库排除 Core。[官方论坛的库分发答复](https://creatorsforum.live2d.com/t/topic/1942)亦要求该场景排除 Core。Core 已调整为构建时从本地或私有来源取得，历史提交仍包含原件。项目 Git 仍跟踪 Hiyori/Haru 运行文件和改作 VRM。优先请权利方确认历史与当前分发，规划开发者从[官方渠道](https://www.live2d.com/en/sdk/download/web/)自行接受协议并取得运行库、构建时注入受控资源。单独移除当前文件仍会留下历史。 |
 | 最终用户与平台 | 两版启动时已要求用户同意[应用许可](../../src-tauri/resources/EULA.txt)，拒绝会退出。协议摘要和接受时间仅存本机，正文变更后需重新同意。另需确认 Steam 分销协议及终端同意覆盖专有协议 §5.2.2。请法务拟定与自有 MIT 权利分开的保护条款。按 [Steam 审核流程](https://partner.steamgames.com/doc/store/review_process)在 App Admin → Installation → EULA 配置协议，确认接受时点并在干净账号上实测。社区版也要有对应安排。 |
 
-本次核对的 [Steam 资源清单](../../scripts/package-steam-windows.mjs)包含 Hiyori 的 17 个运行文件和一份说明，另含[组件归属说明](../../src-tauri/resources/licenses/avatars/NOTICE.md)、库许可及 VRM 说明。Steam 目录未见 Haru 模型、单独的 VRM、建模工程或随包 Mod。Web SDK 随前端嵌入，现有用户目录仍可能有 Mod。社区版另含 Haru，需纳入同一次询问。
+本次核对的 [Steam 资源清单](../../scripts/package-steam-windows.mjs)包含 Hiyori 的 17 个运行文件和一份说明，另含[组件归属说明](../../src-tauri/resources/licenses/avatars/NOTICE.md)、库许可及 VRM 说明。Steam 目录未见 Haru 模型、单独的 VRM、建模工程或随包 Mod。Web SDK 随前端嵌入，Steam 版使用独立的 steam-mods 目录，仅允许无需权限、脚本或网页组件的主题与布局。社区版另含 Haru，需纳入同一次询问。
 
 ### 构建与来源核验
 

@@ -119,6 +119,18 @@ npm run build:steam
 
 Steam 构建命令同时启用 Cargo 的 `steam` 特性、Tauri 资源配置和前端 Steam 模式。默认输出为 `src-tauri/target/steam-windows/`，测试时请使用整个目录。也可手动运行 Windows 工作流并勾选 `build_steam` 获取测试包。发布到 Steam 和接入 Steamworks 服务另行处理。
 
+Steam 版把 Hiyori 运行文件内嵌到程序中，仅主窗口和桌宠通过模型协议读取。社区版沿用原模型目录。Steam 模组独立存入 `steam-mods`，仅支持无需权限的声明式主题和布局。社区版的脚本、模组目录和已保存的角色设置保留原样。
+
+在执行 `npm run build:steam` 前设置以下环境变量，或在 GitHub Actions 仓库变量中配置手动 Steam 构建。默认全部保留。变量只对 Steam 构建生效。
+
+| 变量值 | 打包效果 |
+| --- | --- |
+| `KOKORO_STEAM_NO_HIYORI=1` | 去掉 Hiyori 数据，使用 VRM 展示。Core 仍随包。 |
+| `KOKORO_STEAM_NO_LIVE2D=1` | 同时去掉 Hiyori、Cubism Core 和 Live2D 查看器。 |
+| `KOKORO_STEAM_NO_DEFAULT_VRM=1` | 去掉内置 VRM，保留用户导入。两种内置形象都移除时需自行选择 VRM。 |
+
+设置 → 高级 → 隐私与反馈可调整自动采集选项，点保存后生效。第三方模型输出问题请联系相应服务商，本地模型可停用或更换。疑似违法内容可通过 Steam 反馈。Kokoro 的审核误判可自愿通过公开议题反馈。打开链接时应用不会附加会话、图片或密钥。
+
 Steam 版在本机检查聊天输入、模型回复、工具调用、语音合成文本和新记忆。每轮流式回复收齐并通过检查后才显示。旧备份依然可以导入和浏览，组装上下文时沿用快速规则筛选历史记录。社区版保留逐段显示。审核本身在本机完成，聊天、绘图等服务商仍会收到相应请求。
 
 Steam 版的语义审核使用 [Content Safety Guard Small](https://huggingface.co/Horizon-Labs/content-safety-guard-small/tree/1d4b2132d47a9f8f05b59310ef825403a44f5a43)。首次构建会下载并校验约 303 MB 的模型和分词器。离线构建可将 `KOKORO_TEXT_MODERATION_DIR` 指向同时含有 `model_quantized.onnx` 和 `tokenizer.json` 的目录。分发时请保留 `steam-windows/moderation/` 和 `licenses/`。文本组件无法加载时，需审核的内容会暂停处理。可用 Steam 文件完整性验证恢复缺失文件，开发版可重新构建。

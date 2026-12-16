@@ -18,7 +18,7 @@
 - [ ] 披露实时聊天、翻译、图片、语音、视觉描述及后台记忆生成。Valve 目前拒绝实时生成仅限成人的色情内容。另按[准入规则](https://partner.steamgames.com/doc/gettingstarted/onboarding)检查真人露骨图像、儿童剥削、仇恨言论、诽谤、侵权及销售地区的违法内容。
 - [ ] 用实际拟发布的 Windows 目录在干净机器上从 Steam 启动。核对 WebView2、ONNX Runtime、两套审核模型和角色资源。按[审核流程](https://partner.steamgames.com/doc/store/review_process)为审核人员准备可用的测试方式，说明本地推理所需配置，涉及外部账号的功能提供临时测试访问。只在 Steamworks 审核备注中交付测试凭据。
 - [ ] 首次启用远程语音、摄像头和屏幕分析时核对用户授权与数据去向。列明服务商可能收到的文本、画面和音频，说明如何关闭、删除和导出。检查第三方 Mod 与工具独立处理数据的情况。
-- [ ] 验证玩家发现漏判后可以反馈。[Steam 浮层](https://partner.steamgames.com/doc/features/overlay)在 Software 类型中默认关闭。建议保留用户主动提交的反馈途径，由用户决定是否附上原文或截图。
+- [ ] 验证玩家发现漏判后可以反馈。[Steam 浮层](https://partner.steamgames.com/doc/features/overlay)在 Software 类型中默认关闭。“隐私与反馈”提供 Steam 支持和 Kokoro 公开议题的独立链接。链接不附带对话。需在正式 Steam 客户端核实平台可用的举报入口。
 
 ## 当前实现可支持的说明
 

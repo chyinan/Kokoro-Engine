@@ -55,6 +55,9 @@ fn lock_profile(directory: &Path) -> io::Result<File> {
 
 /// The mod manager and the mod:// handler must serve the same directory.
 pub(crate) fn mods_dir() -> PathBuf {
+    if cfg!(feature = "steam") {
+        return app_data_dir().join("steam-mods");
+    }
     #[cfg(debug_assertions)]
     for path in [PathBuf::from("mods"), PathBuf::from("../mods")] {
         if path.is_dir() {

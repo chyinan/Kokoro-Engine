@@ -114,6 +114,7 @@ jobs:
           node-version: 20.x
           cache: 'npm'
       - name: Prepare licensed Cubism Core
+        if: vars.KOKORO_STEAM_NO_LIVE2D != '1'
         env:
           KOKORO_CUBISM_CORE_BR_1: ${{ secrets.KOKORO_CUBISM_CORE_BR_1 }}
           KOKORO_CUBISM_CORE_BR_2: ${{ secrets.KOKORO_CUBISM_CORE_BR_2 }}
@@ -133,10 +134,14 @@ jobs:
           npm test -- --mode steam scripts/package-steam-windows.test.mjs
           src/ui/registry/ComponentRegistry.test.ts
           src/ui/widgets/SettingsPanel.steam.test.tsx src/features/avatar src/features/vrm
+          src/ui/widgets/settings/PrivacyTab.test.tsx src/ui/widgets/settings/settings-groups.test.ts
           src/lib/moderation.test.ts src/ui/widgets/chat/chat-send-error.test.tsx
           src/features/pet/usePetChat.test.ts src/lib/chat/image-events.test.ts
       - name: Build Steam directory
         env:
+          KOKORO_STEAM_NO_LIVE2D: ${{ vars.KOKORO_STEAM_NO_LIVE2D }}
+          KOKORO_STEAM_NO_HIYORI: ${{ vars.KOKORO_STEAM_NO_HIYORI }}
+          KOKORO_STEAM_NO_DEFAULT_VRM: ${{ vars.KOKORO_STEAM_NO_DEFAULT_VRM }}
           CARGO_PROFILE_RELEASE_OPT_LEVEL: "0"
         run: npm run build:steam
       - name: Test native Steam moderation
@@ -145,6 +150,7 @@ jobs:
         run: >-
           cargo test --locked --manifest-path src-tauri/Cargo.toml --features steam --lib --
           moderation:: content_review:: steam_ image_review_errors
+          distribution:: fixed_model_protocol mods::manager::tests::scan_mods legacy_import::
           desktop_webhook_and_telegram_execute_the_same_bound_chat
       - uses: actions/upload-artifact@v4
         with:

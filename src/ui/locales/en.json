@@ -111,7 +111,16 @@
     },
     "settings": {
         "title": "SETTINGS",
+        "privacy": {
+            "apply": "Save to apply automatic capture settings. Manual recording and attachment sharing remain separate.",
+            "feedback": "Inappropriate reply?",
+            "route": "Contact your AI provider about its output, or stop or replace a local model. Report suspected illegal content through Steam. For incorrect Kokoro moderation, report an app issue. Links open without chat data. Keep private details, keys and harmful material out of public reports.",
+            "issue": "Report an app issue (public)",
+            "mods": "Steam uses a separate mod folder and only loads themes and layouts without permissions, scripts or custom web pages.",
+            "importAvatar": "Import a VRM in Model settings."
+        },
         "tabs": {
+            "privacy": "Privacy & feedback",
             "bg": "BACKGROUND",
             "model": "MODEL",
             "imagegen": "IMAGE GEN",

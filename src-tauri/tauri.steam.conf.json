@@ -1,13 +1,13 @@
 {
   "build": {
-    "beforeBuildCommand": "npm run prepare:core && npm run build -- --mode steam"
+    "beforeBuildCommand": "npm run prepare:core -- --steam && npm run build -- --mode steam"
   },
   "bundle": {
     "active": false,
     "resources": {
       "../mods": null,
       "../public/live2d": null,
-      "../public/live2d/hiyori": "live2d/hiyori",
+      "../public/live2d/hiyori/NOTICE.md": "licenses/hiyori/NOTICE.md",
       "resources/licenses/open-nsfw": "licenses/open-nsfw",
       "target/moderation/semantic/model_quantized.onnx": "moderation/model_quantized.onnx",
       "target/moderation/semantic/tokenizer.json": "moderation/tokenizer.json",

@@ -53,16 +53,14 @@ describe("Windows Steam packaging", () => {
     writeFileSync(path.join(root, "characters/kokoro/private.json"), "local");
     const output = packageSteamWindows(target, "", root);
     expect(readdirSync(output).sort()).toEqual([
-      "EULA.txt", "LICENSE", "characters", "licenses", "live2d", "moderation", "onnxruntime.dll", "tauri-appkokoro-engine.exe",
+      "EULA.txt", "LICENSE", "characters", "licenses", "moderation", "onnxruntime.dll", "tauri-appkokoro-engine.exe",
     ]);
     expect(readdirSync(path.join(output, "characters")).sort()).toEqual(["kokoro", "pico", "seren"]);
     expect(readFileSync(path.join(output, "licenses/open-nsfw/NOTICE"), "utf8")).toContain("Yahoo");
     expect(existsSync(path.join(output, "characters/kokoro/private.json"))).toBe(false);
-    expect(readdirSync(path.join(output, "live2d"))).toEqual(["hiyori"]);
-    expect(existsSync(path.join(output, hiyori, "stale.model3.json"))).toBe(false);
-    expect(existsSync(path.join(output, hiyori, "NOTICE.md"))).toBe(true);
-    expect(existsSync(path.join(output, hiyori, "motion/hiyori_m10.motion3.json"))).toBe(true);
-    expect(existsSync(path.join(output, hiyori, "hiyori_pro_t11.2048/texture_01.png"))).toBe(true);
+    expect(existsSync(path.join(output, "live2d"))).toBe(false);
+    expect(existsSync(path.join(output, "licenses/hiyori/NOTICE.md"))).toBe(true);
+    expect(readdirSync(output, { recursive: true }).some(file => /\.(moc3|motion3\.json|model3\.json)$/.test(file))).toBe(false);
   });
 
   it("packages only verified Steam moderation resources and their original notices", () => {

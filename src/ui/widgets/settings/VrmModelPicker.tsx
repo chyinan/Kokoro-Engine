@@ -79,7 +79,7 @@ export default function VrmModelPicker({ selectedId, onSelect, onBusyChange }: V
     const builtin = models.find(model => model.id === DEFAULT_VRM_MODEL_ID) ?? {
         id: DEFAULT_VRM_MODEL_ID, name: t("settings.model.list.builtin"), version: "", built_in: true,
     };
-    const available = [builtin, ...models.filter(model => model.id !== builtin.id)];
+    const available = import.meta.env.KOKORO_HAS_DEFAULT_VRM ? [builtin, ...models.filter(model => model.id !== builtin.id)] : models;
     const missing = !available.some(model => model.id === selectedId);
     return (
         <div className="space-y-3">

@@ -9,7 +9,19 @@ const desktopBuild = Boolean(process.env.TAURI_ENV_PLATFORM);
 
 // https://vite.dev/config/
 export default defineConfig(async ({ mode }) => ({
+  define: {
+    "import.meta.env.KOKORO_HAS_HIYORI": JSON.stringify(mode !== "steam" ||
+      (process.env.KOKORO_STEAM_NO_LIVE2D !== "1" && process.env.KOKORO_STEAM_NO_HIYORI !== "1")),
+    "import.meta.env.KOKORO_HAS_DEFAULT_VRM": JSON.stringify(mode !== "steam" || process.env.KOKORO_STEAM_NO_DEFAULT_VRM !== "1"),
+  },
   plugins: [
+    mode === "steam" && process.env.KOKORO_STEAM_NO_LIVE2D === "1" && {
+      name: "omit-cubism",
+      enforce: "pre" as const,
+      load(id) {
+        if (id.endsWith("/live2d/Live2DViewerLoader.tsx")) return "export default function Disabled(){return null}";
+      },
+    },
     react(),
     tailwindcss(),
     mode === "steam" && {
@@ -23,7 +35,7 @@ export default defineConfig(async ({ mode }) => ({
         return JSON.stringify(catalog);
       },
     },
-    desktopBuild && {
+    (desktopBuild || mode === "steam") && {
       name: "desktop-public-assets",
       apply: "build" as const,
       async writeBundle({ dir }) {
@@ -32,7 +44,8 @@ export default defineConfig(async ({ mode }) => ({
         // Keep the web build standalone without embedding models twice on desktop.
         const publicDir = path.resolve(__dirname, "public");
         const models = path.join(publicDir, "live2d");
-        await cp(publicDir, dir, { recursive: true, filter: source => source !== models });
+        await cp(publicDir, dir, { recursive: true, filter: source => source !== models &&
+          !(mode === "steam" && process.env.KOKORO_STEAM_NO_LIVE2D === "1" && path.basename(source) === "live2dcubismcore.min.js") });
       },
     },
   ],
@@ -64,7 +77,7 @@ export default defineConfig(async ({ mode }) => ({
     },
   },
   build: {
-    copyPublicDir: !desktopBuild,
+    copyPublicDir: !desktopBuild && mode !== "steam",
     rollupOptions: {
       input: {
         main: path.resolve(__dirname, "index.html"),

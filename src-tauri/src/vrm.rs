@@ -19,7 +19,10 @@ static LIBRARY_WRITE: Mutex<()> = Mutex::new(());
 // This avatar ships in the executable. Its ID matches any previously imported
 // copy, so existing profiles and backups keep pointing at the same model.
 pub(crate) const DEFAULT_MODEL_ID: &str = env!("KOKORO_DEFAULT_VRM_ID");
+#[cfg(not(omit_default_vrm))]
 static DEFAULT_MODEL: &[u8] = include_bytes!("../resources/vrm/AvatarSample_A_Kokoro.vrm");
+#[cfg(omit_default_vrm)]
+static DEFAULT_MODEL: &[u8] = &[];
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, specta::Type)]
 pub struct VrmModelInfo {
@@ -147,8 +150,11 @@ pub(crate) fn import_model(app_data: &Path, path: &Path) -> KokoroResult<VrmMode
         return Err(invalid("Select a .vrm file"));
     }
     let bytes = read_bounded(path, MAX_MODEL_BYTES)?;
-    if bytes == DEFAULT_MODEL {
+    if !cfg!(omit_default_vrm) && bytes == DEFAULT_MODEL {
         return Ok(default_model_info());
+    }
+    if cfg!(omit_default_vrm) && model_id(&bytes) == DEFAULT_MODEL_ID {
+        return Err(invalid("vrm_model_built_in"));
     }
     let (title, version) = format::inspect(&bytes)?;
     let name = title
@@ -215,7 +221,11 @@ pub(crate) fn import_model(app_data: &Path, path: &Path) -> KokoroResult<VrmMode
 }
 
 pub(crate) fn list_models(app_data: &Path) -> KokoroResult<Vec<VrmModelInfo>> {
-    let mut models = vec![default_model_info()];
+    let mut models = Vec::new();
+    if !cfg!(omit_default_vrm) {
+        models.push(default_model_info());
+    }
+    let builtin_count = models.len();
     if !app_data.join("vrm_models").try_exists()? {
         return Ok(models);
     }
@@ -225,7 +235,7 @@ pub(crate) fn list_models(app_data: &Path) -> KokoroResult<Vec<VrmModelInfo>> {
         let Some(id) = name.to_str().filter(|id| is_valid_model_id(id)) else {
             continue;
         };
-        if id == DEFAULT_MODEL_ID {
+        if builtin_count > 0 && id == DEFAULT_MODEL_ID {
             continue;
         }
         // Ignore staging folders and isolate broken entries. Opening settings
@@ -238,12 +248,12 @@ pub(crate) fn list_models(app_data: &Path) -> KokoroResult<Vec<VrmModelInfo>> {
             Err(error) => tracing::warn!(target: "vrm", %id, %error, "Skipping unavailable avatar"),
         }
     }
-    models[1..].sort_by(|a, b| a.name.cmp(&b.name).then(a.id.cmp(&b.id)));
+    models[builtin_count..].sort_by(|a, b| a.name.cmp(&b.name).then(a.id.cmp(&b.id)));
     Ok(models)
 }
 
 pub(crate) fn read_model(app_data: &Path, id: &str) -> KokoroResult<Cow<'static, [u8]>> {
-    if id == DEFAULT_MODEL_ID {
+    if !cfg!(omit_default_vrm) && id == DEFAULT_MODEL_ID {
         return Ok(Cow::Borrowed(DEFAULT_MODEL));
     }
     let path = model_directory(app_data, id)?.join(MODEL_FILE);

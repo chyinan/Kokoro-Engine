@@ -17,6 +17,7 @@ const ORT_NUGET_BYTES: u64 = 122_633_649;
 const ORT_NUGET_SHA256: &str = "cadbf21358de4b6002eddce08329465071271d52bb1483779f6f09670af281fc";
 
 fn main() {
+    configure_avatars();
     println!("cargo:rerun-if-env-changed=ORT_DYLIB_PATH");
     println!("cargo:rerun-if-env-changed=ORT_LIB_LOCATION");
     println!("cargo:rerun-if-env-changed=ORT_SKIP_DOWNLOAD");
@@ -111,6 +112,61 @@ fn main() {
         println!("cargo:rustc-link-arg-examples=/MANIFESTDEPENDENCY:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'");
     }
     copy_to_binary_dir(&dest, lib_name);
+}
+
+fn configure_avatars() {
+    let steam = std::env::var_os("CARGO_FEATURE_STEAM").is_some();
+    let disabled = |name: &str| {
+        println!("cargo:rerun-if-env-changed={name}");
+        steam && std::env::var(name).as_deref() == Ok("1")
+    };
+    println!("cargo:rustc-check-cfg=cfg(omit_default_vrm)");
+    if disabled("KOKORO_STEAM_NO_DEFAULT_VRM") {
+        println!("cargo:rustc-cfg=omit_default_vrm");
+    }
+    let live2d = !disabled("KOKORO_STEAM_NO_LIVE2D");
+    let hiyori = !disabled("KOKORO_STEAM_NO_HIYORI") && live2d;
+    let mut code = String::from("match path {\n");
+    if steam && hiyori {
+        let root = Path::new("../public/live2d/hiyori");
+        let manifest = "hiyori_pro_t11.model3.json";
+        let model: serde_json::Value =
+            serde_json::from_slice(&fs::read(root.join(manifest)).unwrap()).unwrap();
+        let mut files = std::collections::BTreeSet::from([manifest]);
+        let mut pending = vec![&model["FileReferences"]];
+        while let Some(value) = pending.pop() {
+            match value {
+                serde_json::Value::Object(fields) => pending.extend(fields.values()),
+                serde_json::Value::Array(items) => pending.extend(items),
+                serde_json::Value::String(file)
+                    if file.ends_with(".json")
+                        || file.ends_with(".moc3")
+                        || file.ends_with(".png") =>
+                {
+                    files.insert(file.as_str());
+                }
+                _ => {}
+            }
+        }
+        for file in files {
+            assert!(file
+                .split('/')
+                .all(|part| !part.is_empty() && part != ".." && !part.contains(['\\', ':'])));
+            let source = root.join(file).canonicalize().unwrap();
+            assert!(source.starts_with(root.canonicalize().unwrap()));
+            println!("cargo:rerun-if-changed={}", source.display());
+            let key = format!("__builtin__/hiyori/{file}");
+            code.push_str(&format!(
+                "{key:?} => Some(include_bytes!({source:?}).as_slice()),\n"
+            ));
+        }
+    }
+    code.push_str("_ => None }");
+    fs::write(
+        PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("hiyori.rs"),
+        code,
+    )
+    .unwrap();
 }
 
 // Only embed messages consumed by Rust. UI catalogs also contain settings

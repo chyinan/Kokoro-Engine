@@ -1,5 +1,6 @@
 // pattern: Imperative Shell
 
+import PrivacyTab from "./settings/PrivacyTab";
 import { useState, useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
 import { clsx } from "clsx";
 import { distribution } from "@/lib/distribution";
@@ -734,6 +735,7 @@ export default function SettingsPanel(props: SettingsPanelProps) {
                             />
                         </div>
                         <div className="h-[400px] shrink-0">
+                            {distribution.channel === "steam" && <p className="text-sm text-[var(--color-text-muted)]">{t("settings.privacy.mods")}</p>}
                             <ModList modCatalogRevision={modCatalogRevision} onModsRefreshed={setModVersions} />
                         </div>
                     </div>
@@ -744,6 +746,9 @@ export default function SettingsPanel(props: SettingsPanelProps) {
                         onBgConfigChange={updateBgConfig}
                         backgroundControls={bg}
                     />
+                ))}
+                {distribution.channel === "steam" && renderTab("privacy", () => (
+                    <PrivacyTab vision={providers.visionProps} speech={speech.sttProps} navigate={handleActiveTabChange} />
                 ))}
                 {renderTab("vision", active => <VisionTab isActive={active} {...providers.visionProps} />)}
                 {renderTab("mcp", active => (

@@ -2,6 +2,7 @@
 
 import { distribution } from "@/lib/distribution";
 
+const privacyTabs = distribution.channel === "steam" ? ["privacy"] as const : [];
 const jailbreakTabs = distribution.allowJailbreak ? ["jailbreak"] as const : [];
 
 export const SETTINGS_TAB_IDS = [
@@ -17,6 +18,7 @@ export const SETTINGS_TAB_IDS = [
     "vision",
     "mcp",
     "bot",
+    ...privacyTabs,
     ...jailbreakTabs,
     "backup",
     "pet",
@@ -45,7 +47,7 @@ export const SETTINGS_GROUPS: Readonly<Record<SettingsGroupId, SettingsGroup>> =
     },
     advanced: {
         id: "advanced",
-        tabs: ["vision", "memory", "mcp", "mods", "bot", "api", ...jailbreakTabs, "pet", "backup", "about"],
+        tabs: [...privacyTabs, "vision", "memory", "mcp", "mods", "bot", "api", ...jailbreakTabs, "pet", "backup", "about"],
     },
 };
 

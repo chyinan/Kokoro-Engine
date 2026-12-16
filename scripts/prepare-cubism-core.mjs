@@ -44,5 +44,5 @@ export async function prepareCore(env, target = destination) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  await prepareCore(process.env);
+  if (!(process.argv.includes("--steam") && process.env.KOKORO_STEAM_NO_LIVE2D === "1")) await prepareCore(process.env);
 }

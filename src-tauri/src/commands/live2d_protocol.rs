@@ -6,6 +6,7 @@ use tauri::Manager;
 
 use crate::characters::instance_resource::parse_instance_avatar_request;
 use crate::distribution::ALLOW_CUSTOM_LIVE2D;
+#[cfg(test)]
 use crate::live2d::BUILTIN_LIVE2D_MODEL_PATH;
 
 const BUILTIN_MODEL_PREFIX: &str = "__builtin__/";
@@ -29,6 +30,12 @@ pub fn handle_live2d_request() -> impl Fn(
        + Sync
        + 'static {
     move |ctx, request| {
+        if !crate::distribution::allows_avatar_request(ctx.webview_label(), request.method()) {
+            return tauri::http::Response::builder()
+                .status(403)
+                .body(Vec::new())
+                .unwrap();
+        }
         let models_dir = match crate::utils::paths::try_app_data_dir() {
             Ok(app_data) => app_data.join("live2d_models"),
             Err(e) => {
@@ -43,7 +50,16 @@ pub fn handle_live2d_request() -> impl Fn(
         let path_str = percent_decode(uri.path());
 
         let clean_path = path_str.strip_prefix('/').unwrap_or(&path_str);
-        if path_str.contains("..") || (!ALLOW_CUSTOM_LIVE2D && !is_hiyori_asset(clean_path)) {
+        if !ALLOW_CUSTOM_LIVE2D {
+            return match embedded_hiyori(clean_path) {
+                Some(bytes) => model_response(Path::new(clean_path), bytes.to_vec()),
+                None => tauri::http::Response::builder()
+                    .status(403)
+                    .body(Vec::new())
+                    .unwrap(),
+            };
+        }
+        if path_str.contains("..") {
             return tauri::http::Response::builder()
                 .status(403)
                 .body(b"Forbidden".to_vec())
@@ -90,21 +106,8 @@ pub fn handle_live2d_request() -> impl Fn(
                 .unwrap();
         }
 
-        let mime_type = match file_path.extension().and_then(|e| e.to_str()) {
-            Some("json") => "application/json",
-            Some("moc3") => "application/octet-stream",
-            Some("png") => "image/png",
-            Some("jpg" | "jpeg") => "image/jpeg",
-            Some("webp") => "image/webp",
-            _ => "application/octet-stream",
-        };
-
         match fs::read(&file_path) {
-            Ok(content) => tauri::http::Response::builder()
-                .header("Content-Type", mime_type)
-                .header("Access-Control-Allow-Origin", "*")
-                .body(content)
-                .unwrap(),
+            Ok(content) => model_response(&file_path, content),
             Err(e) => {
                 tracing::error!(target: "live2d", "[live2d protocol] Read error for {:?}: {}", file_path, e);
                 tauri::http::Response::builder()
@@ -209,33 +212,25 @@ pub fn handle_character_instance_resource_request() -> impl Fn(
     }
 }
 
-/// Limit the fixed edition to the shipped model and the files it declares,
-/// even if a different model is placed alongside it in the resources folder.
-fn is_hiyori_asset(clean_path: &str) -> bool {
-    use serde_json::Value;
-    use std::collections::HashSet;
-    use std::sync::LazyLock;
+fn embedded_hiyori(path: &str) -> Option<&'static [u8]> {
+    include!(concat!(env!("OUT_DIR"), "/hiyori.rs"))
+}
 
-    static ASSETS: LazyLock<HashSet<String>> = LazyLock::new(|| {
-        let model: Value = serde_json::from_str(include_str!(
-            "../../../public/live2d/hiyori/hiyori_pro_t11.model3.json"
-        ))
-        .expect("bundled Hiyori manifest");
-        let mut assets = HashSet::from([BUILTIN_LIVE2D_MODEL_PATH.to_owned()]);
-        let mut pending = vec![&model["FileReferences"]];
-        while let Some(value) = pending.pop() {
-            match value {
-                Value::Object(fields) => pending.extend(fields.values()),
-                Value::Array(items) => pending.extend(items),
-                Value::String(file) if file.contains('.') => {
-                    assets.insert(format!("__builtin__/hiyori/{file}"));
-                }
-                _ => {}
-            }
-        }
-        assets
-    });
-    ASSETS.contains(clean_path)
+fn model_response(path: &Path, content: Vec<u8>) -> tauri::http::Response<Vec<u8>> {
+    let mime_type = match path.extension().and_then(|e| e.to_str()) {
+        Some("json") => "application/json",
+        Some("moc3") => "application/octet-stream",
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("webp") => "image/webp",
+        _ => "application/octet-stream",
+    };
+
+    tauri::http::Response::builder()
+        .header("Content-Type", mime_type)
+        .header("Access-Control-Allow-Origin", "*")
+        .body(content)
+        .unwrap()
 }
 
 fn resolve_live2d_file(
@@ -278,12 +273,6 @@ fn builtin_live2d_roots(app_handle: &tauri::AppHandle) -> Vec<PathBuf> {
 
     if let Ok(resource_dir) = app_handle.path().resource_dir() {
         roots.push(resource_dir.join("live2d"));
-    }
-
-    if !ALLOW_CUSTOM_LIVE2D {
-        #[cfg(debug_assertions)]
-        roots.push(Path::new(env!("CARGO_MANIFEST_DIR")).join("../public/live2d"));
-        return roots;
     }
 
     if let Ok(cwd) = std::env::current_dir() {
@@ -372,7 +361,13 @@ mod tests {
             "__builtin__/hiyori/motion/hiyori_m10.motion3.json",
             "__builtin__/hiyori/hiyori_pro_t11.2048/texture_01.png",
         ] {
-            assert!(is_hiyori_asset(file), "{file}");
+            assert_eq!(
+                embedded_hiyori(file).is_some(),
+                cfg!(feature = "steam")
+                    && option_env!("KOKORO_STEAM_NO_LIVE2D") != Some("1")
+                    && option_env!("KOKORO_STEAM_NO_HIYORI") != Some("1"),
+                "{file}"
+            );
         }
         for file in [
             "user/avatar.model3.json",
@@ -380,7 +375,7 @@ mod tests {
             "__builtin__/hiyori/other.model3.json",
             "__builtin__/hiyori/motion/custom.motion3.json",
         ] {
-            assert!(!is_hiyori_asset(file), "{file}");
+            assert!(embedded_hiyori(file).is_none(), "{file}");
         }
     }
 }
