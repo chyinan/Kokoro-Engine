@@ -281,6 +281,14 @@ export default function SettingsPanel(props: SettingsPanelProps) {
         };
     }, [isOpen]);
 
+    // The persisted FPS can arrive after the panel has opened.
+    useLayoutEffect(() => {
+        if (!isOpen || renderFps === baselineRenderFpsRef.current) return;
+        const previous = baselineRenderFpsRef.current;
+        baselineRenderFpsRef.current = renderFps;
+        setLocalRenderFps(current => current === previous ? renderFps : current);
+    }, [isOpen, renderFps]);
+
     // The model belongs to a character. Keep edits during a same-character
     // refresh, but never carry a selection across a role change or reopen.
     useLayoutEffect(() => {
@@ -441,6 +449,8 @@ export default function SettingsPanel(props: SettingsPanelProps) {
         let botSaveFailed = false;
         const saveRevision = writeRevisionRef.current;
         const openedAtSave = openRevisionRef.current;
+        // Capture the submitted edit before earlier sections await asynchronous work.
+        const renderFpsToSave = localRenderFps === baselineRenderFpsRef.current ? null : localRenderFps;
         const speechRead = speech.captureRead();
         const saveCharacterId = activeCharacterIdRef.current;
         const isSaveSessionCurrent = () =>
@@ -588,16 +598,15 @@ export default function SettingsPanel(props: SettingsPanelProps) {
         }
 
         // Commit Render FPS
-        const renderFpsDirty = localRenderFps !== baselineRenderFpsRef.current;
-        if (renderFpsDirty) {
+        if (renderFpsToSave !== null && renderFpsToSave !== baselineRenderFpsRef.current) {
             await saveSection("render FPS", async () => {
-                await onRenderFpsChange(localRenderFps);
+                await onRenderFpsChange(renderFpsToSave);
                 // A panel reopened mid-save can still display the previous FPS.
                 if (openedAtSave !== openRevisionRef.current) {
                     const previous = baselineRenderFpsRef.current;
-                    setLocalRenderFps(current => current === previous ? localRenderFps : current);
+                    setLocalRenderFps(current => current === previous ? renderFpsToSave : current);
                 }
-                baselineRenderFpsRef.current = localRenderFps;
+                baselineRenderFpsRef.current = renderFpsToSave;
             });
         }
 
