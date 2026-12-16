@@ -152,6 +152,50 @@ describe("backup preview ownership", () => {
     expect(confirm()).toHaveLength(0);
     await act(async () => finish());
     expect(confirm()).toHaveLength(1);
+    expect(byText("button", "settings.backup.character_target_new")).toHaveLength(2);
+  });
+
+  it("does not treat a failed character lookup as an empty local library", async () => {
+    vi.mocked(listCharacters).mockRejectedValueOnce(new Error("Local characters unavailable"));
+    await renderBackupTab();
+    expect(container.textContent).toContain("Local characters unavailable");
+    expect(confirm()).toHaveLength(0);
+    expect(importData).not.toHaveBeenCalled();
+
+    await pickAgain();
+    expect(container.textContent).not.toContain("Local characters unavailable");
+    expect(confirm()).toHaveLength(1);
+    expect(byText("button", "settings.backup.character_target_merge:Kokoro")).toHaveLength(1);
+    await act(async () => click(confirm()[0]));
+    expect(importData).toHaveBeenCalledExactlyOnceWith("/tmp/backup.kokoro", expect.objectContaining({
+      character_merges: [{ imported_id: "remote-kokoro", target_id: "local-kokoro" }],
+    }));
+  });
+
+  it("keeps an older mapping error out of a newer backup that needs no mapping", async () => {
+    let fail!: (error: Error) => void;
+    vi.mocked(listCharacters).mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }));
+    vi.mocked(open).mockResolvedValueOnce("first.kokoro").mockResolvedValueOnce("settings.kokoro");
+    vi.mocked(previewImport).mockResolvedValueOnce(previewWithCharacters).mockResolvedValueOnce({
+      ...previewWithCharacters,
+      has_database: false,
+      has_configs: true,
+      config_files: ["pet_config.json"],
+      characters: [],
+    });
+
+    await renderBackupTab();
+    const lookups = vi.mocked(listCharacters).mock.calls.length;
+    expect(confirm()).toHaveLength(0);
+    await pickAgain();
+    await act(async () => fail(new Error("Old local characters unavailable")));
+    expect(container.textContent).not.toContain("Old local characters unavailable");
+    expect(vi.mocked(listCharacters)).toHaveBeenCalledTimes(lookups);
+    expect(confirm()).toHaveLength(1);
+    await act(async () => click(confirm()[0]));
+    expect(importData).toHaveBeenCalledExactlyOnceWith("settings.kokoro", expect.objectContaining({
+      import_database: false, import_configs: true, character_merges: [],
+    }));
   });
 
   it("cannot replace a newer mapping with an earlier character lookup", async () => {
