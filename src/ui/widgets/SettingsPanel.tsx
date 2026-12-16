@@ -14,6 +14,7 @@ import ApiTab from "./settings/ApiTab";
 import TtsTab from "./settings/TtsTab";
 import SttTab from "./settings/SttTab";
 import ModelTab from "./settings/ModelTab";
+import type { VrmMutation } from "./settings/VrmModelPicker";
 import BackgroundTab from "./settings/BackgroundTab";
 import VisionTab from "./settings/VisionTab";
 import McpTab from "./settings/McpTab";
@@ -168,7 +169,7 @@ export default function SettingsPanel(props: SettingsPanelProps) {
     const [localCustomModelPath, setLocalCustomModelPath] = useState(customModelPath);
     const [localVrmModel, setLocalVrmModel] = useState(vrmModel);
     const [localVrmQuality, setLocalVrmQuality] = useState<VrmQuality>(readVrmQuality);
-    const [vrmBusy, setVrmBusy] = useState(false);
+    const [vrmMutation, setVrmMutation] = useState<VrmMutation | null>(null);
     const [localGazeTracking, setLocalGazeTracking] = useState(gazeTrackingProp ?? true);
 
     // Background Config
@@ -676,7 +677,7 @@ export default function SettingsPanel(props: SettingsPanelProps) {
             onTabChange={handleActiveTabChange}
             onCancel={handleCancel}
             onSave={() => void runSettingsWrite(saveSettings)}
-            settingsWritePending={settingsWritePending || vrmBusy}
+            settingsWritePending={settingsWritePending || vrmMutation !== null}
             saveError={saveError}
             saved={saved}
         >
@@ -717,7 +718,9 @@ export default function SettingsPanel(props: SettingsPanelProps) {
                         onVrmQualityChange={setLocalVrmQuality}
                         savedVrmModel={baselineVrmModelRef.current}
                         onVrmModelChange={setLocalVrmModel}
-                        onVrmBusyChange={setVrmBusy}
+                        onVrmMutationChange={setVrmMutation}
+                        vrmDeletePending={vrmMutation === "delete"}
+                        settingsWritePending={settingsWritePending}
                         gazeTracking={localGazeTracking}
                         onGazeTrackingChange={setLocalGazeTracking}
                         renderFps={localRenderFps}
