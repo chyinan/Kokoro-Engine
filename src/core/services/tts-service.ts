@@ -125,7 +125,8 @@ export class TtsService {
             if (playing) {
                 this.startVoiceInterrupt();
             } else {
-                this.stopVoiceInterrupt();
+                // Finishing an empty audio stream also emits false while Web Speech is still talking.
+                if (this.browserPending === 0) this.stopVoiceInterrupt();
                 this.finishIfDrained();
             }
         });
