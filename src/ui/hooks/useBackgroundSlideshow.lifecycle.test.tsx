@@ -41,6 +41,44 @@ describe("background image lifecycle", () => {
     vi.unstubAllGlobals();
   });
 
+  it.each([false, true])("retains slideshow after a failed read and remount (settings edits: %s)", async edit => {
+    const key = "kokoro_bg_config";
+    localStorage.setItem(key, JSON.stringify({ mode: "slideshow" }));
+    let fail!: (err: Error) => void;
+    vi.mocked(db.getAllImages).mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }));
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await act(async () => root.render(<Harness />));
+      if (edit) await act(async () => state.setConfig({ interval: 45 }));
+      await act(async () => fail(new Error("Image library unavailable")));
+      expect(log).toHaveBeenCalledWith("Failed to load background images:", expect.any(Error));
+      expect(state.currentUrl).toBe("/backgrounds/default-cozy-room.png");
+      expect(state.config.mode).toBe("slideshow");
+      expect(JSON.parse(localStorage.getItem(key)!).mode).toBe("slideshow");
+
+      if (edit) await act(async () => state.setConfig({ blur: true }));
+      await act(async () => root.render(null));
+      await act(async () => root.render(<Harness />));
+      expect(state.config).toMatchObject({
+        mode: "slideshow", interval: edit ? 45 : 30, blur: edit,
+      });
+      expect(state.images).toEqual(["blob:image-1", "blob:image-2"]);
+      expect(state.currentUrl).toBe("blob:image-1");
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it("keeps the static fallback for a successfully loaded empty library", async () => {
+    const key = "kokoro_bg_config";
+    localStorage.setItem(key, JSON.stringify({ mode: "slideshow" }));
+    vi.mocked(db.getAllImages).mockResolvedValueOnce([]);
+    await act(async () => root.render(<Harness />));
+    expect(state.currentUrl).toBe("/backgrounds/default-cozy-room.png");
+    expect(state.config.mode).toBe("static");
+    expect(JSON.parse(localStorage.getItem(key)!).mode).toBe("static");
+  });
+
   it("selects a remaining live image after deleting the displayed image", async () => {
     await act(async () => root.render(createElement(Harness)));
     expect(state.currentUrl).toBe("blob:image-1");

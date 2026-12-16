@@ -88,16 +88,9 @@ export function useBackgroundSlideshow() {
                     });
                 }
             } catch (error) {
+                // A failed read cannot tell us that the library is empty.
+                // Keep the saved mode until we have a successful image count.
                 console.error("Failed to load background images:", error);
-                if (active) {
-                    setImagesLoaded(true);
-                    setConfigState(prev => {
-                        const next = normalizeBackgroundConfigForImageCount(prev, 0);
-                        if (next === prev) return prev;
-                        saveConfig(next);
-                        return next;
-                    });
-                }
             }
         }
 
