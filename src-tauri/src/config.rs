@@ -434,7 +434,7 @@ mod tests {
     fn memory_upgrade_config_defaults_include_event_cooldown() {
         let config = MemoryUpgradeConfig::default();
 
-        assert_eq!(config.event_trigger_enabled, true);
+        assert!(config.event_trigger_enabled);
         assert_eq!(config.event_cooldown_secs, 120);
         assert_eq!(
             config,

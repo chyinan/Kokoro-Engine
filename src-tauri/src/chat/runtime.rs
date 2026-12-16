@@ -1058,6 +1058,21 @@ pub(crate) fn speak_completed_turn(
     });
 }
 
+fn speech_text(text: &str) -> String {
+    let mut text =
+        crate::chat::tags::strip_leaked_tags(&crate::chat::tags::strip_translate_tags(text));
+    for prefix in ["[EMOTION:", "[IMAGE_PROMPT:", "[CUE:", "[TOOL_CALL:"] {
+        while let Some(start) = text.find(prefix) {
+            let end = text[start..]
+                .find(']')
+                .map(|offset| start + offset + 1)
+                .unwrap_or(text.len());
+            text.replace_range(start..end, "");
+        }
+    }
+    text.trim().into()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1656,19 +1671,4 @@ mod tests {
     fn automatic_speech_does_not_read_control_markup() {
         assert_eq!(speech_text("[EMOTION:happy]Hello [TRANSLATE:你好][CUE:wave][IMAGE_PROMPT:sky][TOOL_CALL:clock]"), "Hello");
     }
-}
-
-fn speech_text(text: &str) -> String {
-    let mut text =
-        crate::chat::tags::strip_leaked_tags(&crate::chat::tags::strip_translate_tags(text));
-    for prefix in ["[EMOTION:", "[IMAGE_PROMPT:", "[CUE:", "[TOOL_CALL:"] {
-        while let Some(start) = text.find(prefix) {
-            let end = text[start..]
-                .find(']')
-                .map(|offset| start + offset + 1)
-                .unwrap_or(text.len());
-            text.replace_range(start..end, "");
-        }
-    }
-    text.trim().into()
 }

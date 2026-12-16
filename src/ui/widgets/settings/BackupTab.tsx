@@ -65,8 +65,6 @@ export function BackupTab({
     const [localCharacters, setLocalCharacters] = useState<ReadonlyArray<Pick<CharacterRecord, "id" | "name">>>([]);
     const [characterTargets, setCharacterTargets] = useState<CharacterTargets>({});
 
-    // Mirrors the character picker used by the Bot tab so the dropdown matches the
-    // rest of the settings surface.
     const characterTargetOptions = useMemo(() => [
         { value: NEW_CHARACTER_TARGET, label: t('settings.backup.character_target_new') },
         ...localCharacters.map(local => ({
@@ -75,6 +73,15 @@ export function BackupTab({
         })),
         { value: IGNORE_CHARACTER_TARGET, label: t('settings.backup.character_target_ignore') },
     ], [localCharacters, t]);
+
+    function optionsForCharacter(id: string) {
+        const original = localCharacters.find(local => local.id === id);
+        if (!original) return characterTargetOptions;
+        return [
+            { value: id, label: original.name },
+            ...characterTargetOptions.filter(option => option.value !== id && option.value !== NEW_CHARACTER_TARGET),
+        ];
+    }
 
     const ignoredCharacterCount = useMemo(
         () => Object.values(characterTargets).filter(target => target === IGNORE_CHARACTER_TARGET).length,
@@ -548,7 +555,7 @@ export function BackupTab({
                             )}
                         </div>
 
-                        {/* Character ownership: backups carry the other machine's ids */}
+                        {/* Character ownership */}
                         {importDb && (preview.characters?.length ?? 0) > 0 && (
                             <div className="space-y-3">
                                 <div className="space-y-1">
@@ -568,7 +575,7 @@ export function BackupTab({
                                                 ...prev,
                                                 [character.id]: value,
                                             }))}
-                                            options={characterTargetOptions}
+                                            options={optionsForCharacter(character.id)}
                                         />
                                         <div className="text-xs text-[var(--color-text-muted)] mt-1">
                                             {t('settings.backup.character_data_summary', {

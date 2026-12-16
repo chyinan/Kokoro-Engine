@@ -146,10 +146,7 @@ pub async fn save_tts_config(
 }
 
 fn tts_config_path() -> PathBuf {
-    crate::utils::paths::data_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("com.chyin.kokoro")
-        .join("tts_config.json")
+    crate::utils::paths::app_data_dir().join("tts_config.json")
 }
 
 #[command]

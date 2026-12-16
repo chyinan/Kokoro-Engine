@@ -12,6 +12,24 @@ pub fn data_dir() -> Option<PathBuf> {
     dirs_next::data_dir()
 }
 
+/// Shared root for Kokoro's database and file-backed settings, including isolated debug runs.
+pub(crate) fn app_data_dir() -> PathBuf {
+    data_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("com.chyin.kokoro")
+}
+
+/// The mod manager and the mod:// handler must serve the same directory.
+pub(crate) fn mods_dir() -> PathBuf {
+    #[cfg(debug_assertions)]
+    for path in [PathBuf::from("mods"), PathBuf::from("../mods")] {
+        if path.is_dir() {
+            return path;
+        }
+    }
+    app_data_dir().join("mods")
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

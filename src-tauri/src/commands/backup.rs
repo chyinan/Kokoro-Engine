@@ -1,8 +1,10 @@
 // pattern: Imperative Shell
 
-use crate::ai::context::{
-    acquire_database_operation_read_guard, acquire_database_operation_write_guard, AIOrchestrator,
-};
+mod database_import;
+mod export;
+mod legacy_characters;
+
+use crate::ai::context::{acquire_database_operation_write_guard, AIOrchestrator};
 use crate::bot::{BotConfig, BotRuntimeService, PreparedBotConfigCommit};
 use crate::characters::activation::CommittedCharacterRuntime;
 use crate::characters::catalog::{
@@ -14,31 +16,27 @@ use crate::characters::instance_resource::{
 };
 use crate::characters::{validate_package_content, PackageContentEntry};
 use crate::error::KokoroError;
-use crate::lifecycle::WorkLease;
 use crate::ipc::wire::Response;
+use crate::lifecycle::WorkLease;
 use crate::registry::client::verify_registry_entry_archive;
 use crate::registry::manifest::{RegistryEntry, RegistryIndex, OFFICIAL_REGISTRY_URL};
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use sqlx::sqlite::SqliteConnectOptions;
-use sqlx::{Acquire, Row, SqliteConnection, SqlitePool};
+use sqlx::{Row, SqliteConnection, SqlitePool};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::fs::{File, OpenOptions};
 use std::io::{Cursor, Read, Seek, Write};
 use std::path::{Component, Path, PathBuf};
-use std::str::FromStr;
 use tauri::AppHandle;
 use tauri::Manager;
 use uuid::Uuid;
-use zip::write::SimpleFileOptions;
 
 #[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
 #[cfg(windows)]
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
-
-// pattern: Imperative Shell
 
 const BOT_CONFIG_FILENAME: &str = "bot_config.json";
 const LEGACY_TELEGRAM_CONFIG_FILENAME: &str = "telegram_config.json";
@@ -360,7 +358,7 @@ pub struct ImportPreview {
     pub has_configs: bool,
     pub config_files: Vec<String>,
     pub stats: BackupStats,
-    /// Empty when the backup predates the SQLite character table.
+    /// Includes legacy character profiles reconstructed from the staged backup.
     pub characters: Vec<BackupCharacterSummary>,
 }
 
@@ -411,7 +409,7 @@ pub enum LegacyTelegramConfigSkipReason {
     ExistingTelegramConfig,
 }
 
-#[derive(Debug, Serialize, specta::Type)]
+#[derive(Debug, Default, Serialize, specta::Type)]
 pub struct ImportResult {
     pub imported_memories: i64,
     pub imported_conversations: i64,
@@ -436,9 +434,7 @@ fn app_data_dir(app: &AppHandle) -> Result<PathBuf, KokoroError> {
     // Native acceptance uses the same explicit debug data root as the live DB.
     #[cfg(debug_assertions)]
     if std::env::var_os("KOKORO_TEST_DATA_ROOT").is_some() {
-        return Ok(crate::utils::paths::data_dir()
-            .expect("explicit test data root")
-            .join("com.chyin.kokoro"));
+        return Ok(crate::utils::paths::app_data_dir());
     }
     app.path()
         .app_data_dir()
@@ -475,6 +471,37 @@ pub(crate) fn read_limited_bytes<R: Read>(
         )));
     }
     Ok(bytes)
+}
+
+/// A database can be hundreds of MiB. Stream it through the same bounded
+/// copy during export, import, and preview, including entries with no size hint.
+fn copy_database(mut input: impl Read, output: &mut impl Write) -> Result<(), KokoroError> {
+    let mut limited = input.by_ref().take(MAX_BACKUP_DATABASE_BYTES);
+    std::io::copy(&mut limited, output)?;
+    if input.read(&mut [0])? != 0 {
+        return Err(KokoroError::Validation(format!(
+            "database exceeds decompressed size limit of {MAX_BACKUP_DATABASE_BYTES} bytes"
+        )));
+    }
+    Ok(())
+}
+
+fn extract_database(
+    archive: &mut zip::ZipArchive<File>,
+    destination: &Path,
+) -> Result<bool, KokoroError> {
+    let entry = match archive.by_name("kokoro.db") {
+        Ok(entry) => entry,
+        Err(zip::result::ZipError::FileNotFound) => return Ok(false),
+        Err(error) => {
+            return Err(KokoroError::Validation(format!(
+                "Failed to read DB from ZIP: {error}"
+            )))
+        }
+    };
+    let mut file = File::create_new(destination)?;
+    copy_database(entry, &mut file)?;
+    Ok(true)
 }
 
 /// Exports must never overwrite the database, configuration, or any managed
@@ -558,171 +585,6 @@ fn open_regular_non_redirected_file(path: &Path, label: &str) -> Result<Option<F
         )));
     }
     Ok(Some(file))
-}
-
-struct AtomicExportGuard {
-    temporary: PathBuf,
-    committed: bool,
-}
-
-impl AtomicExportGuard {
-    fn new(temporary: PathBuf) -> Self {
-        Self {
-            temporary,
-            committed: false,
-        }
-    }
-
-    fn disarm(&mut self) {
-        self.committed = true;
-    }
-}
-
-impl Drop for AtomicExportGuard {
-    fn drop(&mut self) {
-        if !self.committed {
-            let _ = fs::remove_file(&self.temporary);
-        }
-    }
-}
-
-fn create_atomic_export_file(path: &Path) -> Result<(AtomicExportGuard, File), KokoroError> {
-    if let Some(parent) = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-    {
-        ensure_non_redirected_parent_chain(parent, parent)?;
-    }
-    let parent = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    let name = path.file_name().ok_or_else(|| {
-        KokoroError::Validation("backup export target has no filename".to_string())
-    })?;
-    let temporary = parent.join(format!(
-        ".{}.{}.tmp",
-        name.to_string_lossy(),
-        Uuid::new_v4()
-    ));
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    configure_no_follow(&mut options);
-    let file = options.open(&temporary).map_err(|error| {
-        KokoroError::Io(format!(
-            "failed to create temporary backup export {}: {error}",
-            temporary.display()
-        ))
-    })?;
-    let metadata = file.metadata().map_err(KokoroError::from)?;
-    if is_filesystem_redirect(&metadata) || !metadata.is_file() {
-        let _ = fs::remove_file(&temporary);
-        return Err(KokoroError::Validation(format!(
-            "temporary backup export is not a regular file: {}",
-            temporary.display()
-        )));
-    }
-    Ok((AtomicExportGuard::new(temporary), file))
-}
-
-fn commit_atomic_export(
-    guard: &mut AtomicExportGuard,
-    file: File,
-    target: &Path,
-) -> Result<(), KokoroError> {
-    file.sync_all().map_err(|error| {
-        KokoroError::Io(format!(
-            "failed to sync temporary backup export {}: {error}",
-            guard.temporary.display()
-        ))
-    })?;
-    crate::config::atomic_replace_file(&guard.temporary, target).map_err(|error| {
-        KokoroError::Io(format!(
-            "failed to atomically replace backup export {}: {error}",
-            target.display()
-        ))
-    })?;
-    guard.disarm();
-    Ok(())
-}
-
-/// A verified, self-consistent copy of the live database taken with `VACUUM INTO`.
-struct DatabaseSnapshot {
-    bytes: Vec<u8>,
-    /// Counted from the snapshot itself, so the numbers the user sees always
-    /// describe the bytes that were archived.
-    stats: BackupStats,
-}
-
-async fn create_consistent_database_snapshot(
-    source: &Path,
-) -> Result<Option<DatabaseSnapshot>, KokoroError> {
-    if open_regular_non_redirected_file(source, "database")?.is_none() {
-        return Ok(None);
-    }
-
-    let parent = source.parent().unwrap_or_else(|| Path::new("."));
-    ensure_non_redirected_parent_chain(parent, parent)?;
-    let file_name = source
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("kokoro.db");
-    let snapshot = parent.join(format!(".{file_name}.{}.snapshot", Uuid::new_v4()));
-
-    let result = async {
-        let url = format!("sqlite://{}", source.to_string_lossy().replace('\\', "/"));
-        let options = SqliteConnectOptions::from_str(&url)
-            .map_err(|error| KokoroError::Internal(format!("invalid database path: {error}")))?;
-        let pool = SqlitePool::connect_with(options)
-            .await
-            .map_err(|error| KokoroError::Database(format!("failed to open database: {error}")))?;
-        let snapshot_sql = snapshot
-            .to_string_lossy()
-            .replace('\\', "/")
-            .replace('\'', "''");
-        sqlx::query(&format!("VACUUM INTO '{snapshot_sql}'"))
-            .execute(&pool)
-            .await
-            .map_err(|error| {
-                KokoroError::Database(format!("failed to create database snapshot: {error}"))
-            })?;
-        pool.close().await;
-
-        let mut snapshot_file =
-            open_regular_non_redirected_file(&snapshot, "database snapshot")?
-                .ok_or_else(|| KokoroError::Io("database snapshot was not created".to_string()))?;
-        let bytes = read_limited_bytes(
-            &mut snapshot_file,
-            MAX_BACKUP_DATABASE_BYTES,
-            "database snapshot",
-        )?;
-        let validation_pool = open_readonly_pool(&snapshot).await?;
-        let integrity: String = sqlx::query_scalar("PRAGMA integrity_check")
-            .fetch_one(&validation_pool)
-            .await
-            .map_err(|error| {
-                KokoroError::Database(format!("failed to validate database snapshot: {error}"))
-            })?;
-        let stats = BackupStats {
-            memories: count_rows(&validation_pool, CountTable::Memories).await,
-            conversations: count_rows(&validation_pool, CountTable::Conversations).await,
-            messages: count_rows(&validation_pool, CountTable::ConversationMessages).await,
-            configs: 0,
-        };
-        validation_pool.close().await;
-        if integrity != "ok" {
-            return Err(KokoroError::Database(format!(
-                "database snapshot integrity check failed: {integrity}"
-            )));
-        }
-        Ok(DatabaseSnapshot { bytes, stats })
-    }
-    .await;
-
-    let _ = fs::remove_file(&snapshot);
-    let _ = fs::remove_file(snapshot.with_extension("snapshot-wal"));
-    let _ = fs::remove_file(snapshot.with_extension("snapshot-shm"));
-    result.map(Some)
 }
 
 fn configure_no_follow(options: &mut OpenOptions) {
@@ -1029,7 +891,6 @@ fn validate_archive_path_uniqueness<R: Read + Seek>(
     Ok(())
 }
 
-/// Validate that a filename from a ZIP entry is safe (no path traversal).
 /// RAII 临时目录守卫：离开作用域时自动删除目录，确保错误路径也能清理
 struct TempDirGuard(std::path::PathBuf);
 
@@ -1046,7 +907,11 @@ impl Drop for TempDirGuard {
 }
 
 fn create_scoped_temp_dir(prefix: &str) -> Result<TempDirGuard, KokoroError> {
-    let path = std::env::temp_dir().join(format!("{prefix}-{}", Uuid::new_v4()));
+    create_scoped_temp_dir_in(&std::env::temp_dir(), prefix)
+}
+
+fn create_scoped_temp_dir_in(parent: &Path, prefix: &str) -> Result<TempDirGuard, KokoroError> {
+    let path = parent.join(format!("{prefix}-{}", Uuid::new_v4()));
     fs::create_dir(&path).map_err(KokoroError::from)?;
     Ok(TempDirGuard(path))
 }
@@ -1742,6 +1607,7 @@ pub(crate) fn stage_character_resources(
 
 #[derive(Debug)]
 struct PreparedCharacterRow {
+    preserve_existing: bool,
     id: String,
     name: String,
     persona: String,
@@ -1888,6 +1754,7 @@ async fn prepare_character_rows(
             }
         };
         prepared.push(PreparedCharacterRow {
+            preserve_existing: false,
             id,
             name: row.try_get("name")?,
             persona: row.try_get("persona")?,
@@ -1918,13 +1785,14 @@ async fn apply_character_rows(
 ) -> Result<i64, KokoroError> {
     let mut restored = 0_i64;
     for row in rows {
-        if conflict_strategy == "overwrite" {
+        let replace = conflict_strategy == "overwrite" && !row.preserve_existing;
+        if replace {
             sqlx::query("DELETE FROM characters WHERE id = ?")
                 .bind(&row.id)
                 .execute(&mut *transaction)
                 .await?;
         }
-        let insert_sql = if conflict_strategy == "overwrite" {
+        let insert_sql = if replace {
             "INSERT INTO characters (id, name, persona, user_nickname, source_format, created_at, updated_at, template_id, template_version, template_snapshot_json, description, avatar_path, greeting, greeting_consumed_at, greeting_message_id, example_dialogue, runtime_profile_json, user_modified_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
         } else {
             "INSERT OR IGNORE INTO characters (id, name, persona, user_nickname, source_format, created_at, updated_at, template_id, template_version, template_snapshot_json, description, avatar_path, greeting, greeting_consumed_at, greeting_message_id, example_dialogue, runtime_profile_json, user_modified_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
@@ -2263,8 +2131,10 @@ async fn apply_import_character_merges(
     merges: &[CharacterMerge],
 ) -> Result<Vec<(String, u64)>, KokoroError> {
     let mut remapped = Vec::new();
-    let has_failure_metadata = !merges.is_empty()
-        && import_table_exists(connection, "conversations").await?
+    if merges.is_empty() {
+        return Ok(remapped);
+    }
+    let has_failure_metadata = import_table_exists(connection, "conversations").await?
         && prepare_import_message_metadata(connection, merges).await?;
     if has_failure_metadata {
         // Finish validation against the original owners for every merge before
@@ -2292,13 +2162,10 @@ async fn apply_import_character_merges(
             .execute(&mut *connection)
             .await?;
         }
-    }
-    for merge in merges {
-        let imported_id = merge.imported_id.trim();
-        let target_id = merge.target_id.trim();
-        // Validate ownership against the source conversation before remapping it.
-        // Malformed or foreign diagnostics must not gain retry authority.
-        if has_failure_metadata {
+        // Keep the original conversation owners until all diagnostics are routed.
+        for merge in merges {
+            let imported_id = merge.imported_id.trim();
+            let target_id = merge.target_id.trim();
             sqlx::query(
                 "UPDATE import_db.conversation_messages AS message \
                  SET metadata = json_set(metadata, '$.event.character_id', ?) \
@@ -2319,27 +2186,45 @@ async fn apply_import_character_merges(
             .execute(&mut *connection)
             .await?;
         }
-        for table in IMPORT_CHARACTER_SCOPED_TABLES {
-            let exists: Option<String> = sqlx::query_scalar(
-                "SELECT name FROM import_db.sqlite_master WHERE type = 'table' AND name = ?",
-            )
-            .bind(table)
-            .fetch_optional(&mut *connection)
-            .await?;
-            if exists.is_none() {
-                continue;
-            }
+    }
 
-            let result = sqlx::query(&format!(
-                "UPDATE import_db.{table} SET character_id = ? WHERE character_id = ?"
-            ))
-            .bind(target_id)
-            .bind(imported_id)
-            .execute(&mut *connection)
-            .await?;
-            if result.rows_affected() > 0 {
-                remapped.push((format!("{table}:{imported_id}"), result.rows_affected()));
-            }
+    // Targets refer to local instances. Update each table once so A→B, B→C
+    // and swaps always use the original backup owner, regardless of plan order.
+    let routes = serde_json::to_string(
+        &merges
+            .iter()
+            .map(|merge| (merge.imported_id.trim(), merge.target_id.trim()))
+            .collect::<HashMap<_, _>>(),
+    )?;
+    for table in IMPORT_CHARACTER_SCOPED_TABLES {
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM import_db.sqlite_master WHERE type = 'table' AND name = ?)",
+        )
+        .bind(table)
+        .fetch_one(&mut *connection)
+        .await?;
+        if !exists {
+            continue;
+        }
+        let counts = sqlx::query_as::<_, (String, i64)>(&format!(
+            "SELECT character_id, COUNT(*) FROM import_db.{table} \
+             WHERE character_id IN (SELECT key FROM json_each(?)) GROUP BY character_id"
+        ))
+        .bind(&routes)
+        .fetch_all(&mut *connection)
+        .await?;
+        if counts.is_empty() {
+            continue;
+        }
+        sqlx::query(&format!(
+            "UPDATE import_db.{table} AS source SET character_id = route.value \
+             FROM json_each(?) AS route WHERE source.character_id = route.key"
+        ))
+        .bind(&routes)
+        .execute(&mut *connection)
+        .await?;
+        for (imported_id, count) in counts {
+            remapped.push((format!("{table}:{imported_id}"), count as u64));
         }
     }
     Ok(remapped)
@@ -2916,10 +2801,8 @@ const MEMORY_INSERT_SKIP_SQL: &str = "INSERT OR IGNORE INTO memories \
 /// reference them.
 ///
 /// A memory is only reachable through its owner: the memory panel lists them per
-/// character and retrieval filters by `character_id`. Rows left without an owner
-/// — an imported pre-character-era backup, a character id the local database
-/// never had — are therefore unreachable garbage, and are removed instead of
-/// being reported to the user.
+/// character and retrieval filters by `character_id`. Legacy owners have
+/// already been recovered in the staging database by this point.
 async fn purge_orphaned_memories(
     transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
 ) -> Result<i64, KokoroError> {
@@ -3091,10 +2974,7 @@ async fn open_readonly_pool(path: &Path) -> Result<SqlitePool, KokoroError> {
             path.display()
         )));
     }
-    let url = format!("sqlite://{}", path.to_string_lossy().replace('\\', "/"));
-    let options = SqliteConnectOptions::from_str(&url)
-        .map_err(|e| KokoroError::Internal(format!("Invalid DB path: {}", e)))?
-        .read_only(true);
+    let options = SqliteConnectOptions::new().filename(path).read_only(true);
     SqlitePool::connect_with(options)
         .await
         .map_err(|e| KokoroError::Database(format!("Failed to open DB: {}", e)))
@@ -3124,163 +3004,17 @@ async fn resolve_import_pool(
     open_import_pool_without_orchestrator(app_data).await
 }
 
-/// 受限的表名枚举，防止 count_rows 被传入任意字符串
-enum CountTable {
-    Memories,
-    Conversations,
-    ConversationMessages,
-}
-
-impl CountTable {
-    fn as_sql(&self) -> &'static str {
-        match self {
-            CountTable::Memories => "SELECT COUNT(*) as cnt FROM memories",
-            CountTable::Conversations => "SELECT COUNT(*) as cnt FROM conversations",
-            CountTable::ConversationMessages => "SELECT COUNT(*) as cnt FROM conversation_messages",
-        }
+// An older archive can omit some tables. Keep the previous zero count for those.
+async fn gather_stats(pool: &SqlitePool) -> BackupStats {
+    async fn count(pool: &SqlitePool, sql: &'static str) -> i64 {
+        sqlx::query_scalar(sql).fetch_one(pool).await.unwrap_or(0)
     }
-}
-
-/// Count rows in a table via sqlx. Returns 0 on any error.
-async fn count_rows(pool: &SqlitePool, table: CountTable) -> i64 {
-    sqlx::query(table.as_sql())
-        .fetch_one(pool)
-        .await
-        .and_then(|row| row.try_get::<i64, _>("cnt"))
-        .unwrap_or(0)
-}
-
-async fn gather_stats(path: &Path) -> BackupStats {
-    if !matches!(
-        open_regular_non_redirected_file(path, "database"),
-        Ok(Some(_))
-    ) {
-        return BackupStats {
-            memories: 0,
-            conversations: 0,
-            messages: 0,
-            configs: 0,
-        };
-    }
-    let pool = match open_readonly_pool(path).await {
-        Ok(p) => p,
-        Err(_) => {
-            return BackupStats {
-                memories: 0,
-                conversations: 0,
-                messages: 0,
-                configs: 0,
-            }
-        }
-    };
-    let memories = count_rows(&pool, CountTable::Memories).await;
-    let conversations = count_rows(&pool, CountTable::Conversations).await;
-    let messages = count_rows(&pool, CountTable::ConversationMessages).await;
-    pool.close().await;
     BackupStats {
-        memories,
-        conversations,
-        messages,
+        memories: count(pool, "SELECT COUNT(*) FROM memories").await,
+        conversations: count(pool, "SELECT COUNT(*) FROM conversations").await,
+        messages: count(pool, "SELECT COUNT(*) FROM conversation_messages").await,
         configs: 0,
     }
-}
-
-async fn write_character_resources<W: Write + Seek>(
-    zip: &mut zip::ZipWriter<W>,
-    options: SimpleFileOptions,
-    app_data: &Path,
-    database: &Path,
-) -> Result<(), KokoroError> {
-    if open_regular_non_redirected_file(database, "database")?.is_none() {
-        return Ok(());
-    }
-    let pool = open_readonly_pool(database).await?;
-    let references = load_template_references(&pool).await?;
-    let instance_avatars = sqlx::query(
-        "SELECT id, avatar_path FROM characters \
-         WHERE avatar_path LIKE 'character-instance-resource://%/avatar.png'",
-    )
-    .fetch_all(&pool)
-    .await?;
-    pool.close().await;
-    let resolver = LocalCatalogPackageResolver::new(app_data.join("characters"));
-    for (template_id, template_version) in references {
-        let package = resolver
-            .resolve_exact(&template_id, &template_version)
-            .map_err(KokoroError::Validation)?
-            .ok_or_else(|| {
-                KokoroError::Validation(format!(
-                    "character package {template_id}@{template_version} is not installed"
-                ))
-            })?;
-        let mut entries =
-            package_directory_entries(&package.package_dir).map_err(KokoroError::Validation)?;
-        entries.sort_by(|left, right| left.path.cmp(&right.path));
-        for entry in entries.into_iter().filter(|entry| !entry.is_directory) {
-            let source = package.package_dir.join(&entry.path);
-            let archive_path = format!(
-                "character-resources/{}/{}/{}",
-                template_id,
-                template_version,
-                entry.path.to_string_lossy().replace('\\', "/")
-            );
-            zip.start_file(&archive_path, options)
-                .map_err(|error| KokoroError::Internal(format!("ZIP error: {error}")))?;
-            ensure_non_redirected_parent_chain(
-                &package.package_dir,
-                source.parent().unwrap_or(&package.package_dir),
-            )?;
-            let mut input = open_regular_non_redirected_file(&source, "character resource")?
-                .ok_or_else(|| {
-                    KokoroError::Validation(format!(
-                        "character resource disappeared during export: {}",
-                        source.display()
-                    ))
-                })?;
-            std::io::copy(&mut input, zip).map_err(KokoroError::from)?;
-        }
-    }
-    for row in instance_avatars {
-        let instance_id: String = row.try_get("id")?;
-        let reference: String = row.try_get("avatar_path")?;
-        if parse_instance_avatar_reference(&reference) != Some(instance_id.as_str()) {
-            return Err(KokoroError::Validation(format!(
-                "invalid managed avatar reference for character {instance_id}"
-            )));
-        }
-        resolver
-            .resolve_instance_avatar(&instance_id)
-            .map_err(KokoroError::Validation)?
-            .ok_or_else(|| {
-                KokoroError::Validation(format!(
-                    "managed avatar resource for character {instance_id} is missing"
-                ))
-            })?;
-        let source = app_data
-            .join("character-instance-resources")
-            .join(&instance_id)
-            .join("avatar.png");
-        zip.start_file(
-            format!("character-instance-resources/{instance_id}/avatar.png"),
-            options,
-        )
-        .map_err(|error| KokoroError::Internal(format!("ZIP error: {error}")))?;
-        ensure_non_redirected_parent_chain(
-            app_data,
-            source.parent().ok_or_else(|| {
-                KokoroError::Validation("managed avatar source has no parent".to_string())
-            })?,
-        )?;
-        let mut input = open_regular_non_redirected_file(&source, "managed avatar resource")?
-            .ok_or_else(|| {
-                KokoroError::Validation(format!(
-                    "managed avatar resource disappeared during export: {}",
-                    source.display()
-                ))
-            })?;
-        std::io::copy(&mut input, zip).map_err(KokoroError::from)?;
-    }
-    Ok(())
 }
 
 fn is_backup_secret_key(key: &str) -> bool {
@@ -3462,7 +3196,13 @@ async fn replace_import_configs(
     runtime: &BotRuntimeService,
     configs: Vec<(String, String)>,
     strategy: ConflictStrategy,
-) -> Result<(ConfigReplacementGuard, Option<LegacyTelegramConfigSkipReason>), KokoroError> {
+) -> Result<
+    (
+        ConfigReplacementGuard,
+        Option<LegacyTelegramConfigSkipReason>,
+    ),
+    KokoroError,
+> {
     let skip = strategy == ConflictStrategy::Skip;
     let mut bot_config = None;
     let mut legacy_telegram = None;
@@ -3514,7 +3254,10 @@ async fn replace_import_configs(
 
 // ── Commands ─────────────────────────────────────────
 
-pub(super) fn admit_backup_operation(app: &AppHandle, name: &str) -> Result<WorkLease, KokoroError> {
+pub(super) fn admit_backup_operation(
+    app: &AppHandle,
+    name: &str,
+) -> Result<WorkLease, KokoroError> {
     crate::ipc::admit_operation(app, "backup", name)
 }
 
@@ -3527,168 +3270,28 @@ pub async fn export_data(
     options: Option<ExportOptions>,
 ) -> Result<Response<ExportResult>, KokoroError> {
     let _export = admit_backup_operation(&app, "manual-export")?;
-    let _database_operation_guard = acquire_database_operation_read_guard().await;
     let app_data = app_data_dir(&app)?;
-    ensure_non_redirected_parent_chain(&app_data, &app_data)?;
-    let db = db_path(&app_data);
-
-    let out_path = PathBuf::from(&export_path);
-    validate_export_target(&app_data, &out_path)?;
-    let (mut export_guard, file) = create_atomic_export_file(&out_path)?;
-    let mut zip = zip::ZipWriter::new(file);
-    let zip_options =
-        SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
-
-    // 1. Snapshot the database first: the archived bytes are the source of truth
-    // for both the archive and the counts reported back to the user.
-    let snapshot = create_consistent_database_snapshot(&db).await?;
-    let mut stats = snapshot
-        .as_ref()
-        .map(|snapshot| snapshot.stats.clone())
-        .unwrap_or_default();
-    let mut config_count: usize = 0;
-
-    // 2. manifest.json
-    let options_value = options.unwrap_or_default();
-    let manifest = BackupManifest {
-        version: BACKUP_FORMAT_VERSION.to_string(),
-        created_at: chrono::Utc::now().to_rfc3339(),
-        app_version: env!("CARGO_PKG_VERSION").to_string(),
-        includes_character_resources: options_value.include_character_resources,
-    };
-    let manifest_json = serde_json::to_string_pretty(&manifest)
-        .map_err(|e| KokoroError::Internal(format!("Serialize error: {}", e)))?;
-    zip.start_file("manifest.json", zip_options)
-        .map_err(|e| KokoroError::Internal(format!("ZIP error: {}", e)))?;
-    zip.write_all(manifest_json.as_bytes())
-        .map_err(KokoroError::from)?;
-
-    // 3. kokoro.db — the consistent SQLite snapshot created above.
-    if let Some(snapshot) = snapshot {
-        zip.start_file("kokoro.db", zip_options)
-            .map_err(|e| KokoroError::Internal(format!("ZIP error: {}", e)))?;
-        zip.write_all(&snapshot.bytes).map_err(KokoroError::from)?;
-    }
-
-    // 4. Optional character packages. Character rows themselves are already in SQLite.
-    if options_value.include_character_resources {
-        write_character_resources(&mut zip, zip_options, &app_data, &db).await?;
-    }
-
-    // 5. configs/
-    for name in CONFIG_FILES {
-        let cfg_path = app_data.join(name);
-        if let Some(mut input) = open_regular_non_redirected_file(&cfg_path, "config")? {
-            let content = String::from_utf8(read_limited_bytes(
-                &mut input,
-                MAX_BACKUP_CONFIG_BYTES,
-                "config",
-            )?)
-            .map_err(|error| KokoroError::Validation(format!("config is not UTF-8: {error}")))?;
-            let content = sanitize_backup_config(&content, name)?;
-            let entry = format!("configs/{}", name);
-            zip.start_file(&entry, zip_options)
-                .map_err(|e| KokoroError::Internal(format!("ZIP error: {}", e)))?;
-            zip.write_all(content.as_bytes())
-                .map_err(KokoroError::from)?;
-            config_count += 1;
-        }
-    }
-
-    let file = zip
-        .finish()
-        .map_err(|e| KokoroError::Internal(format!("ZIP finish error: {}", e)))?;
-    commit_atomic_export(&mut export_guard, file, &out_path)?;
-
-    let size_bytes = fs::metadata(&out_path).map(|m| m.len()).unwrap_or(0);
-    stats.configs = config_count;
-
+    let result = export::write_backup(
+        &app_data,
+        Path::new(&export_path),
+        options.unwrap_or_default(),
+    )
+    .await?;
     tracing::info!(
         target: "backup",
         "[Backup] Exported to {} ({} bytes, {} memories, {} conversations, {} configs)",
-        export_path, size_bytes, stats.memories, stats.conversations, stats.configs
+        export_path, result.size_bytes, result.stats.memories, result.stats.conversations, result.stats.configs
     );
-
-    Ok(Response(ExportResult {
-        path: export_path,
-        size_bytes,
-        stats,
-    }))
+    Ok(Response(result))
 }
 
-/// 核心导出逻辑，供自动备份模块复用（不需要 AppHandle）
+/// Automatic backups use the same writer as manual data-only exports.
 pub async fn export_data_to_path(
     app_data: &Path,
     out_path: &Path,
     _characters_json: Option<String>,
 ) -> Result<ExportResult, KokoroError> {
-    let _database_operation_guard = acquire_database_operation_read_guard().await;
-    ensure_non_redirected_parent_chain(app_data, app_data)?;
-    let db = db_path(app_data);
-
-    validate_export_target(app_data, out_path)?;
-    let (mut export_guard, file) = create_atomic_export_file(out_path)?;
-    let mut zip = zip::ZipWriter::new(file);
-    let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
-
-    let snapshot = create_consistent_database_snapshot(&db).await?;
-    let mut stats = snapshot
-        .as_ref()
-        .map(|snapshot| snapshot.stats.clone())
-        .unwrap_or_default();
-    let mut config_count: usize = 0;
-
-    let manifest = BackupManifest {
-        version: BACKUP_FORMAT_VERSION.to_string(),
-        created_at: chrono::Utc::now().to_rfc3339(),
-        app_version: env!("CARGO_PKG_VERSION").to_string(),
-        includes_character_resources: false,
-    };
-    let manifest_json = serde_json::to_string_pretty(&manifest)
-        .map_err(|e| KokoroError::Internal(format!("Serialize error: {}", e)))?;
-    zip.start_file("manifest.json", options)
-        .map_err(|e| KokoroError::Internal(format!("ZIP error: {}", e)))?;
-    zip.write_all(manifest_json.as_bytes())
-        .map_err(KokoroError::from)?;
-
-    if let Some(snapshot) = snapshot {
-        zip.start_file("kokoro.db", options)
-            .map_err(|e| KokoroError::Internal(format!("ZIP error: {}", e)))?;
-        zip.write_all(&snapshot.bytes).map_err(KokoroError::from)?;
-    }
-
-    for name in CONFIG_FILES {
-        let cfg_path = app_data.join(name);
-        if let Some(mut input) = open_regular_non_redirected_file(&cfg_path, "config")? {
-            let content = String::from_utf8(read_limited_bytes(
-                &mut input,
-                MAX_BACKUP_CONFIG_BYTES,
-                "config",
-            )?)
-            .map_err(|error| KokoroError::Validation(format!("config is not UTF-8: {error}")))?;
-            let content = sanitize_backup_config(&content, name)?;
-            let entry = format!("configs/{}", name);
-            zip.start_file(&entry, options)
-                .map_err(|e| KokoroError::Internal(format!("ZIP error: {}", e)))?;
-            zip.write_all(content.as_bytes())
-                .map_err(KokoroError::from)?;
-            config_count += 1;
-        }
-    }
-
-    let file = zip
-        .finish()
-        .map_err(|e| KokoroError::Internal(format!("ZIP finish error: {}", e)))?;
-    commit_atomic_export(&mut export_guard, file, out_path)?;
-
-    let size_bytes = fs::metadata(out_path).map(|m| m.len()).unwrap_or(0);
-    stats.configs = config_count;
-
-    Ok(ExportResult {
-        path: out_path.to_string_lossy().to_string(),
-        size_bytes,
-        stats,
-    })
+    export::write_backup(app_data, out_path, ExportOptions::default()).await
 }
 
 #[tauri::command]
@@ -3698,8 +3301,11 @@ pub async fn preview_import(
     file_path: String,
 ) -> Result<Response<ImportPreview>, KokoroError> {
     let _preview = admit_backup_operation(&app, "preview-import")?;
-    let path = PathBuf::from(&file_path);
-    let file = fs::File::open(&path).map_err(KokoroError::from)?;
+    preview_backup(Path::new(&file_path)).await.map(Response)
+}
+
+async fn preview_backup(path: &Path) -> Result<ImportPreview, KokoroError> {
+    let file = fs::File::open(path).map_err(KokoroError::from)?;
     let mut archive = zip::ZipArchive::new(file)
         .map_err(|e| KokoroError::Internal(format!("Invalid ZIP archive: {}", e)))?;
     validate_archive_path_uniqueness(&mut archive)?;
@@ -3719,8 +3325,6 @@ pub async fn preview_import(
             .map_err(|e| KokoroError::Internal(format!("Invalid manifest: {}", e)))?
     };
 
-    let has_database = archive.by_name("kokoro.db").is_ok();
-
     // Collect config file names
     let mut config_files: Vec<String> = Vec::new();
     for i in 0..archive.len() {
@@ -3736,86 +3340,75 @@ pub async fn preview_import(
     }
     let has_configs = !config_files.is_empty();
 
-    // If DB present, extract to temp and count rows
-    let (stats, characters) = if has_database {
-        let tmp_guard = create_scoped_temp_dir("kokoro_import_preview")?;
-        let tmp_dir_path = tmp_guard.path();
-        let tmp_db = tmp_dir_path.join("preview.db");
-
-        {
-            let mut entry = archive
-                .by_name("kokoro.db")
-                .map_err(|e| KokoroError::Internal(format!("Failed to read DB from ZIP: {}", e)))?;
-            let bytes = read_limited_bytes(&mut entry, MAX_BACKUP_DATABASE_BYTES, "database")?;
-            let mut out = fs::File::create(&tmp_db).map_err(KokoroError::from)?;
-            out.write_all(&bytes).map_err(KokoroError::from)?;
-        }
-
-        let stats = gather_stats(&tmp_db).await;
-        let characters = read_backup_characters(&tmp_db).await;
-        (stats, characters)
+    let directory = create_scoped_temp_dir("kokoro_import_preview")?;
+    let database = directory.path().join("preview.db");
+    let has_database = extract_database(&mut archive, &database)?;
+    let (mut stats, characters) = if has_database {
+        legacy_characters::prepare(&database, path).await?;
+        let pool = open_readonly_pool(&database).await?;
+        let stats = gather_stats(&pool).await;
+        let characters = read_backup_characters(&pool).await;
+        pool.close().await;
+        (stats, characters?)
     } else {
-        (
-            BackupStats {
-                memories: 0,
-                conversations: 0,
-                messages: 0,
-                configs: 0,
-            },
-            Vec::new(),
-        )
+        (BackupStats::default(), Vec::new())
     };
+    stats.configs = config_files.len();
 
-    Ok(Response(ImportPreview {
+    Ok(ImportPreview {
         manifest,
         has_database,
         has_configs,
         config_files,
         stats,
         characters,
-    }))
+    })
 }
 
 /// List the character instances stored in a backup database, with the amount of
 /// data each of them owns. Backups written before characters moved into SQLite
 /// have no `characters` table and yield an empty list, which the import treats as
 /// "nothing to map".
-async fn read_backup_characters(path: &Path) -> Vec<BackupCharacterSummary> {
-    let Ok(pool) = open_readonly_pool(path).await else {
-        return Vec::new();
-    };
-    let characters = async {
-        if !table_exists(&pool, "characters").await? {
-            return Ok(Vec::new());
-        }
-        let rows = sqlx::query(
-            "SELECT character.id AS id, character.name AS name, \
-                    (SELECT COUNT(*) FROM memories memory WHERE memory.character_id = character.id) AS memory_count, \
-                    (SELECT COUNT(*) FROM conversations conversation WHERE conversation.character_id = character.id) AS conversation_count \
-             FROM characters character ORDER BY character.name COLLATE NOCASE ASC, character.id ASC",
+async fn read_backup_characters(
+    pool: &SqlitePool,
+) -> Result<Vec<BackupCharacterSummary>, KokoroError> {
+    if !table_exists(pool, "characters").await? {
+        return Ok(Vec::new());
+    }
+    // Some older archives only store character instances, without either
+    // optional history table. Query their counts only when the owner column exists.
+    let mut counts = Vec::new();
+    for table in ["memories", "conversations"] {
+        let owned: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?) WHERE name = 'character_id')",
         )
-        .fetch_all(&pool)
+        .bind(table)
+        .fetch_one(pool)
         .await?;
-        let mut summaries = Vec::with_capacity(rows.len());
-        for row in rows {
-            summaries.push(BackupCharacterSummary {
-                id: row.get::<String, _>("id"),
-                name: row.get::<String, _>("name"),
-                memory_count: row.get::<i64, _>("memory_count"),
-                conversation_count: row.get::<i64, _>("conversation_count"),
-            });
-        }
-        Ok::<_, sqlx::Error>(summaries)
+        counts.push(if owned {
+            format!("(SELECT COUNT(*) FROM {table} data WHERE data.character_id = character.id)")
+        } else {
+            "0".to_string()
+        });
     }
-    .await;
-    pool.close().await;
-    match characters {
-        Ok(summaries) => summaries,
-        Err(error) => {
-            tracing::warn!(target: "backup", "[Backup] Failed to read backup characters: {error}");
-            Vec::new()
-        }
-    }
+    let rows = sqlx::query_as::<_, (String, String, i64, i64)>(&format!(
+        "SELECT character.id, character.name, {}, {} \
+         FROM characters character ORDER BY character.name COLLATE NOCASE ASC, character.id ASC",
+        counts[0], counts[1]
+    ))
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(
+            |(id, name, memory_count, conversation_count)| BackupCharacterSummary {
+                id,
+                name,
+                memory_count,
+                conversation_count,
+            },
+        )
+        .collect())
 }
 
 async fn table_exists(pool: &SqlitePool, table: &str) -> Result<bool, sqlx::Error> {
@@ -3876,25 +3469,15 @@ async fn import_backup(
     } else {
         StagedCharacterResources::default()
     };
-    let mut has_db = false;
-
-    {
-        let file = fs::File::open(file_path).map_err(KokoroError::from)?;
+    let tmp_db = tmp_dir.join("import.db");
+    let has_db = if options.import_database {
+        let file = fs::File::open(file_path)?;
         let mut archive = zip::ZipArchive::new(file)
-            .map_err(|e| KokoroError::Internal(format!("Invalid ZIP archive: {}", e)))?;
-
-        // Extract DB if requested — always to a temp file to avoid clobbering the live DB
-        if options.import_database && archive.by_name("kokoro.db").is_ok() {
-            has_db = true;
-            let mut entry = archive
-                .by_name("kokoro.db")
-                .map_err(|e| KokoroError::Internal(format!("Failed to read DB: {}", e)))?;
-            let bytes = read_limited_bytes(&mut entry, MAX_BACKUP_DATABASE_BYTES, "database")?;
-            let mut out = fs::File::create(tmp_dir.join("import.db")).map_err(KokoroError::from)?;
-            out.write_all(&bytes).map_err(KokoroError::from)?;
-        }
-    }
-    // archive is dropped here — safe to .await below
+            .map_err(|error| KokoroError::Internal(format!("Invalid ZIP archive: {error}")))?;
+        extract_database(&mut archive, &tmp_db)?
+    } else {
+        false
+    };
     let extracted_configs: Vec<(String, String)> = staged_configs
         .into_iter()
         .filter(|(filename, _)| should_import_config(filename, options.import_database, has_db))
@@ -3912,8 +3495,9 @@ async fn import_backup(
     } else {
         ResourcePromotionGuard::empty()
     };
-    let (mut prepared_characters, import_has_characters) = if has_db {
-        let source_pool = open_readonly_pool(&tmp_dir.join("import.db")).await?;
+    let (prepared_characters, import_has_characters) = if has_db {
+        let placeholders = legacy_characters::prepare(&tmp_db, file_path).await?;
+        let source_pool = open_readonly_pool(&tmp_db).await?;
         let catalog_root = app_data.join("characters");
         let local_resolver = LocalCatalogPackageResolver::new(catalog_root.clone());
         let official_resolver = OfficialRegistryPackageResolver::new(catalog_root);
@@ -3930,30 +3514,17 @@ async fn import_backup(
                     .map_err(KokoroError::Validation)?;
             }
         }
-        let rows = prepare_character_rows(&source_pool, &official_resolver).await?;
-        let import_has_characters = table_exists(&source_pool, "characters")
-            .await
-            .unwrap_or(false);
+        let mut rows = prepare_character_rows(&source_pool, &official_resolver).await?;
+        for row in &mut rows {
+            row.preserve_existing = placeholders.contains(&row.id);
+        }
+        let import_has_characters = table_exists(&source_pool, "characters").await?;
         source_pool.close().await;
         (rows, import_has_characters)
     } else {
         (Vec::new(), false)
     };
 
-    // Phase 2: Async DB operations
-    let mut result = ImportResult {
-        imported_memories: 0,
-        imported_conversations: 0,
-        imported_configs: 0,
-        imported_characters: 0,
-        merged_characters: 0,
-        ignored_characters: 0,
-        // Kept only for wire compatibility with old frontends; SQLite is authoritative.
-        characters_json: None,
-        skipped_memories: 0,
-        legacy_telegram_config_skip_reason: None,
-        debug_log: Vec::new(),
-    };
     let (mut config_replacement, legacy_telegram_config_skip_reason) = replace_import_configs(
         app_data,
         runtime,
@@ -3961,491 +3532,23 @@ async fn import_backup(
         options.conflict_strategy,
     )
     .await?;
-    result.imported_configs = config_replacement.imported_count();
-    result.legacy_telegram_config_skip_reason = legacy_telegram_config_skip_reason;
+    let mut result = ImportResult {
+        imported_configs: config_replacement.imported_count(),
+        legacy_telegram_config_skip_reason,
+        ..ImportResult::default()
+    };
 
     if has_db {
         let import_pool = resolve_import_pool(app, app_data).await?;
-        let tmp_db = tmp_dir.join("import.db");
-        // 必须用同一个连接：ATTACH DATABASE 是连接级别的操作
-        let mut conn = import_pool.acquire().await.map_err(|e| {
-            KokoroError::Database(format!("Failed to acquire DB connection: {}", e))
-        })?;
-
-        let attach_path = tmp_db.to_string_lossy().replace('\\', "/");
-        tracing::info!(target: "backup", "[Backup] Attaching import DB from: {}", attach_path);
-        // 使用参数绑定防止 SQL 注入
-        sqlx::query("ATTACH DATABASE ? AS import_db")
-            .bind(&attach_path)
-            .execute(&mut *conn)
-            .await
-            .map_err(|e| KokoroError::Database(format!("ATTACH failed: {}", e)))?;
-
-        // The archive must actually contain a Kokoro database before any live row
-        // is touched; an unrelated SQLite file would otherwise fail deep inside
-        // the column normalization below.
-        if !import_table_exists(&mut conn, "memories").await? {
-            return Err(KokoroError::Validation(
-                "backup database does not contain a memories table".to_string(),
-            ));
-        }
-
-        // 验证 ATTACH 成功，能读到数据
-        let import_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM import_db.memories")
-            .fetch_one(&mut *conn)
-            .await
-            .map_err(|e| {
-                KokoroError::Database(format!("Failed to count import_db.memories: {}", e))
-            })?;
-        tracing::info!(target: "backup", "[Backup] import_db.memories count: {}", import_count);
-        result
-            .debug_log
-            .push(format!("import_db.memories count: {}", import_count));
-
-        let import_memory_columns: Vec<String> =
-            sqlx::query("PRAGMA import_db.table_info(memories)")
-                .fetch_all(&mut *conn)
-                .await
-                .unwrap_or_default()
-                .into_iter()
-                .map(|row| row.get::<String, _>("name"))
-                .collect();
-        let memory_column_defaults = [
-            ("updated_at", "INTEGER NOT NULL DEFAULT 0"),
-            ("character_id", "TEXT NOT NULL DEFAULT 'default'"),
-            ("tier", "TEXT NOT NULL DEFAULT 'ephemeral'"),
-            ("consolidated_from", "TEXT"),
-            ("memory_type", "TEXT NOT NULL DEFAULT 'legacy_fact'"),
-            ("entity_key", "TEXT"),
-            ("status", "TEXT NOT NULL DEFAULT 'active'"),
-            ("confidence", "REAL NOT NULL DEFAULT 0.6"),
-            ("first_seen_at", "INTEGER NOT NULL DEFAULT 0"),
-            ("last_seen_at", "INTEGER NOT NULL DEFAULT 0"),
-            ("evidence_count", "INTEGER NOT NULL DEFAULT 1"),
-            ("source_kind", "TEXT NOT NULL DEFAULT 'legacy'"),
-            ("source_refs", "TEXT NOT NULL DEFAULT '[]'"),
-            ("supersedes", "TEXT"),
-            ("canonical_hash", "TEXT"),
-            ("last_dreamed_at", "INTEGER"),
-        ];
-        for (column, definition) in memory_column_defaults {
-            if !import_memory_columns
-                .iter()
-                .any(|existing| existing == column)
-            {
-                let sql =
-                    format!("ALTER TABLE import_db.memories ADD COLUMN {column} {definition}");
-                sqlx::query(&sql).execute(&mut *conn).await.map_err(|e| {
-                    KokoroError::Database(format!(
-                        "Failed to normalize import memory column {column}: {e}"
-                    ))
-                })?;
-            }
-        }
-        sqlx::query(
-            "UPDATE import_db.memories \
-             SET first_seen_at = CASE WHEN first_seen_at = 0 THEN created_at ELSE first_seen_at END, \
-                 last_seen_at = CASE \
-                    WHEN last_seen_at = 0 AND updated_at > created_at THEN updated_at \
-                    WHEN last_seen_at = 0 THEN created_at \
-                    ELSE last_seen_at \
-                 END, \
-                 canonical_hash = CASE \
-                    WHEN canonical_hash IS NULL OR canonical_hash = '' THEN lower(trim(content)) \
-                    ELSE canonical_hash \
-                 END",
-        )
-        .execute(&mut *conn)
-        .await
-        .ok();
-        sqlx::query(
-            "UPDATE import_db.memories \
-             SET memory_type = CASE \
-                    WHEN substr(content, 1, 6) = '[type:' AND instr(content, ']') > 0 THEN \
-                        CASE \
-                            WHEN instr(content, '|') > 0 AND instr(content, '|') < instr(content, ']') THEN substr(content, 7, instr(content, '|') - 7) \
-                            ELSE substr(content, 7, instr(content, ']') - 7) \
-                        END \
-                    ELSE memory_type \
-                 END, \
-                 entity_key = CASE \
-                    WHEN instr(content, '|key:') > 0 AND instr(content, ']') > instr(content, '|key:') THEN \
-                        substr(content, instr(content, '|key:') + 5, instr(content, ']') - (instr(content, '|key:') + 5)) \
-                    ELSE entity_key \
-                 END \
-             WHERE substr(content, 1, 6) = '[type:'",
-        )
-        .execute(&mut *conn)
-        .await
-        .ok();
-
-        // Normalize the additive proposal revision column before copying any
-        // dream tables. Older backups do not have it; such proposals retain
-        // the empty default and are rejected safely by the approval path.
-        let import_proposal_exists: Option<String> = sqlx::query_scalar(
-            "SELECT name FROM import_db.sqlite_master WHERE type = 'table' AND name = 'memory_dream_proposals'",
-        )
-        .fetch_optional(&mut *conn)
-        .await?;
-        if import_proposal_exists.is_some() {
-            let proposal_columns: Vec<String> =
-                sqlx::query("PRAGMA import_db.table_info(memory_dream_proposals)")
-                    .fetch_all(&mut *conn)
-                    .await?
-                    .into_iter()
-                    .map(|row| row.get::<String, _>("name"))
-                    .collect();
-            if !proposal_columns
-                .iter()
-                .any(|column| column == "source_memory_versions")
-            {
-                sqlx::query(
-                    "ALTER TABLE import_db.memory_dream_proposals \
-                     ADD COLUMN source_memory_versions TEXT NOT NULL DEFAULT '[]'",
-                )
-                .execute(&mut *conn)
-                .await
-                .map_err(|error| {
-                    KokoroError::Database(format!(
-                        "Failed to normalize import proposal revision column: {error}"
-                    ))
-                })?;
-            }
-        }
-
-        // 打印备份里实际的 character_id 分布
-        let char_ids: Vec<String> =
-            sqlx::query_scalar("SELECT DISTINCT character_id FROM import_db.memories")
-                .fetch_all(&mut *conn)
-                .await
-                .unwrap_or_default();
-        tracing::info!(target: "backup", "[Backup] import_db.memories character_ids: {:?}", char_ids);
-        result
-            .debug_log
-            .push(format!("import_db character_ids: {:?}", char_ids));
-        result.debug_log.push(format!(
-            "character merges: {:?}",
-            options
-                .character_merges
-                .iter()
-                .map(|merge| format!("{}->{}", merge.imported_id, merge.target_id))
-                .collect::<Vec<_>>()
-        ));
-
-        let import_has_conversations = import_table_exists(&mut conn, "conversations").await?;
-        let import_conversation_columns: Vec<String> = if import_has_conversations {
-            sqlx::query("PRAGMA import_db.table_info(conversations)")
-                .fetch_all(&mut *conn)
-                .await
-                .unwrap_or_default()
-                .into_iter()
-                .map(|row| row.get::<String, _>("name"))
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let import_has_topic = import_conversation_columns.iter().any(|col| col == "topic");
-        let import_has_pinned_state = import_conversation_columns
-            .iter()
-            .any(|col| col == "pinned_state");
-        result.debug_log.push(format!(
-            "import conversations columns: {:?}",
-            import_conversation_columns
-        ));
-
-        let conversation_insert_sql = if import_has_topic && import_has_pinned_state {
-            "INSERT INTO conversations (id, character_id, title, topic, pinned_state, created_at, updated_at)
-             SELECT id, character_id, title, topic, pinned_state, created_at, updated_at FROM import_db.conversations"
-        } else if import_has_topic {
-            "INSERT INTO conversations (id, character_id, title, topic, pinned_state, created_at, updated_at)
-             SELECT id, character_id, title, topic, '{}' as pinned_state, created_at, updated_at FROM import_db.conversations"
-        } else {
-            "INSERT INTO conversations (id, character_id, title, topic, pinned_state, created_at, updated_at)
-             SELECT id, character_id, title, '' as topic, '{}' as pinned_state, created_at, updated_at FROM import_db.conversations"
-        };
-        let conversation_insert_skip_sql = if import_has_topic && import_has_pinned_state {
-            "INSERT OR IGNORE INTO conversations (id, character_id, title, topic, pinned_state, created_at, updated_at)
-             SELECT id, character_id, title, topic, pinned_state, created_at, updated_at FROM import_db.conversations"
-        } else if import_has_topic {
-            "INSERT OR IGNORE INTO conversations (id, character_id, title, topic, pinned_state, created_at, updated_at)
-             SELECT id, character_id, title, topic, '{}' as pinned_state, created_at, updated_at FROM import_db.conversations"
-        } else {
-            "INSERT OR IGNORE INTO conversations (id, character_id, title, topic, pinned_state, created_at, updated_at)
-             SELECT id, character_id, title, '' as topic, '{}' as pinned_state, created_at, updated_at FROM import_db.conversations"
-        };
-        let memory_insert_sql = "INSERT INTO memories \
-             (id, content, embedding, created_at, updated_at, importance, character_id, tier, consolidated_from, \
-              memory_type, entity_key, status, confidence, first_seen_at, last_seen_at, evidence_count, \
-              source_kind, source_refs, supersedes, canonical_hash, last_dreamed_at) \
-             SELECT id, content, embedding, created_at, updated_at, importance, character_id, tier, consolidated_from, \
-                    memory_type, entity_key, status, confidence, first_seen_at, last_seen_at, evidence_count, \
-                    source_kind, source_refs, supersedes, canonical_hash, last_dreamed_at FROM import_db.memories";
-
-        // Validate the character selection before opening the transaction so an
-        // invalid choice fails without touching the live database.
-        validate_character_selection(
-            &mut conn,
+        let mut conn = database_import::restore_database(
+            &import_pool,
+            &tmp_db,
+            &options,
             import_has_characters,
-            &options.character_merges,
-            &options.ignored_characters,
-        )
-        .await?;
-
-        // Every live-table mutation below shares this connection transaction. DDL for
-        // the FTS triggers is transactional in SQLite, so any error restores both data
-        // and trigger state before the connection is released.
-        let mut transaction = conn.begin().await?;
-
-        // Ignored characters contribute nothing: their rows leave the backup
-        // database before any copy statement runs, and their instance is not
-        // imported either. Dropping first also keeps the routing step below from
-        // ever moving rows out of a character the user chose to leave out.
-        let ignored_ids: HashSet<String> = options
-            .ignored_characters
-            .iter()
-            .map(|id| id.trim().to_string())
-            .collect();
-        for ignored_id in &ignored_ids {
-            let dropped = remove_imported_character(&mut transaction, ignored_id).await?;
-            tracing::info!(
-                target: "backup",
-                "[Backup] Ignored character '{ignored_id}' ({dropped} row(s) dropped)"
-            );
-            result
-                .debug_log
-                .push(format!("ignored {ignored_id}: {dropped} row(s) dropped"));
-        }
-        result.ignored_characters = prepared_characters
-            .iter()
-            .filter(|row| ignored_ids.contains(&row.id))
-            .count() as i64;
-        prepared_characters.retain(|row| !ignored_ids.contains(&row.id));
-
-        // Merging rewrites the remaining imported rows before they are copied, so
-        // memories and conversations land on the local character the user picked.
-        for (table, count) in
-            apply_import_character_merges(&mut transaction, &options.character_merges).await?
-        {
-            tracing::info!(target: "backup", "[Backup] Merged {count} row(s) of {table}");
-            result
-                .debug_log
-                .push(format!("merged {table} rows: {count}"));
-        }
-
-        // A merged character keeps its local instance row; only the others are
-        // inserted as new characters.
-        let merged_ids: HashSet<&str> = options
-            .character_merges
-            .iter()
-            .map(|merge| merge.imported_id.trim())
-            .collect();
-        result.merged_characters = prepared_characters
-            .iter()
-            .filter(|row| merged_ids.contains(row.id.as_str()))
-            .count() as i64;
-        prepared_characters.retain(|row| !merged_ids.contains(row.id.as_str()));
-
-        if options.conflict_strategy == ConflictStrategy::Overwrite {
-            // 先删除 FTS 触发器，避免批量操作时触发器访问损坏的 FTS 索引
-            sqlx::query("DROP TRIGGER IF EXISTS memories_ai")
-                .execute(&mut *transaction)
-                .await?;
-            sqlx::query("DROP TRIGGER IF EXISTS memories_ad")
-                .execute(&mut *transaction)
-                .await?;
-            sqlx::query("DROP TRIGGER IF EXISTS memories_au")
-                .execute(&mut *transaction)
-                .await?;
-
-            sqlx::query("DELETE FROM conversation_messages")
-                .execute(&mut *transaction)
-                .await
-                .map_err(|e| {
-                    KokoroError::Database(format!("DELETE conversation_messages failed: {}", e))
-                })?;
-            sqlx::query("DELETE FROM conversations")
-                .execute(&mut *transaction)
-                .await
-                .map_err(|e| {
-                    KokoroError::Database(format!("DELETE conversations failed: {}", e))
-                })?;
-            sqlx::query("DELETE FROM memories")
-                .execute(&mut *transaction)
-                .await
-                .map_err(|e| KokoroError::Database(format!("DELETE memories failed: {}", e)))?;
-
-            let r = sqlx::query(memory_insert_sql)
-                .execute(&mut *transaction)
-                .await
-                .map_err(|e| KokoroError::Database(format!("INSERT memories failed: {}", e)))?;
-            result.imported_memories = r.rows_affected() as i64;
-            tracing::info!(target: "backup", "[Backup] Inserted {} memories", result.imported_memories);
-            result
-                .debug_log
-                .push(format!("inserted memories: {}", result.imported_memories));
-
-            restore_memory_aux_tables_overwrite(&mut transaction, &mut result.debug_log).await?;
-
-            if import_has_conversations {
-                let r = sqlx::query(conversation_insert_sql)
-                    .execute(&mut *transaction)
-                    .await
-                    .map_err(|e| {
-                        KokoroError::Database(format!("INSERT conversations failed: {}", e))
-                    })?;
-                result.imported_conversations = r.rows_affected() as i64;
-            }
-            result.debug_log.push(format!(
-                "inserted conversations: {}",
-                result.imported_conversations
-            ));
-
-            let import_has_messages =
-                import_table_exists(&mut transaction, "conversation_messages").await?;
-            if import_has_messages {
-                sqlx::query(
-                    "INSERT INTO conversation_messages (id, conversation_id, role, content, metadata, created_at)
-                     SELECT id, conversation_id, role, content, metadata, created_at FROM import_db.conversation_messages",
-                )
-                    .execute(&mut *transaction)
-                .await
-                .map_err(|e| {
-                    KokoroError::Database(format!("INSERT conversation_messages failed: {}", e))
-                })?;
-            }
-
-            // 重建 FTS 索引并恢复触发器
-            sqlx::query("INSERT INTO memories_fts(memories_fts) VALUES('rebuild')")
-                .execute(&mut *transaction)
-                .await?;
-            sqlx::query("CREATE TRIGGER IF NOT EXISTS memories_ai AFTER INSERT ON memories BEGIN INSERT INTO memories_fts(rowid, content) VALUES (new.id, new.content); END").execute(&mut *transaction).await?;
-            sqlx::query("CREATE TRIGGER IF NOT EXISTS memories_ad AFTER DELETE ON memories BEGIN INSERT INTO memories_fts(memories_fts, rowid, content) VALUES('delete', old.id, old.content); END").execute(&mut *transaction).await?;
-            sqlx::query("CREATE TRIGGER IF NOT EXISTS memories_au AFTER UPDATE ON memories BEGIN INSERT INTO memories_fts(memories_fts, rowid, content) VALUES('delete', old.id, old.content); INSERT INTO memories_fts(rowid, content) VALUES (new.id, new.content); END").execute(&mut *transaction).await?;
-        } else {
-            // Skip preserves local integer IDs and local conversations. Relations
-            // that would follow a skipped ID into a *different* local row are
-            // dropped instead of being attached; messages are only copied for
-            // conversations that are new locally and are re-numbered above every
-            // local message id so they cannot collide either.
-            let memory_conflicts = resolve_skip_memory_conflicts(&mut transaction).await?;
-            let new_conversations = prepare_skip_conversation_scope(&mut transaction).await?;
-            result.debug_log.push(format!(
-                "skip scope: {} conflicting memory id(s), {} dropped relation row(s), {} new conversation(s)",
-                memory_conflicts.conflicting_ids,
-                memory_conflicts.dropped_relations,
-                new_conversations
-            ));
-
-            // skip 模式：先重建 FTS 以防损坏
-            sqlx::query("INSERT INTO memories_fts(memories_fts) VALUES('rebuild')")
-                .execute(&mut *transaction)
-                .await?;
-
-            let r = sqlx::query(MEMORY_INSERT_SKIP_SQL)
-                .execute(&mut *transaction)
-                .await
-                .map_err(|e| {
-                    KokoroError::Database(format!("INSERT OR IGNORE memories failed: {}", e))
-                })?;
-            result.imported_memories = r.rows_affected() as i64;
-            // `INSERT OR IGNORE` also drops rows that violate a local constraint
-            // (for example a NULL in a column the live schema requires). Surface
-            // that instead of reporting a silent shortfall.
-            let importable: i64 = sqlx::query_scalar(
-                "SELECT COUNT(*) FROM import_db.memories imported \
-                 WHERE NOT EXISTS (SELECT 1 FROM memories local WHERE local.id = imported.id)",
-            )
-            .fetch_one(&mut *transaction)
-            .await
-            .unwrap_or(result.imported_memories);
-            if importable > result.imported_memories {
-                result.skipped_memories = importable - result.imported_memories;
-                tracing::warn!(
-                    target: "backup",
-                    "[Backup] Skip import dropped {} memory row(s) that violate the local schema",
-                    result.skipped_memories
-                );
-                result.debug_log.push(format!(
-                    "dropped memories that violate the local schema: {}",
-                    result.skipped_memories
-                ));
-            }
-            tracing::info!(
-                target: "backup",
-                "[Backup] Inserted {} memories (skip mode)",
-                result.imported_memories
-            );
-            result.debug_log.push(format!(
-                "inserted memories (skip): {}",
-                result.imported_memories
-            ));
-
-            insert_skip_memory_relations(&mut transaction).await?;
-
-            if import_has_conversations {
-                let r = sqlx::query(conversation_insert_skip_sql)
-                    .execute(&mut *transaction)
-                    .await
-                    .map_err(|e| {
-                        KokoroError::Database(format!(
-                            "INSERT OR IGNORE conversations failed: {}",
-                            e
-                        ))
-                    })?;
-                result.imported_conversations = r.rows_affected() as i64;
-            }
-            result.debug_log.push(format!(
-                "inserted conversations (skip): {}",
-                result.imported_conversations
-            ));
-
-            let restored_messages = insert_skip_conversation_messages(&mut transaction).await?;
-            result.debug_log.push(format!(
-                "inserted conversation messages (skip): {restored_messages}"
-            ));
-
-            sqlx::query("INSERT INTO memories_fts(memories_fts) VALUES('rebuild')")
-                .execute(&mut *transaction)
-                .await?;
-        }
-
-        restore_optional_backup_tables(
-            &mut transaction,
-            options.conflict_strategy == ConflictStrategy::Overwrite,
-        )
-        .await?;
-        restore_conversation_summaries(
-            &mut transaction,
-            options.conflict_strategy == ConflictStrategy::Overwrite,
-        )
-        .await?;
-
-        result.imported_characters = apply_character_rows(
-            &mut transaction,
             prepared_characters,
-            options.conflict_strategy.as_str(),
+            &mut result,
         )
         .await?;
-        restore_committed_runtime(
-            &mut transaction,
-            options.conflict_strategy == ConflictStrategy::Overwrite,
-        )
-        .await?;
-        // Characters are restored above, so this is the first point where an
-        // imported memory can be attributed to an owner. Anything still without
-        // one is unreachable and is removed quietly.
-        let purged_memories = purge_orphaned_memories(&mut transaction).await?;
-        if purged_memories > 0 {
-            tracing::info!(
-                target: "backup",
-                "[Backup] Purged {} memory row(s) without a local character owner",
-                purged_memories
-            );
-            result
-                .debug_log
-                .push(format!("purged orphaned memories: {purged_memories}"));
-        }
-        transaction.commit().await?;
 
         // The committed rows now reference the imported files. Publish the bot
         // configuration before any further awaits can interrupt the import.
@@ -4499,8 +3602,12 @@ async fn import_backup(
 
 #[cfg(test)]
 mod tests {
+    mod legacy_import;
+
     use super::*;
-    use sqlx::sqlite::SqlitePoolOptions;
+    use sqlx::{sqlite::SqlitePoolOptions, Acquire};
+    use std::str::FromStr;
+    use zip::write::SimpleFileOptions;
 
     async fn check_duplicate_failure_metadata(overwrite: bool) {
         use crate::chat::retry::{FailureRetry, Regeneration, RegenerationPlan};
@@ -4666,7 +3773,7 @@ mod tests {
             assert_eq!(rows.len(), 2, "preserve original rows: {conversation}");
             assert_eq!(rows[1].2, "original diagnostic");
             let revision = crate::chat::retry::conversation_message_revision(
-                &mut *state.db.acquire().await.unwrap(),
+                &mut state.db.acquire().await.unwrap(),
                 conversation,
             )
             .await
@@ -5097,8 +4204,16 @@ mod tests {
                         .fetch_one(&state.db)
                         .await
                         .unwrap();
+                let expected_owner = merges
+                    .iter()
+                    .find(|merge| merge.imported_id == *original_owner)
+                    .map_or(*original_owner, |merge| merge.target_id.as_str());
+                assert_eq!(
+                    owner, expected_owner,
+                    "conversation={conversation}, chain={chain:?}"
+                );
                 let revision = crate::chat::retry::conversation_message_revision(
-                    &mut *state.db.acquire().await.unwrap(),
+                    &mut state.db.acquire().await.unwrap(),
                     conversation,
                 )
                 .await
@@ -5197,6 +4312,45 @@ mod tests {
     #[tokio::test]
     async fn merged_failure_reverse_chain_preserves_original_validity() {
         check_merged_failure_original_scope(Some(true)).await;
+    }
+
+    #[tokio::test]
+    async fn swapping_imported_owners_keeps_each_memory_with_its_selected_target() {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        let mut connection = pool.acquire().await.unwrap();
+        sqlx::query("ATTACH DATABASE ':memory:' AS import_db")
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+        sqlx::query("CREATE TABLE import_db.memories (id INTEGER PRIMARY KEY, character_id TEXT)")
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO import_db.memories VALUES (1, 'alice'), (2, 'bob'), (3, 'other')")
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+        let merges = [("alice", "bob"), ("bob", "alice")].map(|(source, target)| CharacterMerge {
+            imported_id: source.into(),
+            target_id: target.into(),
+        });
+        let counts = apply_import_character_merges(&mut connection, &merges)
+            .await
+            .unwrap();
+        let owners: Vec<String> =
+            sqlx::query_scalar("SELECT character_id FROM import_db.memories ORDER BY id")
+                .fetch_all(&mut *connection)
+                .await
+                .unwrap();
+        assert_eq!(owners, ["bob", "alice", "other"]);
+        assert_eq!(
+            counts,
+            [("memories:alice".into(), 1), ("memories:bob".into(), 1)]
+        );
     }
 
     #[tokio::test]
@@ -5313,7 +4467,7 @@ mod tests {
             let diagnostic: i64 = sqlx::query_scalar("SELECT id FROM conversation_messages WHERE conversation_id = 'imported' AND role = 'system'")
                 .fetch_one(&state.db).await.unwrap();
             let revision = crate::chat::retry::conversation_message_revision(
-                &mut *state.db.acquire().await.unwrap(),
+                &mut state.db.acquire().await.unwrap(),
                 "imported",
             )
             .await
@@ -5612,6 +4766,7 @@ mod tests {
         let failure = apply_character_rows(
             &mut transaction,
             vec![PreparedCharacterRow {
+                preserve_existing: false,
                 id: "new".to_string(),
                 name: "reject".to_string(),
                 persona: String::new(),
@@ -6251,7 +5406,10 @@ mod tests {
                     assert_eq!(result.imported_configs, 0);
                     assert_eq!(after, before);
                     assert!(!runtime.config_path().exists());
-                    assert_eq!(fs::read_to_string(&local_legacy_path).unwrap(), local_legacy);
+                    assert_eq!(
+                        fs::read_to_string(&local_legacy_path).unwrap(),
+                        local_legacy
+                    );
                 }
                 None => {
                     assert_eq!(result.imported_configs, 1);
@@ -6829,7 +5987,8 @@ mod tests {
         .unwrap();
         assert_eq!(local, vec!["local one", "local two"]);
 
-        let moved: Vec<(i64, String, Option<i64>, Option<String>, Option<i64>)> = sqlx::query_as(
+        type RestoredMessage = (i64, String, Option<i64>, Option<String>, Option<i64>);
+        let moved: Vec<RestoredMessage> = sqlx::query_as(
             "SELECT id, content, json_extract(metadata, '$.user_message_id'), \
                     json_type(metadata, '$.keep_through_message_id'), json_extract(metadata, '$.keep_through_message_id') \
              FROM conversation_messages WHERE conversation_id = 'new-conversation' AND id <= 10 ORDER BY id",
@@ -6850,7 +6009,8 @@ mod tests {
             ],
             "import must remap same-conversation IDs, invalidate foreign IDs, and preserve legacy diagnostics"
         );
-        let tools: Vec<(i64, String, String, Option<String>, Option<i64>)> = sqlx::query_as(
+        type RestoredToolMessage = (i64, String, String, Option<String>, Option<i64>);
+        let tools: Vec<RestoredToolMessage> = sqlx::query_as(
             "SELECT id, role, json_extract(metadata, '$.turn_id'), \
                     json_type(metadata, '$.user_message_id'), json_extract(metadata, '$.user_message_id') \
              FROM conversation_messages WHERE conversation_id = 'new-conversation' AND id > 10 \
@@ -7572,9 +6732,9 @@ mod tests {
 
     #[tokio::test]
     async fn preview_lists_backup_characters_with_their_data_counts() {
-        let (temp, live, backup) = cross_machine_pools().await;
+        let (_temp, live, backup) = cross_machine_pools().await;
 
-        let summaries = read_backup_characters(&temp.path().join("backup.db")).await;
+        let summaries = read_backup_characters(&backup).await.unwrap();
         assert_eq!(
             summaries.len(),
             1,
@@ -7590,11 +6750,109 @@ mod tests {
             .execute(&backup)
             .await
             .unwrap();
-        assert!(read_backup_characters(&temp.path().join("backup.db"))
-            .await
-            .is_empty());
+        assert!(read_backup_characters(&backup).await.unwrap().is_empty());
 
         drop(live);
+    }
+
+    #[tokio::test]
+    async fn failed_import_does_not_leave_an_attachment_on_the_next_checkout() {
+        let temp = tempfile::tempdir().unwrap();
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        let invalid = temp.path().join("unrelated.db");
+        File::create(&invalid).unwrap();
+        let failure = database_import::restore_database(
+            &pool,
+            &invalid,
+            &bot_import_options(true, ConflictStrategy::Overwrite),
+            false,
+            Vec::new(),
+            &mut ImportResult::default(),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(failure, KokoroError::Validation(_)));
+        let attached: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM pragma_database_list WHERE name = 'import_db'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(attached, 0);
+    }
+
+    #[tokio::test]
+    async fn skip_reports_only_the_invalid_rows_in_a_mixed_legacy_backup() {
+        let temp = tempfile::tempdir().unwrap();
+        // ATTACH inherits SQLITE_OPEN_MEMORY from an in-memory main connection.
+        // Use file-backed databases on both sides as the desktop importer does.
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                SqliteConnectOptions::new()
+                    .filename(temp.path().join("live.db"))
+                    .create_if_missing(true),
+            )
+            .await
+            .unwrap();
+        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+        sqlx::query("INSERT INTO characters (id, name) VALUES ('alice', 'Alice')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO memories (id, content, embedding, created_at, character_id)
+                     VALUES (1, 'keep local', X'', 1, 'alice')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let source = temp.path().join("legacy.db");
+        let legacy = SqlitePool::connect_with(
+            SqliteConnectOptions::new()
+                .filename(&source)
+                .create_if_missing(true),
+        )
+        .await
+        .unwrap();
+        sqlx::query(
+            "CREATE TABLE memories (id INTEGER PRIMARY KEY, content TEXT, embedding BLOB,
+                     created_at INTEGER, importance REAL, character_id TEXT)",
+        )
+        .execute(&legacy)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO memories VALUES (1, 'conflict', X'', 1, 0.5, 'alice'),
+                     (2, 'valid', X'', 1, 0.5, 'alice'), (3, NULL, X'', 1, 0.5, 'alice')",
+        )
+        .execute(&legacy)
+        .await
+        .unwrap();
+        legacy.close().await;
+
+        let mut result = ImportResult::default();
+        let mut conn = database_import::restore_database(
+            &pool,
+            &source,
+            &bot_import_options(true, ConflictStrategy::Skip),
+            false,
+            Vec::new(),
+            &mut result,
+        )
+        .await
+        .unwrap();
+        assert_eq!((result.imported_memories, result.skipped_memories), (1, 1));
+        let contents: Vec<String> = sqlx::query_scalar("SELECT content FROM memories ORDER BY id")
+            .fetch_all(&mut *conn)
+            .await
+            .unwrap();
+        assert_eq!(contents, ["keep local", "valid"]);
+        assert!(detach_import_database_best_effort(&mut conn).await);
     }
 
     #[tokio::test]
@@ -7619,7 +6877,9 @@ mod tests {
     #[tokio::test]
     async fn consistent_database_snapshot_preserves_wal_commits() {
         let temp = tempfile::tempdir().unwrap();
-        let source = temp.path().join("source.db");
+        let app_data = temp.path().join("data");
+        fs::create_dir(&app_data).unwrap();
+        let source = db_path(&app_data);
         let url = format!("sqlite://{}", source.to_string_lossy().replace('\\', "/"));
         let options = SqliteConnectOptions::from_str(&url)
             .unwrap()
@@ -7638,15 +6898,15 @@ mod tests {
             .await
             .unwrap();
 
-        let snapshot_bytes = create_consistent_database_snapshot(&source)
+        let archive_path = temp.path().join("wal.kokoro");
+        let exported = export_data_to_path(&app_data, &archive_path, None)
             .await
-            .unwrap()
             .unwrap();
-        assert_eq!(snapshot_bytes.stats.memories, 0);
-        let bytes = snapshot_bytes.bytes;
+        assert_eq!(exported.stats.memories, 0);
         pool.close().await;
         let snapshot = temp.path().join("snapshot.db");
-        fs::write(&snapshot, bytes).unwrap();
+        let mut archive = zip::ZipArchive::new(File::open(archive_path).unwrap()).unwrap();
+        assert!(extract_database(&mut archive, &snapshot).unwrap());
         let snapshot_url = format!("sqlite://{}", snapshot.to_string_lossy().replace('\\', "/"));
         let snapshot_pool = SqlitePool::connect(&snapshot_url).await.unwrap();
         let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM records")

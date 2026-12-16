@@ -314,6 +314,83 @@ pub fn sanitize_llm_tool_message_sequence(messages: Vec<LlmChatMessage>) -> Vec<
     sanitized
 }
 
+pub fn is_user_message(message: &ChatCompletionRequestMessage) -> bool {
+    matches!(message, ChatCompletionRequestMessage::User(_))
+}
+
+pub fn extract_message_text(message: &ChatCompletionRequestMessage) -> String {
+    match message {
+        ChatCompletionRequestMessage::Developer(message) => match &message.content {
+            ChatCompletionRequestDeveloperMessageContent::Text(text) => text.clone(),
+            ChatCompletionRequestDeveloperMessageContent::Array(parts) => parts
+                .iter()
+                .map(|part| match part {
+                    async_openai::types::chat::ChatCompletionRequestDeveloperMessageContentPart::Text(
+                        text_part,
+                    ) => text_part.text.clone(),
+                })
+                .collect::<Vec<_>>()
+                .join(""),
+        },
+        ChatCompletionRequestMessage::System(message) => match &message.content {
+            ChatCompletionRequestSystemMessageContent::Text(text) => text.clone(),
+            ChatCompletionRequestSystemMessageContent::Array(parts) => parts
+                .iter()
+                .map(|part| match part {
+                    async_openai::types::chat::ChatCompletionRequestSystemMessageContentPart::Text(
+                        text_part,
+                    ) => text_part.text.clone(),
+                })
+                .collect::<Vec<_>>()
+                .join(""),
+        },
+        ChatCompletionRequestMessage::User(message) => match &message.content {
+            ChatCompletionRequestUserMessageContent::Text(text) => text.clone(),
+            ChatCompletionRequestUserMessageContent::Array(parts) => parts
+                .iter()
+                .filter_map(|part| match part {
+                    ChatCompletionRequestUserMessageContentPart::Text(text_part) => {
+                        Some(text_part.text.as_str())
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join(""),
+        },
+        ChatCompletionRequestMessage::Assistant(message) => match &message.content {
+            Some(ChatCompletionRequestAssistantMessageContent::Text(text)) => text.clone(),
+            _ => String::new(),
+        },
+        ChatCompletionRequestMessage::Tool(message) => match &message.content {
+            async_openai::types::chat::ChatCompletionRequestToolMessageContent::Text(text) => {
+                text.clone()
+            }
+            async_openai::types::chat::ChatCompletionRequestToolMessageContent::Array(parts) => {
+                parts.iter().map(|part| match part {
+                    async_openai::types::chat::ChatCompletionRequestToolMessageContentPart::Text(
+                        text_part,
+                    ) => text_part.text.clone(),
+                }).collect::<Vec<_>>().join("")
+            }
+        },
+        ChatCompletionRequestMessage::Function(message) => {
+            message.content.clone().unwrap_or_default()
+        }
+    }
+}
+
+pub fn replace_user_message_with_images(
+    message: &mut ChatCompletionRequestMessage,
+    text: impl Into<String>,
+    image_urls: Vec<String>,
+) -> Result<(), String> {
+    if !is_user_message(message) {
+        return Err("replace_user_message_with_images requires a user message".to_string());
+    }
+    *message = user_message_with_images(text, image_urls);
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -529,81 +606,4 @@ mod tests {
         assert_eq!(extract_message_text(&sanitized[0].message), "before");
         assert_eq!(extract_message_text(&sanitized[1].message), "after");
     }
-}
-
-pub fn is_user_message(message: &ChatCompletionRequestMessage) -> bool {
-    matches!(message, ChatCompletionRequestMessage::User(_))
-}
-
-pub fn extract_message_text(message: &ChatCompletionRequestMessage) -> String {
-    match message {
-        ChatCompletionRequestMessage::Developer(message) => match &message.content {
-            ChatCompletionRequestDeveloperMessageContent::Text(text) => text.clone(),
-            ChatCompletionRequestDeveloperMessageContent::Array(parts) => parts
-                .iter()
-                .map(|part| match part {
-                    async_openai::types::chat::ChatCompletionRequestDeveloperMessageContentPart::Text(
-                        text_part,
-                    ) => text_part.text.clone(),
-                })
-                .collect::<Vec<_>>()
-                .join(""),
-        },
-        ChatCompletionRequestMessage::System(message) => match &message.content {
-            ChatCompletionRequestSystemMessageContent::Text(text) => text.clone(),
-            ChatCompletionRequestSystemMessageContent::Array(parts) => parts
-                .iter()
-                .map(|part| match part {
-                    async_openai::types::chat::ChatCompletionRequestSystemMessageContentPart::Text(
-                        text_part,
-                    ) => text_part.text.clone(),
-                })
-                .collect::<Vec<_>>()
-                .join(""),
-        },
-        ChatCompletionRequestMessage::User(message) => match &message.content {
-            ChatCompletionRequestUserMessageContent::Text(text) => text.clone(),
-            ChatCompletionRequestUserMessageContent::Array(parts) => parts
-                .iter()
-                .filter_map(|part| match part {
-                    ChatCompletionRequestUserMessageContentPart::Text(text_part) => {
-                        Some(text_part.text.as_str())
-                    }
-                    _ => None,
-                })
-                .collect::<Vec<_>>()
-                .join(""),
-        },
-        ChatCompletionRequestMessage::Assistant(message) => match &message.content {
-            Some(ChatCompletionRequestAssistantMessageContent::Text(text)) => text.clone(),
-            _ => String::new(),
-        },
-        ChatCompletionRequestMessage::Tool(message) => match &message.content {
-            async_openai::types::chat::ChatCompletionRequestToolMessageContent::Text(text) => {
-                text.clone()
-            }
-            async_openai::types::chat::ChatCompletionRequestToolMessageContent::Array(parts) => {
-                parts.iter().map(|part| match part {
-                    async_openai::types::chat::ChatCompletionRequestToolMessageContentPart::Text(
-                        text_part,
-                    ) => text_part.text.clone(),
-                }).collect::<Vec<_>>().join("")
-            }
-        },
-        ChatCompletionRequestMessage::Function(message) => {
-            message.content.clone().unwrap_or_default()
-        }
-    }
-}
-
-pub fn replace_user_message_with_images(
-    message: &mut ChatCompletionRequestMessage,
-    text: impl Into<String>,
-    image_urls: Vec<String>,
-) -> Result<(), String> {
-    if !is_user_message(message) {
-        return Err("replace_user_message_with_images requires a user message".to_string());
-    }
-    *message = user_message_with_images(text, image_urls);
-    Ok(())
 }

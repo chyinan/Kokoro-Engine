@@ -315,7 +315,8 @@ impl LlmProvider for ControlledProvider {
                 ))
             } else if last_user.contains("[external-commit-fixture]") {
                 Ok(LlmStreamEvent::Text(
-                    "**Reply from SQLite fixture**\n\n*Second paragraph* [TRANSLATE: 测试译文]".into(),
+                    "**Reply from SQLite fixture**\n\n*Second paragraph* [TRANSLATE: 测试译文]"
+                        .into(),
                 ))
             } else {
                 Ok(LlmStreamEvent::Text("fixture final response".into()))
@@ -1776,7 +1777,7 @@ async fn verify_shared_native_memory_origin(
     if !history
         .iter()
         .any(|message| message.role == "user" && message.content == "[memory-native] external")
-        || history.iter().any(|message| technical(message))
+        || history.iter().any(technical)
     {
         defects.push("Native technical rows consumed the external extraction window".into());
     }

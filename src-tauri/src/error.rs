@@ -253,70 +253,6 @@ impl ChatErrorEvent {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{ChatErrorEvent, FailureEvent, FailureEventOptions, KokoroError};
-
-    #[test]
-    fn failure_event_contains_required_fields() {
-        let event = FailureEvent::new(FailureEventOptions::new(
-            "chat",
-            "llm_stream",
-            "CHAT_STREAM_ERROR",
-            "failed to stream",
-            true,
-            "turn-1",
-        ));
-
-        assert!(!event.event_id.is_empty());
-        assert!(!event.timestamp.is_empty());
-        assert_eq!(event.stage, "llm_stream");
-        assert_eq!(event.retryable, true);
-        assert_eq!(event.trace_id, "turn-1");
-    }
-
-    #[test]
-    fn kokoro_error_maps_to_failure_event() {
-        let event = KokoroError::Validation("invalid cue".to_string()).into_failure_event(
-            "play_cue",
-            "turn-2",
-            None,
-            Some("turn-2".to_string()),
-            None,
-            None,
-        );
-
-        assert_eq!(event.code, "VALIDATION_ERROR");
-        assert_eq!(event.stage, "play_cue");
-        assert_eq!(event.retryable, false);
-        assert_eq!(event.trace_id, "turn-2");
-    }
-
-    #[test]
-    fn chat_error_event_maps_to_failure_event() {
-        let chat_error = ChatErrorEvent {
-            code: "CHAT_STREAM_ERROR".to_string(),
-            stage: "llm_stream".to_string(),
-            retryable: true,
-            trace_id: "turn-3".to_string(),
-            message: "provider timeout".to_string(),
-        };
-
-        let event = chat_error.into_failure_event(
-            Some("conv-1".to_string()),
-            Some("turn-3".to_string()),
-            Some("char-1".to_string()),
-            None,
-        );
-
-        assert_eq!(event.code, "CHAT_STREAM_ERROR");
-        assert_eq!(event.stage, "llm_stream");
-        assert_eq!(event.retryable, true);
-        assert_eq!(event.trace_id, "turn-3");
-        assert_eq!(event.conversation_id, Some("conv-1".to_string()));
-    }
-}
-
 /// 将 KokoroError 序列化为 JSON 字符串，供 Tauri IPC 返回 Result<T, String> 使用。
 ///
 /// 注意：`.to_string()` 调用 Display，输出人类可读字符串（如 "配置错误: ..."），不是 JSON。
@@ -394,5 +330,69 @@ impl From<crate::imagegen::interface::ImageGenError> for KokoroError {
 impl From<String> for KokoroError {
     fn from(e: String) -> Self {
         KokoroError::Internal(e)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ChatErrorEvent, FailureEvent, FailureEventOptions, KokoroError};
+
+    #[test]
+    fn failure_event_contains_required_fields() {
+        let event = FailureEvent::new(FailureEventOptions::new(
+            "chat",
+            "llm_stream",
+            "CHAT_STREAM_ERROR",
+            "failed to stream",
+            true,
+            "turn-1",
+        ));
+
+        assert!(!event.event_id.is_empty());
+        assert!(!event.timestamp.is_empty());
+        assert_eq!(event.stage, "llm_stream");
+        assert!(event.retryable);
+        assert_eq!(event.trace_id, "turn-1");
+    }
+
+    #[test]
+    fn kokoro_error_maps_to_failure_event() {
+        let event = KokoroError::Validation("invalid cue".to_string()).into_failure_event(
+            "play_cue",
+            "turn-2",
+            None,
+            Some("turn-2".to_string()),
+            None,
+            None,
+        );
+
+        assert_eq!(event.code, "VALIDATION_ERROR");
+        assert_eq!(event.stage, "play_cue");
+        assert!(!event.retryable);
+        assert_eq!(event.trace_id, "turn-2");
+    }
+
+    #[test]
+    fn chat_error_event_maps_to_failure_event() {
+        let chat_error = ChatErrorEvent {
+            code: "CHAT_STREAM_ERROR".to_string(),
+            stage: "llm_stream".to_string(),
+            retryable: true,
+            trace_id: "turn-3".to_string(),
+            message: "provider timeout".to_string(),
+        };
+
+        let event = chat_error.into_failure_event(
+            Some("conv-1".to_string()),
+            Some("turn-3".to_string()),
+            Some("char-1".to_string()),
+            None,
+        );
+
+        assert_eq!(event.code, "CHAT_STREAM_ERROR");
+        assert_eq!(event.stage, "llm_stream");
+        assert!(event.retryable);
+        assert_eq!(event.trace_id, "turn-3");
+        assert_eq!(event.conversation_id, Some("conv-1".to_string()));
     }
 }

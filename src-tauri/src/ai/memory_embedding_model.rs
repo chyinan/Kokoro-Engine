@@ -52,7 +52,9 @@ pub fn memory_embedding_model_availability(
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, specta::Type, tauri_specta::Event)]
+#[derive(
+    Debug, Clone, Serialize, Deserialize, PartialEq, Eq, specta::Type, tauri_specta::Event,
+)]
 #[tauri_specta(event_name = "memory:embedding-model-progress")]
 pub struct MemoryEmbeddingModelDownloadProgress {
     pub stage: String,
@@ -74,10 +76,7 @@ fn required_model_files() -> Vec<&'static str> {
 
 #[cfg(not(test))]
 fn default_model_cache_dir() -> PathBuf {
-    crate::utils::paths::data_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("com.chyin.kokoro")
-        .join("models")
+    crate::utils::paths::app_data_dir().join("models")
 }
 
 #[cfg(not(test))]
@@ -484,7 +483,10 @@ where
 
     let snapshot_dir = default_model_snapshot_dir();
     let missing_files = if status.installed {
-        required_model_files().into_iter().map(str::to_string).collect()
+        required_model_files()
+            .into_iter()
+            .map(str::to_string)
+            .collect()
     } else {
         missing_required_model_files(&snapshot_dir)
     };

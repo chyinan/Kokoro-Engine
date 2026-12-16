@@ -931,26 +931,29 @@ mod tests {
     async fn accept_test_socket(
         listener: tokio::net::TcpListener,
     ) -> (TestSocket, (String, Option<String>)) {
+        use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
+
         let (stream, _) = listener.accept().await.unwrap();
         let (request_sender, request_receiver) = tokio::sync::oneshot::channel();
-        let socket = tokio_tungstenite::accept_hdr_async(
-            stream,
-            move |request: &tokio_tungstenite::tungstenite::handshake::server::Request,
-                  response: tokio_tungstenite::tungstenite::handshake::server::Response| {
-                let details = (
-                    request.uri().to_string(),
-                    request
-                        .headers()
-                        .get(AUTHORIZATION)
-                        .and_then(|value| value.to_str().ok())
-                        .map(str::to_string),
-                );
-                let _ = request_sender.send(details);
-                Ok(response)
-            },
-        )
-        .await
-        .unwrap();
+        #[expect(
+            clippy::result_large_err,
+            reason = "Tungstenite's handshake callback requires its HTTP ErrorResponse by value"
+        )]
+        let inspect_handshake = move |request: &Request, response: Response| {
+            let details = (
+                request.uri().to_string(),
+                request
+                    .headers()
+                    .get(AUTHORIZATION)
+                    .and_then(|value| value.to_str().ok())
+                    .map(str::to_string),
+            );
+            let _ = request_sender.send(details);
+            Ok(response)
+        };
+        let socket = tokio_tungstenite::accept_hdr_async(stream, inspect_handshake)
+            .await
+            .unwrap();
         (socket, request_receiver.await.unwrap())
     }
 

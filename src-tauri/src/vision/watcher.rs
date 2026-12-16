@@ -1,6 +1,7 @@
 // pattern: Imperative Shell
 //! Vision Watcher — background loop that captures screen and analyzes with VLM.
 
+use crate::error::KokoroError;
 use crate::ipc::{
     events::{ProactiveTrigger, VisionObservationEvent, VisionStatus, VisionStatusChanged},
     wire::emit,
@@ -20,11 +21,12 @@ use futures::FutureExt;
 use reqwest::Client;
 use std::future::Future;
 use std::panic::AssertUnwindSafe;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tauri::{AppHandle, Manager};
-use tokio::sync::{Mutex, OnceCell, RwLock};
+use tokio::sync::{Mutex, MutexGuard, OnceCell, RwLock};
 use tokio_util::sync::CancellationToken;
 
 struct VisionRun {
@@ -34,6 +36,14 @@ struct VisionRun {
 }
 
 impl VisionRun {
+    fn needs_start(current: Option<&Self>) -> Result<bool, String> {
+        match current.filter(|run| run.is_running()) {
+            Some(run) if run.stop.is_cancelled() => Err("Vision watcher is still stopping".into()),
+            Some(_) => Ok(false),
+            None => Ok(true),
+        }
+    }
+
     fn is_running(&self) -> bool {
         self.result.get().is_none()
             && self
@@ -99,23 +109,62 @@ impl VisionWatcher {
         if !self.running.load(Ordering::Relaxed) {
             return false;
         }
-        let config = self.config.read().await;
-        config.vlm_enabled && config.auto_vision_enabled
+        self.config.read().await.auto_capture_enabled()
+    }
+
+    /// A delayed startup must yield to any intervening manual start, stop or settings change.
+    pub(crate) async fn start_if_enabled(&self, app_handle: AppHandle) -> Result<(), String> {
+        let mut slot = self.run.lock().await;
+        if self.startup_pending().await {
+            self.start_locked(&mut slot, app_handle)?;
+        }
+        Ok(())
+    }
+
+    async fn startup_pending(&self) -> bool {
+        self.producer_generation.load(Ordering::SeqCst) == 0
+            && self.config.read().await.auto_capture_enabled()
+    }
+
+    pub(crate) async fn save_and_apply(
+        &self,
+        path: &Path,
+        config: VisionConfig,
+        app_handle: AppHandle,
+    ) -> Result<(), KokoroError> {
+        // Serialize publication with start/stop. A previously failed start leaves
+        // the preference enabled, so a retry must check the run itself.
+        let mut slot = self.run.lock().await;
+        let enabled = {
+            let mut current = self.config.write().await;
+            *current = super::config::persist_config(path, config).map_err(KokoroError::Config)?;
+            current.auto_capture_enabled()
+        };
+        if enabled {
+            self.start_locked(&mut slot, app_handle)
+        } else {
+            self.stop_locked(slot).await
+        }
+        .map_err(KokoroError::ExternalService)
     }
 
     /// Start the background producer loop. VLM analysis is dispatched asynchronously
     /// with at most one in-flight request and newest-only pending frame state.
     pub(crate) async fn start(&self, app_handle: AppHandle) -> Result<(), String> {
+        let mut slot = self.run.lock().await;
+        self.start_locked(&mut slot, app_handle)
+    }
+
+    fn start_locked(
+        &self,
+        slot: &mut Option<Arc<VisionRun>>,
+        app_handle: AppHandle,
+    ) -> Result<(), String> {
         let _start = self
             .scope
             .lease("watcher-start")
             .map_err(|error| error.to_string())?;
-        let mut slot = self.run.lock().await;
-        if let Some(run) = slot.as_ref().filter(|run| run.is_running()) {
-            if run.stop.is_cancelled() {
-                return Err("Vision watcher is still stopping".into());
-            }
-            tracing::info!(target: "vision", "Watcher already running");
+        if !VisionRun::needs_start(slot.as_deref())? {
             return Ok(());
         }
         self.running.store(true, Ordering::Release);
@@ -138,7 +187,7 @@ impl VisionWatcher {
             while !worker_stop.is_cancelled() && watcher.is_producer_current(producer_generation) {
                 analyses.retain(|task: &TaskHandle<()>| !task.is_finished());
                 let config = watcher.config.read().await.clone();
-                if !config.vlm_enabled || !config.auto_vision_enabled {
+                if !config.auto_capture_enabled() {
                     watcher.context.clear_auto_state_on_disable().await;
                     sleep_or_stop(&worker_stop, Duration::from_secs(2)).await;
                     continue;
@@ -260,29 +309,32 @@ impl VisionWatcher {
 
     /// Stop capture and inference and confirm their run has finished before restarting.
     pub(crate) async fn stop(&self) -> Result<(), String> {
-        tokio::time::timeout(STOP_WAIT, self.stop_and_wait())
-            .await
-            .map_err(|_| "Vision watcher is still stopping; capture has not finished".to_string())?
+        self.stop_locked(self.run.lock().await).await
     }
 
-    async fn stop_and_wait(&self) -> Result<(), String> {
-        let (run, context_generation) = {
-            let slot = self.run.lock().await;
-            self.running.store(false, Ordering::Release);
-            self.producer_generation.fetch_add(1, Ordering::SeqCst);
-            let context_generation = self.context.invalidate_auto_generation();
-            if let Some(run) = slot.as_ref() {
-                run.stop.cancel();
-            }
-            (slot.clone(), context_generation)
-        };
+    async fn stop_locked(
+        &self,
+        slot: MutexGuard<'_, Option<Arc<VisionRun>>>,
+    ) -> Result<(), String> {
+        self.running.store(false, Ordering::Release);
+        self.producer_generation.fetch_add(1, Ordering::SeqCst);
+        let context_generation = self.context.invalidate_auto_generation();
+        let run = slot.clone();
+        if let Some(run) = &run {
+            run.stop.cancel();
+        }
+        drop(slot);
         self.context
             .clear_auto_state_if_current(context_generation)
             .await;
         let Some(run) = run else {
             return Ok(());
         };
-        let outcome = run.joined().await;
+        let outcome = tokio::time::timeout(STOP_WAIT, run.joined())
+            .await
+            .map_err(|_| {
+                "Vision watcher is still stopping; capture has not finished".to_string()
+            })?;
         let mut slot = self.run.lock().await;
         if slot
             .as_ref()
@@ -320,6 +372,16 @@ async fn sleep_or_stop(stop: &CancellationToken, duration: Duration) {
 mod lifecycle_tests {
     use super::*;
 
+    #[tokio::test]
+    async fn delayed_startup_honors_current_config_and_manual_stop() {
+        let watcher = VisionWatcher::new(VisionConfig::default());
+        assert!(!watcher.startup_pending().await);
+        watcher.config.write().await.vlm_enabled = true;
+        assert!(watcher.startup_pending().await);
+        watcher.stop().await.unwrap();
+        assert!(!watcher.startup_pending().await);
+    }
+
     #[tokio::test(start_paused = true)]
     async fn stop_keeps_the_old_run_owned_until_capture_ends() {
         let watcher = VisionWatcher::new(VisionConfig::default());
@@ -337,14 +399,22 @@ mod lifecycle_tests {
             result: OnceCell::new(),
         });
         *watcher.run.lock().await = Some(run.clone());
+        assert!(!VisionRun::needs_start(Some(&run)).unwrap());
 
         let error = watcher.stop().await.unwrap_err();
         assert!(error.contains("still stopping"));
         assert!(stop.is_cancelled());
         assert!(run.is_running());
         assert!(watcher.run.lock().await.is_some());
+        assert!(VisionRun::needs_start(Some(&run))
+            .unwrap_err()
+            .contains("still stopping"));
 
         release.send(()).unwrap();
+        run.joined().await.unwrap();
+        // The timed-out run is still in its slot. A retry may replace it as
+        // soon as capture finishes without requiring an extra off/on toggle.
+        assert!(VisionRun::needs_start(watcher.run.lock().await.as_deref()).unwrap());
         watcher.stop().await.unwrap();
         assert!(!run.is_running());
         assert!(watcher.run.lock().await.is_none());
@@ -755,11 +825,13 @@ mod tests {
             .mount(&mock_server)
             .await;
 
-        let mut config = VisionConfig::default();
-        config.vlm_provider = "anthropic".to_string();
-        config.vlm_base_url = Some(format!("{}/v1", mock_server.uri()));
-        config.vlm_model = "claude-3-5-sonnet-20241022".to_string();
-        config.vlm_api_key = Some("test-key".to_string());
+        let config = VisionConfig {
+            vlm_provider: "anthropic".to_string(),
+            vlm_base_url: Some(format!("{}/v1", mock_server.uri())),
+            vlm_model: "claude-3-5-sonnet-20241022".to_string(),
+            vlm_api_key: Some("test-key".to_string()),
+            ..VisionConfig::default()
+        };
 
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
         let description = analyze_screenshot(&client, &config, b"fake-jpeg", None)

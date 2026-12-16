@@ -1,8 +1,8 @@
-use crate::imagegen::WindowSizeState;
 use crate::error::KokoroError;
-use crate::ipc::wire::Response;
 use crate::imagegen::config::{load_config, save_config, ImageGenSystemConfig};
+use crate::imagegen::WindowSizeState;
 use crate::imagegen::{ImageGenParams, ImageGenResult, ImageGenService};
+use crate::ipc::wire::Response;
 use tauri::{command, AppHandle, State};
 
 #[command]
@@ -26,9 +26,7 @@ pub async fn generate_image(
 #[command]
 #[specta::specta]
 pub async fn get_imagegen_config() -> Result<Response<ImageGenSystemConfig>, KokoroError> {
-    let app_data = crate::utils::paths::data_dir()
-        .unwrap_or_else(|| std::path::PathBuf::from("."))
-        .join("com.chyin.kokoro");
+    let app_data = crate::utils::paths::app_data_dir();
     let config_path = app_data.join("imagegen_config.json");
     Ok(Response(load_config(&config_path)))
 }
@@ -39,9 +37,7 @@ pub async fn save_imagegen_config(
     state: State<'_, ImageGenService>,
     config: ImageGenSystemConfig,
 ) -> Result<(), KokoroError> {
-    let app_data = crate::utils::paths::data_dir()
-        .unwrap_or_else(|| std::path::PathBuf::from("."))
-        .join("com.chyin.kokoro");
+    let app_data = crate::utils::paths::app_data_dir();
     let config_path = app_data.join("imagegen_config.json");
     save_config(&config_path, &config).map_err(|e| KokoroError::Config(e.to_string()))?;
     state

@@ -43,9 +43,7 @@ impl Drop for GenerationGuard {
 impl ImageGenService {
     pub async fn init_from_config(config: &ImageGenSystemConfig) -> Self {
         // Determine output directory
-        let app_data = crate::utils::paths::data_dir()
-            .unwrap_or_else(|| PathBuf::from("."))
-            .join("com.chyin.kokoro");
+        let app_data = crate::utils::paths::app_data_dir();
         let output_dir = app_data.join("generated_images");
 
         if let Err(e) = fs::create_dir_all(&output_dir) {
@@ -395,8 +393,8 @@ fn apply_prompt_prefix(prefix: Option<&str>, prompt: &str) -> String {
 
 #[cfg(test)]
 mod review_tests {
-    use super::*;
     use super::super::interface::ImageGenResponse;
+    use super::*;
     use async_trait::async_trait;
     use std::sync::atomic::AtomicUsize;
     use tokio::sync::Notify;
@@ -409,32 +407,53 @@ mod review_tests {
 
     #[async_trait]
     impl ImageGenProvider for ControlledProvider {
-        fn id(&self) -> String { "controlled".into() }
-        fn provider_type(&self) -> String { "test".into() }
-        async fn is_available(&self) -> bool { true }
+        fn id(&self) -> String {
+            "controlled".into()
+        }
+        fn provider_type(&self) -> String {
+            "test".into()
+        }
+        async fn is_available(&self) -> bool {
+            true
+        }
         async fn generate(&self, _: ImageGenParams) -> Result<ImageGenResponse, ImageGenError> {
             let call = self.calls.fetch_add(1, Ordering::SeqCst);
             self.started.notify_one();
-            if self.hang_first && call == 0 { futures::future::pending::<()>().await; }
-            if self.hang_first {
-                return Err(ImageGenError::GenerationFailed("controlled retry reached provider".into()));
+            if self.hang_first && call == 0 {
+                futures::future::pending::<()>().await;
             }
-            Ok(ImageGenResponse { format: "png".into(), data: b"not an image".to_vec() })
+            if self.hang_first {
+                return Err(ImageGenError::GenerationFailed(
+                    "controlled retry reached provider".into(),
+                ));
+            }
+            Ok(ImageGenResponse {
+                format: "png".into(),
+                data: b"not an image".to_vec(),
+            })
         }
     }
 
     fn controlled_service(output: PathBuf, hang_first: bool) -> (ImageGenService, Arc<Notify>) {
         let started = Arc::new(Notify::new());
         let provider: Box<dyn ImageGenProvider> = Box::new(ControlledProvider {
-            started: started.clone(), calls: AtomicUsize::new(0), hang_first,
+            started: started.clone(),
+            calls: AtomicUsize::new(0),
+            hang_first,
         });
-        (ImageGenService {
-            providers: Arc::new(RwLock::new(HashMap::from([("controlled".into(), provider)]))),
-            provider_configs: Arc::new(RwLock::new(HashMap::new())),
-            default_provider: Arc::new(RwLock::new(Some("controlled".into()))),
-            output_dir: output,
-            generating: Arc::new(AtomicBool::new(false)),
-        }, started)
+        (
+            ImageGenService {
+                providers: Arc::new(RwLock::new(HashMap::from([(
+                    "controlled".into(),
+                    provider,
+                )]))),
+                provider_configs: Arc::new(RwLock::new(HashMap::new())),
+                default_provider: Arc::new(RwLock::new(Some("controlled".into()))),
+                output_dir: output,
+                generating: Arc::new(AtomicBool::new(false)),
+            },
+            started,
+        )
     }
 
     #[tokio::test]
@@ -442,19 +461,26 @@ mod review_tests {
         let directory = tempfile::tempdir().unwrap();
         let (service, started) = controlled_service(directory.path().into(), true);
         let worker = service.clone();
-        let task = tokio::spawn(async move { worker.generate("first".into(), None, None, None).await });
+        let task =
+            tokio::spawn(async move { worker.generate("first".into(), None, None, None).await });
         started.notified().await;
         task.abort();
         assert!(matches!(task.await, Err(join_error) if join_error.is_cancelled()));
         let retry = service.generate("retry".into(), None, None, None).await;
-        assert!(matches!(retry, Err(ImageGenError::GenerationFailed(ref message)) if message == "controlled retry reached provider"), "retry did not reach the provider after cancellation");
+        assert!(
+            matches!(retry, Err(ImageGenError::GenerationFailed(ref message)) if message == "controlled retry reached provider"),
+            "retry did not reach the provider after cancellation"
+        );
     }
 
     #[tokio::test]
     async fn review_r12_invalid_image_response_must_not_be_saved_as_success() {
         let directory = tempfile::tempdir().unwrap();
         let (service, _) = controlled_service(directory.path().into(), false);
-        assert!(service.generate("test".into(), None, None, None).await.is_err());
+        assert!(service
+            .generate("test".into(), None, None, None)
+            .await
+            .is_err());
         assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 0);
     }
 }

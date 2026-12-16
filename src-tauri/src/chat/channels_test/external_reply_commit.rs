@@ -115,7 +115,7 @@ enum Channel {
 #[derive(Debug)]
 enum Submission {
     Webhook(u16, Value),
-    Telegram(Result<StreamChatResponse, KokoroError>),
+    Telegram(Result<Box<StreamChatResponse>, KokoroError>),
 }
 
 impl Channel {
@@ -142,7 +142,8 @@ impl Channel {
                     &SessionMode::Private,
                     CHARACTER,
                 )
-                .await,
+                .await
+                .map(Box::new),
             ),
         }
     }

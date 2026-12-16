@@ -264,6 +264,41 @@ describe("backup preview ownership", () => {
 });
 
 describe("backup character mapping UI", () => {
+  it.each(["skip", "overwrite"])("restores the original instance on reimport with %s", async strategy => {
+    vi.mocked(previewImport).mockResolvedValueOnce({
+      ...previewWithCharacters,
+      characters: [{ id: "local-kokoro", name: "Kokoro", memory_count: 3, conversation_count: 1 }],
+    });
+    await renderBackupTab();
+    expect(byText("button", "Kokoro")[0]?.textContent).toBe("Kokoro");
+    expect(importData).not.toHaveBeenCalled();
+    await act(async () => click(byText("button", "settings.backup.conflict_" + strategy)[0]));
+    await act(async () => click(byText("button", "settings.backup.confirm_import")[0]));
+    expect(importData).toHaveBeenCalledExactlyOnceWith("/tmp/backup.kokoro", expect.objectContaining({
+      conflict_strategy: strategy, character_merges: [], ignored_characters: [],
+    }));
+  });
+
+  it("lets the user override same-ID matches before confirming", async () => {
+    vi.mocked(previewImport).mockResolvedValueOnce({
+      ...previewWithCharacters,
+      characters: [
+        { id: "local-kokoro", name: "Former name", memory_count: 3, conversation_count: 1 },
+        { id: "local-alice", name: "Alice", memory_count: 1, conversation_count: 1 },
+      ],
+    });
+    await renderBackupTab();
+    await openSelect("Alice");
+    await chooseOption("settings.backup.character_target_ignore");
+    await openSelect("Kokoro");
+    await chooseOption("settings.backup.character_target_merge:Alice");
+    await act(async () => click(byText("button", "settings.backup.confirm_import")[0]));
+    expect(vi.mocked(importData).mock.calls[0][1]).toMatchObject({
+      character_merges: [{ imported_id: "local-kokoro", target_id: "local-alice" }],
+      ignored_characters: ["local-alice"],
+    });
+  });
+
   it("renders the shared dropdown instead of a native select", async () => {
     await renderBackupTab();
 

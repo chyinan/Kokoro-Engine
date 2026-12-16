@@ -249,18 +249,6 @@ mod tests {
     }
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Default)]
-struct MemorySystemConfig {
-    enabled: bool,
-}
-
-fn memory_config_path() -> std::path::PathBuf {
-    crate::utils::paths::data_dir()
-        .unwrap_or_else(|| std::path::PathBuf::from("."))
-        .join("com.chyin.kokoro")
-        .join("memory_system_config.json")
-}
-
 #[tauri::command]
 #[specta::specta]
 pub async fn set_persona(
@@ -348,10 +336,7 @@ pub async fn set_user_language(
 }
 
 pub(crate) fn jailbreak_prompt_path() -> std::path::PathBuf {
-    crate::utils::paths::data_dir()
-        .unwrap_or_else(|| std::path::PathBuf::from("."))
-        .join("com.chyin.kokoro")
-        .join("jailbreak_prompt.json")
+    crate::utils::paths::app_data_dir().join("jailbreak_prompt.json")
 }
 
 #[tauri::command]
@@ -401,20 +386,12 @@ pub async fn set_proactive_enabled(
     state: State<'_, AIOrchestrator>,
 ) -> Result<(), KokoroError> {
     let _admission = crate::ipc::admit_in(&state.lifecycle, "context", "set proactive behavior")?;
-    state.set_proactive_enabled(enabled);
-    tracing::info!(
-        target: "ai",
-        "Proactive messages {}",
-        if enabled { "enabled" } else { "disabled" }
-    );
-
-    // Persist to disk
-    let app_data = crate::utils::paths::data_dir()
-        .unwrap_or_else(|| std::path::PathBuf::from("."))
-        .join("com.chyin.kokoro");
-    let path = app_data.join("proactive_enabled.json");
-    let _ = std::fs::write(&path, serde_json::json!({ "enabled": enabled }).to_string());
-    Ok(())
+    crate::chat::settings::save_proactive_enabled(
+        &state,
+        &crate::utils::paths::app_data_dir(),
+        enabled,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -430,12 +407,12 @@ pub async fn set_memory_enabled(
     state: State<'_, AIOrchestrator>,
 ) -> Result<(), KokoroError> {
     let _admission = crate::ipc::admit_in(&state.lifecycle, "context", "set memory enabled")?;
-    state.set_memory_enabled(enabled).await;
-    crate::config::save_json_config(
-        &memory_config_path(),
-        &MemorySystemConfig { enabled },
-        "MEMORY",
+    crate::chat::settings::save_memory_enabled(
+        &state,
+        &crate::utils::paths::app_data_dir(),
+        enabled,
     )
+    .await
 }
 
 #[tauri::command]

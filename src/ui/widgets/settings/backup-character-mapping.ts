@@ -24,44 +24,39 @@ function normalizedName(name: string): string {
     return name.trim().toLocaleLowerCase();
 }
 
-/**
- * Preselects a target for every character in the backup.
- *
- * Instance ids are generated per machine, so a backup never matches a local id.
- * A single same-named local character is offered as a merge — that is the common
- * migration case — while anything ambiguous (no match, or several characters
- * sharing the name) defaults to importing a new instance. The user can change
- * every entry before confirming; nothing is merged or dropped implicitly.
- */
+/** Prefer the original instance on repeat imports. A unique name is a fallback across installations. */
 export function defaultCharacterTargets(
     backupCharacters: ReadonlyArray<BackupCharacterSummary>,
     localCharacters: ReadonlyArray<LocalCharacterOption>,
 ): CharacterTargets {
-    const targets: Record<string, string> = {};
-    for (const backup of backupCharacters) {
-        const expected = normalizedName(backup.name);
-        const sameName = localCharacters.filter(
-            (local) => normalizedName(local.name) === expected,
-        );
-        targets[backup.id] =
-            sameName.length === 1 ? sameName[0].id : NEW_CHARACTER_TARGET;
+    const localIds = new Set(localCharacters.map(local => local.id));
+    const originalIds = new Set(backupCharacters.map(character => character.id));
+    const nameCounts = new Map<string, number>();
+    for (const source of backupCharacters) {
+        const name = normalizedName(source.name);
+        nameCounts.set(name, (nameCounts.get(name) ?? 0) + 1);
     }
-    return targets;
+    const byName = new Map<string, string>();
+    for (const local of localCharacters) {
+        const name = normalizedName(local.name);
+        // A name can suggest a single pair, never join distinct histories by default.
+        if (!name || nameCounts.get(name) !== 1) continue;
+        byName.set(name, byName.has(name) || originalIds.has(local.id) ? NEW_CHARACTER_TARGET : local.id);
+    }
+    return Object.fromEntries(backupCharacters.map(({ id, name }) => [
+        id,
+        localIds.has(id) ? id : byName.get(normalizedName(name)) ?? NEW_CHARACTER_TARGET,
+    ]));
 }
 
-/**
- * Splits the selector state into the IPC payload.
- *
- * Both sentinels are recognised here so a merge list can never contain one of
- * them by accident.
- */
+/** The backend applies the selected conflict strategy directly to unchanged IDs. */
 export function buildCharacterPlan(targets: CharacterTargets): CharacterPlan {
     const merges: CharacterMerge[] = [];
     const ignored: string[] = [];
     for (const [importedId, targetId] of Object.entries(targets)) {
         if (targetId === IGNORE_CHARACTER_TARGET) {
             ignored.push(importedId);
-        } else if (targetId !== NEW_CHARACTER_TARGET && targetId.length > 0) {
+        } else if (targetId !== NEW_CHARACTER_TARGET && targetId !== importedId) {
             merges.push({ imported_id: importedId, target_id: targetId });
         }
     }

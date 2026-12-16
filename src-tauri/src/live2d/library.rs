@@ -1,13 +1,14 @@
 use super::{
     ensure_profile_for_model, load_saved_model_profile, normalize_relative_model_path,
-    save_model_profile, Live2dStore,
+    profile_path_for_model, save_model_profile, Live2dStore,
 };
 use crate::error::KokoroError;
 use serde::Serialize;
 use std::fs;
 use std::io;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use tempfile::TempDir;
 use zip::write::SimpleFileOptions;
 
 #[derive(Debug, Serialize, specta::Type)]
@@ -33,124 +34,134 @@ impl Live2dStore {
     /// └── (editor files, ReadMe, etc.)
     /// ```
     ///
-    /// We extract the full zip into `{app_data_dir}/live2d_models/` and then
-    /// locate the `.model3.json` inside.
+    /// Extract outside the visible library so failed imports leave no partial model.
     pub(crate) fn import_zip(&self, zip_path: String) -> Result<String, KokoroError> {
-        let archive_path = std::path::Path::new(&zip_path);
-        if !archive_path.exists() {
-            return Err(KokoroError::NotFound("Zip file does not exist".to_string()));
-        }
-
-        let models_dir = self.models_dir();
-        fs::create_dir_all(&models_dir)
-            .map_err(|e| KokoroError::Internal(format!("Failed to create models dir: {}", e)))?;
-        let import_tmp_dir = self.app_data.join(format!(
-            "live2d_import_tmp_{}",
-            chrono::Utc::now().timestamp_millis()
-        ));
-        if import_tmp_dir.exists() {
-            if import_tmp_dir.is_dir() {
-                fs::remove_dir_all(&import_tmp_dir).map_err(|e| {
-                    KokoroError::Internal(format!("Failed to clear temp import dir: {}", e))
-                })?;
-            } else {
-                fs::remove_file(&import_tmp_dir).map_err(|e| {
-                    KokoroError::Internal(format!("Failed to clear temp import file: {}", e))
-                })?;
-            }
-        }
-        fs::create_dir_all(&import_tmp_dir).map_err(|e| {
-            KokoroError::Internal(format!("Failed to create temp import dir: {}", e))
+        let file = fs::File::open(zip_path).map_err(|error| match error.kind() {
+            io::ErrorKind::NotFound => KokoroError::NotFound("Zip file does not exist".into()),
+            _ => error.into(),
         })?;
-
-        let file = fs::File::open(archive_path).map_err(KokoroError::from)?;
-        let mut archive = zip::ZipArchive::new(file).map_err(KokoroError::from)?;
+        let mut archive = zip::ZipArchive::new(file)?;
+        let workspace = self.import_workspace()?;
+        let extracted = workspace.path().join("extracted");
 
         for i in 0..archive.len() {
-            let mut entry = archive.by_index(i).map_err(KokoroError::from)?;
-            let outpath = match entry.enclosed_name() {
-                Some(path) => import_tmp_dir.join(path),
-                None => continue,
+            let mut entry = archive.by_index(i)?;
+            let Some(path) = entry.enclosed_name() else {
+                continue;
             };
-            if entry.name().ends_with('/') {
-                fs::create_dir_all(&outpath).map_err(KokoroError::from)?;
+            let outpath = extracted.join(path);
+            if entry.is_dir() {
+                fs::create_dir_all(outpath)?;
             } else {
                 if let Some(parent) = outpath.parent() {
-                    if !parent.exists() {
-                        fs::create_dir_all(parent).map_err(KokoroError::from)?;
-                    }
+                    fs::create_dir_all(parent)?;
                 }
-                let mut outfile = fs::File::create(&outpath).map_err(KokoroError::from)?;
-                io::copy(&mut entry, &mut outfile).map_err(KokoroError::from)?;
+                let mut outfile = fs::File::create(&outpath)?;
+                io::copy(&mut entry, &mut outfile)?;
             }
         }
+        drop(archive);
 
-        let result = (|| -> Result<String, KokoroError> {
-            let model_json = find_model3_json(&import_tmp_dir).ok_or_else(|| {
-                KokoroError::NotFound("No .model3.json file found in the zip archive".to_string())
-            })?;
-            let model_root = find_model_root(&model_json).ok_or_else(|| {
-                KokoroError::NotFound(
-                    "Cannot find model root directory (no .moc3 file found near .model3.json)"
-                        .to_string(),
-                )
-            })?;
+        let model_json = find_model3_json(&extracted).ok_or_else(|| {
+            KokoroError::NotFound("No .model3.json file found in the zip archive".into())
+        })?;
+        self.install_import(workspace, &model_json, Some(&extracted))
+    }
 
-            let folder_name = if model_root == import_tmp_dir {
-                model_folder_name_from_model_json(&model_json).map_err(KokoroError::Validation)?
-            } else {
-                model_root
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .filter(|name| !name.trim().is_empty())
-                    .ok_or_else(|| {
-                        KokoroError::Validation("Invalid model folder name".to_string())
-                    })?
-                    .to_string()
-            };
-            let target_dir = models_dir.join(&folder_name);
+    /// Import the selected entry point, even if the same folder has other models.
+    pub(crate) fn import_folder(&self, model_json_path: String) -> Result<String, KokoroError> {
+        let model_json = Path::new(&model_json_path);
+        if !model_json.is_file() || !model_json_path.ends_with(".model3.json") {
+            return Err(KokoroError::NotFound(
+                "model3.json file does not exist".into(),
+            ));
+        }
+        self.install_import(self.import_workspace()?, model_json, None)
+    }
 
-            if target_dir.exists() {
-                if target_dir.is_dir() {
-                    fs::remove_dir_all(&target_dir).map_err(|e| {
-                        KokoroError::Internal(format!(
-                            "Failed to remove existing model folder: {}",
-                            e
-                        ))
-                    })?;
-                } else {
-                    fs::remove_file(&target_dir).map_err(|e| {
-                        KokoroError::Internal(format!(
-                            "Failed to remove existing model file: {}",
-                            e
-                        ))
-                    })?;
+    fn import_workspace(&self) -> Result<TempDir, KokoroError> {
+        fs::create_dir_all(&self.app_data)?;
+        Ok(tempfile::Builder::new()
+            .prefix("live2d_import_")
+            .tempdir_in(&self.app_data)?)
+    }
+
+    fn install_import(
+        &self,
+        workspace: TempDir,
+        model_json: &Path,
+        extracted: Option<&Path>,
+    ) -> Result<String, KokoroError> {
+        let root = find_model_root(model_json, extracted).ok_or_else(|| {
+            KokoroError::NotFound(
+                "Cannot find model root directory (no .moc3 file found near .model3.json)".into(),
+            )
+        })?;
+        // Nested ZIP packages keep their directory name. Flat archives and
+        // folder imports use the selected model's filename as before.
+        let name = match extracted {
+            Some(base) if root != base => root
+                .file_name()
+                .and_then(|name| name.to_str())
+                .ok_or_else(|| KokoroError::Validation("Invalid model folder name".into()))?
+                .to_owned(),
+            _ => model_folder_name_from_model_json(model_json).map_err(KokoroError::Validation)?,
+        };
+        let name = normalize_model_folder_name(&name).map_err(KokoroError::Validation)?;
+        let entry = model_json
+            .strip_prefix(&root)
+            .map_err(|error| KokoroError::Validation(error.to_string()))?;
+        let relative = Path::new(&name)
+            .join(entry)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let pending = workspace.path().join("pending");
+        let staged = pending.join(&name);
+        fs::create_dir(&pending)?;
+        if extracted.is_some() {
+            fs::rename(root, &staged)?;
+        } else {
+            if workspace
+                .path()
+                .canonicalize()?
+                .starts_with(root.canonicalize()?)
+            {
+                return Err(KokoroError::Validation(
+                    "The model folder contains the import workspace".into(),
+                ));
+            }
+            copy_dir_recursive(&root, &staged)?;
+        }
+
+        // Multiple windows can finish unrelated extractions concurrently.
+        // Serialize the final read/replace so a second import never races rollback.
+        static INSTALL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _install = INSTALL
+            .lock()
+            .map_err(|_| KokoroError::Internal("Live2D import interrupted".into()))?;
+        let models = self.models_dir();
+        fs::create_dir_all(&models)?;
+        let target = match resolve_owned_model(&self.app_data, &name) {
+            Ok(target) => target,
+            Err(KokoroError::NotFound(_)) => models.join(&name),
+            Err(error) => return Err(error),
+        };
+
+        // A packaged profile has priority. Preserve custom cues when refreshing
+        // the same entry without one, while always rediscovering its capabilities.
+        if !profile_path_for_model(&pending, &relative)
+            .map_err(KokoroError::Validation)?
+            .try_exists()?
+        {
+            if let Ok(Some(saved)) = load_saved_model_profile(&models, &relative) {
+                if saved.model_path == relative {
+                    save_model_profile(&pending, &saved).map_err(KokoroError::Internal)?;
                 }
             }
-
-            fs::rename(&model_root, &target_dir).map_err(|e| {
-                KokoroError::Internal(format!(
-                    "Failed to move extracted model folder into place: {}",
-                    e
-                ))
-            })?;
-
-            let copied_model_json = find_model3_json(&target_dir).ok_or_else(|| {
-                KokoroError::NotFound(
-                    "Copied model folder does not contain a .model3.json file".to_string(),
-                )
-            })?;
-            let relative = copied_model_json.strip_prefix(&models_dir).map_err(|e| {
-                KokoroError::Internal(format!("Failed to compute relative path: {}", e))
-            })?;
-            let relative_str = relative.to_string_lossy().replace('\\', "/");
-
-            ensure_profile_for_model(&models_dir, &relative_str).map_err(KokoroError::Internal)?;
-            Ok(relative_str)
-        })();
-
-        let _ = fs::remove_dir_all(&import_tmp_dir);
-        result
+        }
+        ensure_profile_for_model(&pending, &relative).map_err(KokoroError::Internal)?;
+        replace_model_directory(workspace, &staged, &target)?;
+        Ok(relative)
     }
 
     /// List all imported Live2D models found under `{app_data_dir}/live2d_models/`.
@@ -200,7 +211,7 @@ impl Live2dStore {
 
     /// Delete an imported Live2D model by its folder name.
     pub(crate) fn delete_model(&self, model_name: String) -> Result<(), KokoroError> {
-        let model_path = resolve_owned_model_for_deletion(&self.app_data, &model_name)?;
+        let model_path = resolve_owned_model(&self.app_data, &model_name)?;
 
         if model_path.is_dir() {
             fs::remove_dir_all(&model_path).map_err(|e| {
@@ -283,67 +294,6 @@ impl Live2dStore {
         Ok(new_model_path)
     }
 
-    /// Import a Live2D model from an extracted folder (by its .model3.json path).
-    ///
-    /// Finds the model root directory (the folder containing .moc3), copies the
-    /// entire folder into `{app_data_dir}/live2d_models/{folder_name}/`, and
-    /// returns the relative path to the .model3.json (same format as zip import).
-    pub(crate) fn import_folder(&self, model_json_path: String) -> Result<String, KokoroError> {
-        let json_path = std::path::Path::new(&model_json_path);
-        if !json_path.exists() {
-            return Err(KokoroError::NotFound(
-                "model3.json file does not exist".to_string(),
-            ));
-        }
-
-        // Walk up from the .model3.json to find the model root (directory containing a .moc3 file)
-        let model_root = find_model_root(json_path).ok_or_else(|| {
-            KokoroError::NotFound(
-                "Cannot find model root directory (no .moc3 file found in parent directories)"
-                    .to_string(),
-            )
-        })?;
-
-        let folder_name =
-            model_folder_name_from_model_json(json_path).map_err(KokoroError::Validation)?;
-
-        // Determine target directory
-        let models_dir = self.models_dir();
-        let target_dir = models_dir.join(&folder_name);
-
-        // If target already exists, remove it first (re-import scenario)
-        if target_dir.exists() {
-            if target_dir.is_dir() {
-                fs::remove_dir_all(&target_dir).map_err(|e| {
-                    KokoroError::Internal(format!("Failed to remove existing model folder: {}", e))
-                })?;
-            } else {
-                fs::remove_file(&target_dir).map_err(|e| {
-                    KokoroError::Internal(format!("Failed to remove existing model file: {}", e))
-                })?;
-            }
-        }
-
-        // Copy the entire model folder
-        copy_dir_recursive(&model_root, &target_dir)
-            .map_err(|e| KokoroError::Internal(format!("Failed to copy model folder: {}", e)))?;
-
-        // Validate the copy by finding .model3.json in the target
-        let model_json = find_model3_json(&target_dir).ok_or_else(|| {
-            KokoroError::NotFound("Copied folder does not contain a .model3.json file".to_string())
-        })?;
-
-        let relative = model_json.strip_prefix(&models_dir).map_err(|e| {
-            KokoroError::Internal(format!("Failed to compute relative path: {}", e))
-        })?;
-
-        let relative_str = relative.to_string_lossy().replace('\\', "/");
-
-        ensure_profile_for_model(&models_dir, &relative_str).map_err(KokoroError::Internal)?;
-
-        Ok(relative_str)
-    }
-
     pub(crate) fn export_model(
         &self,
         model_path: String,
@@ -396,7 +346,32 @@ impl Live2dStore {
     }
 }
 
-fn model_folder_name_from_model_json(model_json: &std::path::Path) -> Result<String, String> {
+fn replace_model_directory(
+    workspace: TempDir,
+    staged: &Path,
+    target: &Path,
+) -> Result<(), KokoroError> {
+    if !target.try_exists()? {
+        return Ok(fs::rename(staged, target)?);
+    }
+
+    let previous = workspace.path().join("previous");
+    fs::rename(target, &previous)?;
+    if let Err(error) = fs::rename(staged, target) {
+        if let Err(restore) = fs::rename(&previous, target) {
+            // Another process may have taken the destination. Preserve the old model for recovery.
+            let _ = workspace.keep();
+            return Err(KokoroError::Internal(format!(
+                "Live2D import failed ({error}); could not restore the previous model ({restore}). Backup: {}",
+                previous.display()
+            )));
+        }
+        return Err(error.into());
+    }
+    Ok(())
+}
+
+fn model_folder_name_from_model_json(model_json: &Path) -> Result<String, String> {
     let stem = model_json
         .file_stem()
         .and_then(|n| n.to_str())
@@ -411,7 +386,7 @@ fn normalize_model_folder_name(name: &str) -> Result<String, String> {
     if trimmed.is_empty() {
         return Err("Model name cannot be empty".to_string());
     }
-    if trimmed == "." || trimmed == ".." {
+    if Path::new(trimmed).file_name() != Some(std::ffi::OsStr::new(trimmed)) {
         return Err("Invalid model name".to_string());
     }
     if trimmed.contains('/') || trimmed.contains('\\') {
@@ -420,10 +395,7 @@ fn normalize_model_folder_name(name: &str) -> Result<String, String> {
     Ok(trimmed.to_string())
 }
 
-fn resolve_owned_model_for_deletion(
-    app_data_dir: &std::path::Path,
-    model_name: &str,
-) -> Result<PathBuf, KokoroError> {
+fn resolve_owned_model(app_data_dir: &Path, model_name: &str) -> Result<PathBuf, KokoroError> {
     let normalized = normalize_model_folder_name(model_name).map_err(KokoroError::Validation)?;
     let canonical_app_data = app_data_dir.canonicalize().map_err(|error| {
         KokoroError::Internal(format!("Failed to resolve app data directory: {}", error))
@@ -498,14 +470,13 @@ fn is_symlink_or_reparse_point(metadata: &fs::Metadata) -> bool {
 
 /// Walk up from a .model3.json file to find the model root directory.
 /// The root is the directory (or an ancestor) that contains a .moc3 file.
-fn find_model_root(model_json: &std::path::Path) -> Option<PathBuf> {
-    let mut dir = model_json.parent()?;
-    loop {
-        if dir_contains_moc3(dir) {
-            return Some(dir.to_path_buf());
-        }
-        dir = dir.parent()?;
-    }
+fn find_model_root(model_json: &Path, boundary: Option<&Path>) -> Option<PathBuf> {
+    model_json
+        .parent()?
+        .ancestors()
+        .take_while(|path| boundary.is_none_or(|base| path.starts_with(base)))
+        .find(|path| dir_contains_moc3(path))
+        .map(Path::to_path_buf)
 }
 
 /// Check if a directory directly contains a .moc3 file.
@@ -513,7 +484,7 @@ fn dir_contains_moc3(dir: &std::path::Path) -> bool {
     if let Ok(entries) = fs::read_dir(dir) {
         for entry in entries.flatten() {
             if let Some(name) = entry.path().file_name().and_then(|n| n.to_str()) {
-                if name.ends_with(".moc3") {
+                if name.ends_with(".moc3") && entry.path().is_file() {
                     return true;
                 }
             }
@@ -529,7 +500,14 @@ fn copy_dir_recursive(src: &std::path::Path, dst: &std::path::Path) -> io::Resul
         let entry = entry?;
         let src_path = entry.path();
         let dst_path = dst.join(entry.file_name());
-        if src_path.is_dir() {
+        let metadata = fs::symlink_metadata(&src_path)?;
+        if is_symlink_or_reparse_point(&metadata) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Redirected Live2D model entry",
+            ));
+        }
+        if metadata.is_dir() {
             copy_dir_recursive(&src_path, &dst_path)?;
         } else {
             fs::copy(&src_path, &dst_path)?;
@@ -609,6 +587,133 @@ fn find_model3_json(dir: &std::path::Path) -> Option<PathBuf> {
 mod tests {
     use super::*;
 
+    fn write_zip(path: &Path, files: &[(&str, &str)]) {
+        let mut zip = zip::ZipWriter::new(fs::File::create(path).unwrap());
+        for &(name, body) in files {
+            zip.start_file(name, SimpleFileOptions::default()).unwrap();
+            zip.write_all(body.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap();
+    }
+
+    fn assert_workspace_clean(store: &Live2dStore) {
+        assert_eq!(fs::read_dir(&store.app_data).unwrap().count(), 1);
+        assert_eq!(store.list_models().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn rejected_folder_and_zip_reimports_preserve_the_installed_model() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Live2dStore::new(temp.path().join("app"));
+        let source = temp.path().join("source");
+        fs::create_dir(&source).unwrap();
+        let entry = source.join("pico.model3.json");
+        fs::write(&entry, "{}").unwrap();
+        fs::write(source.join("pico.moc3"), "original").unwrap();
+        let path = store
+            .import_folder(entry.to_string_lossy().into_owned())
+            .unwrap();
+        assert_eq!(path, "pico/pico.model3.json");
+
+        fs::write(&entry, "{").unwrap();
+        assert!(store
+            .import_folder(entry.to_string_lossy().into_owned())
+            .is_err());
+        assert_eq!(
+            fs::read_to_string(store.models_dir().join(&path)).unwrap(),
+            "{}"
+        );
+        assert_workspace_clean(&store);
+
+        let archive = temp.path().join("new.zip");
+        write_zip(
+            &archive,
+            &[("pico.model3.json", "{"), ("pico.moc3", "invalid")],
+        );
+        assert!(store
+            .import_zip(archive.to_string_lossy().into_owned())
+            .is_err());
+        assert_eq!(
+            fs::read_to_string(store.models_dir().join("pico/pico.moc3")).unwrap(),
+            "original"
+        );
+        assert_workspace_clean(&store);
+
+        write_zip(
+            &archive,
+            &[
+                ("pico.model3.json", "{}"),
+                ("pico.moc3", "replacement"),
+                (".kokoro-live2d-profile.json", "not json"),
+            ],
+        );
+        assert!(store
+            .import_zip(archive.to_string_lossy().into_owned())
+            .is_err());
+        assert_eq!(
+            fs::read_to_string(store.models_dir().join("pico/pico.moc3")).unwrap(),
+            "original"
+        );
+        assert_workspace_clean(&store);
+    }
+
+    #[test]
+    fn zip_refresh_keeps_custom_cues_and_rebuilds_capabilities_before_replacement() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Live2dStore::new(temp.path().join("app"));
+        let archive = temp.path().join("model.zip");
+        let import = || {
+            store
+                .import_zip(archive.to_string_lossy().into_owned())
+                .unwrap()
+        };
+        write_zip(
+            &archive,
+            &[
+                ("pico.moc3", "first"),
+                ("pico.model3.json", "{}"),
+                ("obsolete", "old"),
+            ],
+        );
+        let path = import();
+        let mut profile = store.profile(&path).unwrap();
+        profile
+            .semantic_cue_map
+            .insert("tap".into(), "smile".into());
+        store.save_profile(profile).unwrap();
+
+        write_zip(
+            &archive,
+            &[
+                ("pico/pico.moc3", "second"),
+                ("pico/pico.model3.json", r#"{"HitAreas":[{"Name":"Head"}]}"#),
+            ],
+        );
+        assert_eq!(import(), path);
+        let refreshed = store.profile(&path).unwrap();
+        assert_eq!(refreshed.model_path, path);
+        assert_eq!(refreshed.available_hit_areas, ["Head"]);
+        assert_eq!(refreshed.semantic_cue_map["tap"], "smile");
+        assert!(!store.models_dir().join("pico/obsolete").exists());
+        assert_workspace_clean(&store);
+    }
+
+    #[test]
+    fn failed_directory_promotion_restores_the_previous_model() {
+        let temp = tempfile::tempdir().unwrap();
+        let workspace = tempfile::tempdir_in(temp.path()).unwrap();
+        let target = temp.path().join("pico");
+        fs::create_dir(&target).unwrap();
+        fs::write(target.join("pico.moc3"), "original").unwrap();
+        let missing = workspace.path().join("missing");
+        assert!(replace_model_directory(workspace, &missing, &target).is_err());
+        assert_eq!(
+            fs::read_to_string(target.join("pico.moc3")).unwrap(),
+            "original"
+        );
+        assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 1);
+    }
+
     #[test]
     fn deletion_resolves_only_a_direct_owned_model() {
         let temp = tempfile::tempdir().expect("temp dir");
@@ -616,8 +721,8 @@ mod tests {
         let model_dir = models_dir.join("pico");
         fs::create_dir_all(&model_dir).expect("model dir");
 
-        let resolved = resolve_owned_model_for_deletion(temp.path(), "pico")
-            .expect("direct model should resolve");
+        let resolved =
+            resolve_owned_model(temp.path(), "pico").expect("direct model should resolve");
 
         assert_eq!(resolved, model_dir.canonicalize().expect("canonical model"));
     }
@@ -628,8 +733,8 @@ mod tests {
         let models_dir = temp.path().join("live2d_models");
         fs::create_dir_all(&models_dir).expect("models dir");
 
-        let error = resolve_owned_model_for_deletion(temp.path(), "missing")
-            .expect_err("missing model should fail");
+        let error =
+            resolve_owned_model(temp.path(), "missing").expect_err("missing model should fail");
 
         assert!(matches!(error, KokoroError::NotFound(_)));
     }
@@ -647,8 +752,8 @@ mod tests {
             "../live2d_models_backup",
             "pico/../../live2d_models_backup",
         ] {
-            let error = resolve_owned_model_for_deletion(temp.path(), candidate)
-                .expect_err("traversal should fail");
+            let error =
+                resolve_owned_model(temp.path(), candidate).expect_err("traversal should fail");
             assert!(matches!(error, KokoroError::Validation(_)));
         }
         assert!(sibling.exists());
@@ -666,8 +771,8 @@ mod tests {
         fs::create_dir_all(&outside).expect("outside dir");
         symlink(&outside, models_dir.join("escape")).expect("symlink");
 
-        let error = resolve_owned_model_for_deletion(temp.path(), "escape")
-            .expect_err("outside symlink should fail");
+        let error =
+            resolve_owned_model(temp.path(), "escape").expect_err("outside symlink should fail");
         assert!(matches!(error, KokoroError::Validation(_)));
         assert!(outside.exists());
     }
@@ -682,7 +787,7 @@ mod tests {
         fs::create_dir_all(outside.join("victim")).expect("outside model");
         symlink(&outside, temp.path().join("live2d_models")).expect("root symlink");
 
-        let error = resolve_owned_model_for_deletion(temp.path(), "victim")
+        let error = resolve_owned_model(temp.path(), "victim")
             .expect_err("redirected model root should fail");
 
         assert!(matches!(error, KokoroError::Validation(_)));
@@ -710,7 +815,7 @@ mod tests {
             String::from_utf8_lossy(&output.stderr)
         );
 
-        let error = resolve_owned_model_for_deletion(temp.path(), "victim")
+        let error = resolve_owned_model(temp.path(), "victim")
             .expect_err("redirected model root should fail");
 
         assert!(matches!(error, KokoroError::Validation(_)));

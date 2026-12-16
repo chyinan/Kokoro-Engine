@@ -1619,7 +1619,7 @@ export type ImportPreview_Deserialize = {
 	has_configs: boolean,
 	config_files: string[],
 	stats: BackupStats,
-	/**  Empty when the backup predates the SQLite character table. */
+	/**  Includes legacy character profiles reconstructed from the staged backup. */
 	characters: BackupCharacterSummary[],
 };
 
@@ -1629,7 +1629,7 @@ export type ImportPreview_Serialize = {
 	has_configs: boolean,
 	config_files: string[],
 	stats: BackupStats,
-	/**  Empty when the backup predates the SQLite character table. */
+	/**  Includes legacy character profiles reconstructed from the staged backup. */
 	characters: BackupCharacterSummary[],
 };
 

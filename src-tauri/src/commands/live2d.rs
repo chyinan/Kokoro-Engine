@@ -1,5 +1,8 @@
 use crate::error::KokoroError;
-use crate::ipc::{events::Live2dProfileUpdated, wire::{emit, Response}};
+use crate::ipc::{
+    events::Live2dProfileUpdated,
+    wire::{emit, Response},
+};
 use crate::live2d::{Live2dModelInfo, Live2dModelProfile, Live2dStore};
 use std::path::PathBuf;
 use tauri::{AppHandle, Manager};
@@ -72,8 +75,7 @@ pub async fn get_live2d_model_profile(
     app: AppHandle,
     model_path: String,
 ) -> Result<Response<Live2dModelProfile>, String> {
-    model_store(&app)?.profile(&model_path)
-        .map(Response)
+    model_store(&app)?.profile(&model_path).map(Response)
 }
 
 #[tauri::command]
@@ -106,7 +108,5 @@ fn model_store(app: &AppHandle) -> Result<Live2dStore, String> {
 }
 
 pub(crate) fn legacy_app_data_dir() -> PathBuf {
-    crate::utils::paths::data_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("com.chyin.kokoro")
+    crate::utils::paths::app_data_dir()
 }

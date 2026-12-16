@@ -78,7 +78,7 @@ impl Live2dStore {
     }
 
     pub(crate) fn profile(&self, model_path: &str) -> Result<Live2dModelProfile, String> {
-        ensure_profile_for_model(&self.models_dir(), model_path)
+        read_model_profile(&self.models_dir(), model_path)
     }
 
     pub(crate) fn save_profile(
@@ -86,16 +86,8 @@ impl Live2dStore {
         profile: Live2dModelProfile,
     ) -> Result<Live2dModelProfile, String> {
         let models_dir = self.models_dir();
-        let discovered = discover_model_profile(&models_dir, &profile.model_path)?;
-        let merged = Live2dModelProfile {
-            version: 3,
-            model_path: discovered.model_path,
-            available_expressions: discovered.available_expressions,
-            available_motion_groups: discovered.available_motion_groups,
-            available_hit_areas: discovered.available_hit_areas,
-            cue_map: profile.cue_map,
-            semantic_cue_map: normalize_semantic_map(profile.semantic_cue_map),
-        };
+        let mut merged = discover_model_profile(&models_dir, &profile.model_path)?;
+        apply_cues(&mut merged, profile);
         save_model_profile(&models_dir, &merged)?;
         Ok(merged)
     }
@@ -105,7 +97,7 @@ impl Live2dStore {
             .map_err(|error| format!("Failed to create app data dir: {error}"))?;
         let normalized = model_path.map(normalize_relative_model_path).transpose()?;
         let content = serde_json::json!({ "model_path": normalized });
-        fs::write(&self.active_model_state_path, content.to_string())
+        crate::config::save_json_config(&self.active_model_state_path, &content, "LIVE2D")
             .map_err(|error| format!("Failed to persist active Live2D model: {error}"))
     }
 
@@ -136,25 +128,28 @@ impl Live2dStore {
     }
 }
 
+fn apply_cues(profile: &mut Live2dModelProfile, saved: Live2dModelProfile) {
+    profile.cue_map = saved.cue_map;
+    profile.semantic_cue_map = normalize_semantic_map(saved.semantic_cue_map);
+}
+
+// Reading a profile must never publish stale bindings over a simultaneous edit.
+fn read_model_profile(
+    models_dir: &std::path::Path,
+    model_path: &str,
+) -> Result<Live2dModelProfile, String> {
+    let mut profile = discover_model_profile(models_dir, model_path)?;
+    if let Some(saved) = load_saved_model_profile(models_dir, model_path)? {
+        apply_cues(&mut profile, saved);
+    }
+    Ok(profile)
+}
+
 fn ensure_profile_for_model(
     models_dir: &std::path::Path,
     model_path: &str,
 ) -> Result<Live2dModelProfile, String> {
-    let discovered = discover_model_profile(models_dir, model_path)?;
-    let profile = match load_saved_model_profile(models_dir, model_path) {
-        Ok(Some(saved)) => Live2dModelProfile {
-            version: 3,
-            model_path: discovered.model_path.clone(),
-            available_expressions: discovered.available_expressions.clone(),
-            available_motion_groups: discovered.available_motion_groups.clone(),
-            available_hit_areas: discovered.available_hit_areas.clone(),
-            cue_map: saved.cue_map,
-            semantic_cue_map: normalize_semantic_map(saved.semantic_cue_map),
-        },
-        Ok(None) => discovered,
-        Err(err) => return Err(err),
-    };
-
+    let profile = read_model_profile(models_dir, model_path)?;
     save_model_profile(models_dir, &profile)?;
     Ok(profile)
 }
@@ -398,21 +393,12 @@ fn save_model_profile(
     profile: &Live2dModelProfile,
 ) -> Result<(), String> {
     let profile_path = profile_path_for_model(models_dir, &profile.model_path)?;
-    if let Some(parent) = profile_path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("Failed to create profile dir '{}': {}", parent.display(), e))?;
-    }
-
-    let serialized = serde_json::to_string_pretty(profile)
-        .map_err(|e| format!("Failed to serialize model profile: {}", e))?;
-    fs::write(&profile_path, serialized).map_err(|e| {
+    crate::config::save_json_config(&profile_path, profile, "LIVE2D").map_err(|error| {
         format!(
-            "Failed to write model profile '{}': {}",
-            profile_path.display(),
-            e
+            "Failed to write model profile '{}': {error}",
+            profile_path.display()
         )
-    })?;
-    Ok(())
+    })
 }
 
 fn normalize_relative_model_path(model_path: &str) -> Result<String, String> {
@@ -464,6 +450,24 @@ fn normalize_semantic_key(raw_key: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn profile_queries_do_not_create_or_rewrite_files() {
+        let root = tempfile::tempdir().unwrap();
+        let store = Live2dStore::new(root.path().to_path_buf());
+        let path = profile_path_for_model(&store.models_dir(), BUILTIN_LIVE2D_MODEL_PATH).unwrap();
+        let mut profile = store.profile(BUILTIN_LIVE2D_MODEL_PATH).unwrap();
+        assert!(!path.exists());
+        profile.available_motion_groups.clear();
+        profile.semantic_cue_map = HashMap::from([(" Emotion:Happy ".into(), " smile ".into())]);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let raw = serde_json::to_vec(&profile).unwrap();
+        fs::write(&path, &raw).unwrap();
+        let loaded = store.profile(BUILTIN_LIVE2D_MODEL_PATH).unwrap();
+        assert_eq!(loaded.available_motion_groups.get("Idle"), Some(&3));
+        assert_eq!(loaded.semantic_cue_map["emotion:happy"], "smile");
+        assert_eq!(fs::read(path).unwrap(), raw);
+    }
 
     #[test]
     fn active_selection_reads_and_updates_profiles_in_the_injected_root() {

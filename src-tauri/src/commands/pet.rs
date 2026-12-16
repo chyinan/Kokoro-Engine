@@ -1,5 +1,8 @@
 use crate::error::KokoroError;
-use crate::ipc::{events::{BubbleTextUpdate, PetWindowClosed}, wire::emit};
+use crate::ipc::{
+    events::{BubbleTextUpdate, PetWindowClosed},
+    wire::emit,
+};
 use crate::lifecycle::{AppLifecycle, TaskScope, TaskStage};
 use serde::{Deserialize, Serialize};
 use tauri::Manager;
@@ -73,14 +76,8 @@ impl Default for PetConfig {
     }
 }
 
-fn app_data_dir() -> std::path::PathBuf {
-    crate::utils::paths::data_dir()
-        .unwrap_or_else(|| std::path::PathBuf::from("."))
-        .join("com.chyin.kokoro")
-}
-
 pub fn load_pet_config() -> PetConfig {
-    let path = app_data_dir().join("pet_config.json");
+    let path = crate::utils::paths::app_data_dir().join("pet_config.json");
     if let Ok(content) = std::fs::read_to_string(&path) {
         if let Ok(cfg) = serde_json::from_str::<PetConfig>(&content) {
             return cfg;
@@ -90,7 +87,7 @@ pub fn load_pet_config() -> PetConfig {
 }
 
 fn save_pet_config_to_disk(config: &PetConfig) -> Result<(), KokoroError> {
-    let dir = app_data_dir();
+    let dir = crate::utils::paths::app_data_dir();
     std::fs::create_dir_all(&dir).map_err(KokoroError::from)?;
     let path = dir.join("pet_config.json");
     let content = serde_json::to_string_pretty(config).map_err(KokoroError::from)?;
@@ -378,8 +375,7 @@ pub async fn hide_pet_window(app: tauri::AppHandle) -> Result<(), KokoroError> {
         set_pet_enabled(&app, false)?;
 
         // Emit event to notify main window
-        emit(&app, PetWindowClosed)
-            .map_err(|e| KokoroError::Internal(e.to_string()))?;
+        emit(&app, PetWindowClosed).map_err(|e| KokoroError::Internal(e.to_string()))?;
     }
     Ok(())
 }
@@ -524,8 +520,7 @@ pub async fn show_bubble_window(app: tauri::AppHandle, text: String) -> Result<(
 pub async fn update_bubble_text(app: tauri::AppHandle, text: String) -> Result<(), KokoroError> {
     if let Some(win) = app.get_webview_window("bubble") {
         sync_bubble_window_to_pet(&app)?;
-        emit(&win, BubbleTextUpdate(text))
-            .map_err(|e| KokoroError::Internal(e.to_string()))?;
+        emit(&win, BubbleTextUpdate(text)).map_err(|e| KokoroError::Internal(e.to_string()))?;
         Ok(())
     } else {
         Err(KokoroError::NotFound("bubble window not found".to_string()))

@@ -11,6 +11,7 @@ pub mod memory_event_ingress;
 pub mod memory_extractor;
 pub mod migration_compatibility;
 pub mod prompts;
+pub(crate) mod restore;
 pub mod router;
 pub mod typing_sim;
 

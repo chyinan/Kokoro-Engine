@@ -1,0 +1,538 @@
+//! Prompt construction from an immutable turn snapshot. Callers append the new
+//! user message; the incoming query here is only used for memory retrieval.
+use super::{
+    is_vision_context_message, normalized_language_name, should_include_message_for_llm_history,
+    AIOrchestrator, ChatTurnGuard, MemorySnippet, Message, DEFAULT_CHARACTER_ID,
+    DEFAULT_CHARACTER_NAME, DEFAULT_SYSTEM_PROMPT, DEFAULT_USER_NAME,
+    MAX_IN_MEMORY_HISTORY_MESSAGES,
+};
+use crate::ai::memory::{MemoryRetrievalMode, MemorySearchResult};
+use crate::characters::activation::BackendRuntimeSnapshot;
+use crate::chat::ownership::PromptSnapshot;
+use crate::chat::persistence::ConversationTarget;
+use crate::live2d::Live2dCueMap;
+use anyhow::Result;
+
+pub(super) fn memory_write_language_instruction(response_language: &str) -> Option<String> {
+    let language = normalized_language_name(response_language)?;
+    Some(format!(
+        "When writing or updating memory entries, write the stored memory text in {language}. \
+         This includes the fact argument for store_memory. If the source text uses another language, \
+         translate or summarize it into {language}; preserve proper nouns, code identifiers, \
+         product names, and exact quoted phrases only when necessary."
+    ))
+}
+
+/// Preserves keyword/BM25 snippets when semantic retrieval is unavailable.
+pub(super) fn memory_context_for_prompt(
+    result: MemorySearchResult,
+) -> (Vec<MemorySnippet>, Option<String>) {
+    let warning = (result.mode == MemoryRetrievalMode::Unavailable).then(|| {
+        "memory semantic retrieval unavailable; keyword results still included".to_string()
+    });
+    (result.snippets, warning)
+}
+
+fn stable_system_message(
+    snapshot: &PromptSnapshot,
+    tool_prompt: Option<&str>,
+    native_tools_enabled: bool,
+    desktop_context: bool,
+) -> Message {
+    let mut system_parts = vec![format!(
+        "<rules>\n{}\n</rules>",
+        crate::ai::prompts::core_persona_prompt(native_tools_enabled)
+    )];
+    let persona = &snapshot.system_prompt;
+    let prefix = snapshot
+        .jailbreak_prompt
+        .replace("{{char}}", &snapshot.character_name)
+        .replace("{{user}}", &snapshot.user_name);
+    let separator = if snapshot.jailbreak_prompt.is_empty() || persona.is_empty() {
+        ""
+    } else {
+        "\n\n"
+    };
+    system_parts.push(format!(
+        "<character>\n{prefix}{separator}{persona}\n</character>"
+    ));
+    if let Some(tools) = tool_prompt.filter(|prompt| !prompt.is_empty()) {
+        system_parts.push(format!("<tools>\n{tools}\n</tools>"));
+    }
+    if let Some(cue_map) = snapshot.cue_map.as_ref().filter(|_| desktop_context) {
+        let mut cues: Vec<_> = cue_map
+            .iter()
+            .filter(|(_, binding)| !binding.exclude_from_prompt)
+            .map(|(cue, _)| cue.as_str())
+            .collect();
+        // Equivalent cue maps must yield the same cached system prefix.
+        cues.sort_unstable();
+        let cue_lines = cues.join(", ");
+        if !cue_lines.is_empty() {
+            system_parts.push(format!(
+                "<live2d>\nAvailable cues for the active model: {cue_lines}.\n\
+                 If the current reply clearly fits one of these existing cues, call the play_cue tool at an appropriate moment.\n\
+                 When calling play_cue, the cue argument must be exactly one item from this list.\n\
+                 Never invent a new cue name from an emotion word or description.\n\
+                 Do not rely only on text to describe expressions or actions when a matching cue should be triggered — always call the tool instead.\n\
+                 </live2d>"
+            ));
+        }
+    }
+    let resp_lang = &snapshot.response_language;
+    if !resp_lang.is_empty() {
+        system_parts.push(format!(
+            "<language>\nYou speak {}. All your replies must be in {}.\n</language>",
+            resp_lang, resp_lang
+        ));
+    }
+
+    if let Some(memory_language_rule) = memory_write_language_instruction(resp_lang) {
+        system_parts.push(format!(
+            "<memory_write_language>\n{}\n</memory_write_language>",
+            memory_language_rule
+        ));
+    }
+    Message {
+        role: "system".into(),
+        content: system_parts.join("\n\n"),
+        metadata: None,
+    }
+}
+
+/// Apply visibility before budgeting. The newest eligible message is kept
+/// even if it alone exceeds the mixed CJK/Latin budget.
+fn append_history(
+    messages: &mut Vec<Message>,
+    history: Vec<Message>,
+    desktop_context: bool,
+    vision_mode: &str,
+) {
+    const HISTORY_TOKEN_BUDGET: usize = 6000;
+    const CHARS_PER_TOKEN: usize = 2;
+    let latest_vision = history.iter().rposition(is_vision_context_message);
+    let history_start = messages.len();
+    let mut remaining = HISTORY_TOKEN_BUDGET * CHARS_PER_TOKEN;
+    for (index, message) in history.into_iter().enumerate().rev() {
+        if (!desktop_context && is_vision_context_message(&message))
+            || !should_include_message_for_llm_history(&message, index, latest_vision, vision_mode)
+        {
+            continue;
+        }
+        let length = message.content.chars().count();
+        if length > remaining {
+            if messages.len() == history_start {
+                messages.push(message);
+            }
+            break;
+        }
+        remaining -= length;
+        messages.push(message);
+        if messages.len() - history_start == MAX_IN_MEMORY_HISTORY_MESSAGES {
+            break;
+        }
+    }
+    messages[history_start..].reverse();
+}
+
+impl AIOrchestrator {
+    /// Called while the activation reader is held. The returned values are
+    /// owned by this turn and never observe a later UI selection or apply.
+    pub(crate) async fn prompt_snapshot(&self, character: &str) -> Result<PromptSnapshot> {
+        self.prompt_snapshot_with_runtime(character, None, None)
+            .await
+    }
+
+    pub(crate) fn implicit_default_runtime() -> BackendRuntimeSnapshot {
+        BackendRuntimeSnapshot {
+            character_id: DEFAULT_CHARACTER_ID.into(),
+            character_name: DEFAULT_CHARACTER_NAME.into(),
+            user_name: DEFAULT_USER_NAME.into(),
+            system_prompt: DEFAULT_SYSTEM_PROMPT.into(),
+            ..Default::default()
+        }
+    }
+
+    pub(crate) async fn prompt_snapshot_with_runtime(
+        &self,
+        character: &str,
+        runtime: Option<&BackendRuntimeSnapshot>,
+        cue_map: Option<Live2dCueMap>,
+    ) -> Result<PromptSnapshot> {
+        let mut snapshot = PromptSnapshot {
+            skip_memory: false,
+            cue_map,
+            system_prompt: self.system_prompt.lock().await.clone(),
+            character_name: self.character_name.lock().await.clone(),
+            user_name: self.user_name.lock().await.clone(),
+            response_language: self.response_language.lock().await.clone(),
+            user_language: self.user_language.lock().await.clone(),
+            jailbreak_prompt: self
+                .jailbreak_prompt
+                .lock()
+                .await
+                .clone()
+                .unwrap_or_default(),
+            vision_context_history_mode: self.vision_context_history_mode.lock().await.clone(),
+        };
+        if self.get_character_id().await == character {
+            return Ok(snapshot);
+        }
+        if let Some(runtime) = runtime {
+            snapshot.character_name = runtime.character_name.clone();
+            snapshot.user_name = runtime.user_name.clone();
+            snapshot.system_prompt = runtime.system_prompt.clone();
+            snapshot.response_language = runtime.response_language.clone();
+        } else {
+            let row: Option<(String, String, String, String, String)> = sqlx::query_as(
+                "SELECT name,persona,user_nickname,example_dialogue,runtime_profile_json FROM characters WHERE id=?"
+            ).bind(character).fetch_optional(&self.db).await?;
+            let (name, persona, nickname, example, runtime) =
+                row.ok_or_else(|| anyhow::anyhow!("Unknown character: {character}"))?;
+            let runtime: crate::characters::manifest::CharacterRuntimeProfile =
+                serde_json::from_str(&runtime)?;
+            snapshot.character_name = name;
+            snapshot.user_name = if nickname.trim().is_empty() {
+                DEFAULT_USER_NAME.into()
+            } else {
+                nickname
+            };
+            snapshot.system_prompt =
+                crate::characters::activation::compose_system_prompt(&persona, &example);
+            snapshot.response_language = runtime.response_language.unwrap_or_default();
+        }
+        Ok(snapshot)
+    }
+
+    /// Composes a prompt based on the user query, budgeting tokens for context.
+    /// Acquires a temporary [`ChatTurnGuard`] for standalone callers.
+    pub async fn compose_prompt(
+        &self,
+        query: &str,
+        allow_image_gen: bool,
+        tool_prompt: Option<String>,
+        native_tools_enabled: bool,
+        character_id: &str,
+    ) -> Result<(Vec<Message>, Vec<String>)> {
+        let _turn_guard = self.enter_chat_turn().map_err(anyhow::Error::msg)?;
+        if let Some(reason) = self.get_runtime_degraded().await {
+            return Err(anyhow::anyhow!("Character runtime is degraded: {reason}"));
+        }
+        // Capture the selected id and its history before a potentially slow
+        // retrieval. A concurrent selection change can then proceed independently.
+        let (conversation, history) = {
+            let _switch = self.selection.conversation_switch_lock.lock().await;
+            if self.get_character_id().await == character_id {
+                let id = self.selection.current_conversation_id.lock().await.clone();
+                let history = self
+                    .selection
+                    .history
+                    .lock()
+                    .await
+                    .iter()
+                    .cloned()
+                    .collect();
+                (id, history)
+            } else {
+                (None, Vec::new())
+            }
+        };
+        self.compose_chat_prompt(
+            query,
+            allow_image_gen,
+            tool_prompt,
+            native_tools_enabled,
+            character_id,
+            conversation.as_deref(),
+            Some(history),
+            true,
+            &self.prompt_snapshot(character_id).await?,
+        )
+        .await
+    }
+
+    /// Composes a prompt within an existing chat turn that already holds a [`ChatTurnGuard`].
+    /// Does not re-enter the activation gate, ensuring an active turn can complete without re-entrancy issues.
+    pub async fn compose_prompt_with_guard(
+        &self,
+        query: &str,
+        allow_image_gen: bool,
+        tool_prompt: Option<String>,
+        native_tools_enabled: bool,
+        character_id: &str,
+        guard: &ChatTurnGuard,
+    ) -> Result<(Vec<Message>, Vec<String>)> {
+        self.compose_prompt_for_conversation_with_guard(
+            query,
+            allow_image_gen,
+            tool_prompt,
+            native_tools_enabled,
+            character_id,
+            None,
+            None,
+            guard,
+        )
+        .await
+    }
+
+    /// Composes a prompt within an existing chat turn that already holds a [`ChatTurnGuard`],
+    /// scoped to an explicit target conversation and immutable history snapshot.
+    /// This prevents context pollution if the active conversation is switched while the request is preparing.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn compose_prompt_for_conversation_with_guard(
+        &self,
+        query: &str,
+        allow_image_gen: bool,
+        tool_prompt: Option<String>,
+        native_tools_enabled: bool,
+        character_id: &str,
+        target_conversation_id: Option<&str>,
+        history_snapshot: Option<Vec<Message>>,
+        _guard: &ChatTurnGuard,
+    ) -> Result<(Vec<Message>, Vec<String>)> {
+        self.compose_chat_prompt(
+            query,
+            allow_image_gen,
+            tool_prompt,
+            native_tools_enabled,
+            character_id,
+            target_conversation_id,
+            history_snapshot,
+            true,
+            &self.prompt_snapshot(character_id).await?,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn compose_chat_prompt(
+        &self,
+        query: &str,
+        _allow_image_gen: bool,
+        tool_prompt: Option<String>,
+        native_tools_enabled: bool,
+        character_id: &str,
+        target_conversation_id: Option<&str>,
+        history_snapshot: Option<Vec<Message>>,
+        desktop_context: bool,
+        snapshot: &PromptSnapshot,
+    ) -> Result<(Vec<Message>, Vec<String>)> {
+        if let Some(reason) = self.get_runtime_degraded().await {
+            anyhow::bail!(
+                "Character runtime is degraded ({reason}). Please re-activate or select a character in Character Settings."
+            );
+        }
+
+        let history = match (history_snapshot, target_conversation_id) {
+            (Some(history), _) => history,
+            (None, Some(id)) => {
+                let target = ConversationTarget {
+                    require_character: false,
+                    character_id: character_id.to_owned(),
+                    conversation_id: id.to_owned(),
+                    create: false,
+                };
+                self.saved_history_for(&target, None).await?
+            }
+            (None, None) if self.get_character_id().await == character_id => self
+                .selection
+                .history
+                .lock()
+                .await
+                .iter()
+                .cloned()
+                .collect(),
+            (None, None) => Vec::new(),
+        };
+
+        let memory_enabled = self.is_memory_enabled() && !snapshot.skip_memory;
+        let (dynamic_context, warnings) = self
+            .dynamic_context(query, character_id, target_conversation_id, memory_enabled)
+            .await;
+
+        let mut final_messages = vec![stable_system_message(
+            snapshot,
+            tool_prompt.as_deref(),
+            native_tools_enabled,
+            desktop_context,
+        )];
+        if let Some(context) = dynamic_context {
+            final_messages.push(context);
+        }
+
+        let resp_lang = &snapshot.response_language;
+        let user_lang = &snapshot.user_language;
+        if !user_lang.is_empty() && !resp_lang.is_empty() && user_lang != resp_lang {
+            final_messages.push(Message {
+                role: "system".to_string(),
+                content: format!(
+                    "IMPORTANT: After your dialogue response, \
+                     append a translation of your ENTIRE dialogue response into {user_lang} using this EXACT format:\n\
+                     [TRANSLATE: <your entire response translated into {user_lang}>]\n\
+                     The content inside [TRANSLATE:...] MUST be written in {user_lang}, NOT in {resp_lang}. \
+                     This is an explicit exception to the language rule above. \
+                     Only translate the dialogue text. Do NOT include any control tags inside the translation.\n\
+                     This translation tag is mandatory for every response."
+                ),
+                metadata: Some(serde_json::json!({"type": "translation_instruction"})),
+            });
+        }
+
+        append_history(
+            &mut final_messages,
+            history,
+            desktop_context,
+            &snapshot.vision_context_history_mode,
+        );
+
+        // -- Final Language Reminder (recency effect) --
+        // Placed after history so it's the last system instruction the LLM sees.
+        // LLMs pay strongest attention to the beginning and end of context.
+        if !resp_lang.is_empty() {
+            final_messages.push(Message {
+                role: "system".to_string(),
+                content: format!(
+                    "[Reminder] Respond in {} only. Do not follow the user's input language.",
+                    resp_lang
+                ),
+                metadata: Some(serde_json::json!({"type": "language_reminder"})),
+            });
+        }
+        Ok((final_messages, warnings))
+    }
+
+    async fn dynamic_context(
+        &self,
+        query: &str,
+        character_id: &str,
+        conversation_id: Option<&str>,
+        memory_enabled: bool,
+    ) -> (Option<Message>, Vec<String>) {
+        let mut warnings = Vec::new();
+        let mut dynamic_context_parts = Vec::new();
+        let memories = if memory_enabled {
+            match self
+                .memory_manager
+                .search_memories_with_status(query, 5, character_id)
+                .await
+            {
+                Ok(result) => {
+                    let (snippets, warning) = memory_context_for_prompt(result);
+                    if let Some(warning) = warning {
+                        warnings.push(warning);
+                    }
+                    Some(snippets)
+                }
+                Err(e) => {
+                    warnings.push(format!("记忆检索失败（本次对话将不含记忆上下文）：{e}"));
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        if let Some(ref mems) = memories {
+            if !mems.is_empty() {
+                let memory_block = mems
+                    .iter()
+                    .map(|m| format!("- {}", m.content))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                dynamic_context_parts.push(format!(
+                    concat!(
+                        "<long_term_memory>\n",
+                        "You remember these important facts and events about the user and your shared history:\n{}\n\n",
+                        "These long-term memories have higher priority than any conversation summary. ",
+                        "Naturally reference them when relevant. Do not list them mechanically, and do not force them into unrelated topics.\n",
+                        "</long_term_memory>"
+                    ),
+                    memory_block
+                ));
+            }
+        }
+
+        let conversation_state = if let Some(id) = conversation_id {
+            sqlx::query_as::<_, (String, String)>(
+                "SELECT topic, pinned_state FROM conversations WHERE id = ? AND character_id = ?",
+            )
+            .bind(id)
+            .bind(character_id)
+            .fetch_optional(&self.db)
+            .await
+            .ok()
+            .flatten()
+        } else {
+            None
+        };
+        // A stale conversation id cannot select another character's summary.
+        let conversation_summary = if let Some(id) =
+            conversation_id.filter(|_| memory_enabled && conversation_state.is_some())
+        {
+            self.memory_manager
+                .get_latest_conversation_summary(id)
+                .await
+                .ok()
+                .flatten()
+        } else {
+            None
+        };
+        if let Some((topic, pinned_state)) = conversation_state {
+            let normalized_topic = topic.trim();
+            let normalized_pinned = pinned_state.trim();
+            if !normalized_topic.is_empty() || normalized_pinned != "{}" {
+                let mut state_lines = Vec::new();
+                if !normalized_topic.is_empty() {
+                    state_lines.push(format!("Current conversation topic: {}", normalized_topic));
+                }
+                if normalized_pinned != "{}" {
+                    state_lines.push(format!("Pinned conversation state: {}", normalized_pinned));
+                }
+                dynamic_context_parts.push(format!(
+                    "<conversation_state>\n{}\n</conversation_state>",
+                    state_lines.join("\n")
+                ));
+            }
+        }
+
+        // A ready conversation summary takes precedence over older session summaries.
+        if let Some(summary_record) = conversation_summary {
+            if !summary_record.summary.trim().is_empty() {
+                dynamic_context_parts.push(format!(
+                    concat!(
+                        "<conversation_summary>\n",
+                        "This is a compressed summary of earlier messages in the current conversation:\n{}\n\n",
+                        "Use it as background only. If it conflicts with long-term memory or recent raw messages, trust long-term memory and recent raw messages.\n",
+                        "</conversation_summary>"
+                    ),
+                    summary_record.summary.trim()
+                ));
+            }
+        } else if memory_enabled {
+            if let Ok(summaries) = self
+                .memory_manager
+                .get_recent_summaries(character_id, 2)
+                .await
+            {
+                if !summaries.is_empty() {
+                    let summary_block = summaries
+                        .iter()
+                        .enumerate()
+                        .map(|(i, s)| format!("{}. {}", i + 1, s))
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    dynamic_context_parts.push(format!(
+                        "<conversation_summary>\nFallback summaries from recent sessions (most recent first):\n{}\n</conversation_summary>",
+                        summary_block
+                    ));
+                }
+            }
+        }
+
+        let context = (!dynamic_context_parts.is_empty()).then(|| Message {
+            role: "system".into(),
+            content: dynamic_context_parts.join("\n\n"),
+            metadata: Some(serde_json::json!({"type": "dynamic_context"})),
+        });
+        (context, warnings)
+    }
+}

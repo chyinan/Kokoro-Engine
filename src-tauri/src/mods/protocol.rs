@@ -1,5 +1,4 @@
 use std::fs;
-use std::path::PathBuf;
 
 /// The mod SDK script that gets auto-injected into HTML files served by mod://
 /// This provides the `Kokoro` global API inside MOD component iframes.
@@ -42,31 +41,7 @@ pub fn handle_mod_request<R: tauri::Runtime>(
         }
     };
 
-    // In debug (dev) mode, fall back to the project-relative `mods/` directory.
-    // In release builds, use the absolute app data path so macOS/Linux bundled
-    // apps serve mod files regardless of the process working directory.
-    #[cfg(debug_assertions)]
-    let mods_base = {
-        let direct = PathBuf::from("mods");
-        if direct.exists() {
-            direct
-        } else {
-            let parent = PathBuf::from("../mods");
-            if parent.exists() {
-                parent
-            } else {
-                crate::utils::paths::data_dir()
-                    .unwrap_or_else(|| PathBuf::from("."))
-                    .join("com.chyin.kokoro")
-                    .join("mods")
-            }
-        }
-    };
-    #[cfg(not(debug_assertions))]
-    let mods_base = crate::utils::paths::data_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("com.chyin.kokoro")
-        .join("mods");
+    let mods_base = crate::utils::paths::mods_dir();
     let file_path = mods_base.join(clean_path);
 
     // Security: 验证规范路径在 mods 目录内，防止符号链接绕过

@@ -90,6 +90,25 @@ pub struct VisionConfig {
     pub camera_device_id: Option<String>,
 }
 
+impl VisionConfig {
+    pub(crate) fn auto_capture_enabled(&self) -> bool {
+        self.vlm_enabled && self.auto_vision_enabled
+    }
+
+    fn normalized(mut self) -> Self {
+        self.vlm_region = self.vlm_region.and_then(NormalizedRect::clamped);
+        self.vision_context_history_mode =
+            normalize_vision_context_history_mode(&self.vision_context_history_mode);
+        if self.vlm_base_url.is_none() {
+            self.vlm_base_url = default_vlm_base_url(&self.vlm_provider);
+        }
+        if self.vlm_model.is_empty() && self.vlm_provider != "llm" {
+            self.vlm_model = default_vlm_model(&self.vlm_provider);
+        }
+        self
+    }
+}
+
 impl Default for VisionConfig {
     fn default() -> Self {
         Self {
@@ -177,7 +196,7 @@ fn migrate_config_value(value: serde_json::Value) -> VisionConfig {
     let defaults = VisionConfig::default();
     let old_enabled = value.get("enabled").and_then(|value| value.as_bool());
     let provider = string_field(&value, "vlm_provider", defaults.vlm_provider.clone());
-    let mut cfg = VisionConfig {
+    VisionConfig {
         vlm_enabled: bool_field(&value, "vlm_enabled", Some("enabled"), defaults.vlm_enabled),
         auto_vision_enabled: value
             .get("auto_vision_enabled")
@@ -190,11 +209,10 @@ fn migrate_config_value(value: serde_json::Value) -> VisionConfig {
             Some("proactive_enabled"),
             defaults.proactive_vision_enabled,
         ),
-        vision_context_history_mode: normalize_vision_context_history_mode(
-            value
-                .get("vision_context_history_mode")
-                .and_then(|value| value.as_str())
-                .unwrap_or(&defaults.vision_context_history_mode),
+        vision_context_history_mode: string_field(
+            &value,
+            "vision_context_history_mode",
+            defaults.vision_context_history_mode,
         ),
         capture_interval_secs: u32_field(
             &value,
@@ -206,8 +224,7 @@ fn migrate_config_value(value: serde_json::Value) -> VisionConfig {
         display_id: option_string_field(&value, "display_id", defaults.display_id),
         vlm_region: value
             .get("vlm_region")
-            .and_then(|value| serde_json::from_value::<NormalizedRect>(value.clone()).ok())
-            .and_then(NormalizedRect::clamped),
+            .and_then(|value| serde_json::from_value::<NormalizedRect>(value.clone()).ok()),
         vlm_provider: provider.clone(),
         vlm_base_url: option_string_field(&value, "vlm_base_url", default_vlm_base_url(&provider)),
         vlm_model: string_field(&value, "vlm_model", default_vlm_model(&provider)),
@@ -218,15 +235,8 @@ fn migrate_config_value(value: serde_json::Value) -> VisionConfig {
             "camera_device_id",
             defaults.camera_device_id,
         ),
-    };
-
-    if cfg.vlm_base_url.is_none() {
-        cfg.vlm_base_url = default_vlm_base_url(&cfg.vlm_provider);
     }
-    if cfg.vlm_model.is_empty() && cfg.vlm_provider != "llm" {
-        cfg.vlm_model = default_vlm_model(&cfg.vlm_provider);
-    }
-    cfg
+    .normalized()
 }
 
 /// Load config from disk, falling back to defaults.
@@ -238,16 +248,18 @@ pub fn load_config(path: &Path) -> VisionConfig {
 
 /// Save config to disk.
 pub fn save_config(path: &Path, config: &VisionConfig) -> Result<(), String> {
-    let mut config = config.clone();
-    config.vlm_region = config.vlm_region.and_then(NormalizedRect::clamped);
-    config.vision_context_history_mode =
-        normalize_vision_context_history_mode(&config.vision_context_history_mode);
-    crate::config::save_json_config(path, &config, "VISION").map_err(|e| e.to_string())
+    persist_config(path, config.clone()).map(|_| ())
+}
+
+pub(super) fn persist_config(path: &Path, config: VisionConfig) -> Result<VisionConfig, String> {
+    let config = config.normalized();
+    crate::config::save_json_config(path, &config, "VISION").map_err(|e| e.to_string())?;
+    Ok(config)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{load_config, save_config, NormalizedRect};
+    use super::{load_config, persist_config, save_config, NormalizedRect, VisionConfig};
     use tempfile::tempdir;
 
     #[test]
@@ -326,6 +338,34 @@ mod tests {
         assert!(value.get("enabled").is_none());
         assert!(value.get("interval_secs").is_none());
         assert!(value.get("proactive_enabled").is_none());
+    }
+
+    #[test]
+    fn stored_config_and_runtime_use_the_same_normalized_values() {
+        let temp = tempdir().unwrap();
+        let path = temp.path().join("vision_config.json");
+        let config = VisionConfig {
+            vlm_enabled: true,
+            vlm_base_url: None,
+            vlm_model: String::new(),
+            vision_context_history_mode: "unknown".into(),
+            vlm_region: Some(NormalizedRect {
+                x: -0.5,
+                y: 0.5,
+                width: 2.0,
+                height: 0.8,
+            }),
+            ..VisionConfig::default()
+        };
+        let runtime = persist_config(&path, config).unwrap();
+        assert!(runtime.auto_capture_enabled());
+        assert_eq!(runtime.vision_context_history_mode, "latest");
+        assert_eq!(runtime.vlm_region.unwrap().height, 0.5);
+        assert_eq!(runtime.vlm_model, "minicpm-v");
+        assert_eq!(
+            serde_json::to_value(&runtime).unwrap(),
+            serde_json::to_value(load_config(&path)).unwrap()
+        );
     }
 
     #[test]
