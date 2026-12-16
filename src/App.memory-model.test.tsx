@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act } from "react";
+import { act, StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
@@ -24,7 +24,32 @@ vi.mock("./lib/db", () => ({ db: { getAllImages: async () => [] }, characterDb: 
 
 afterEach(() => {
   localStorage.clear();
+  vi.mocked(listen).mockReset();
   vi.clearAllMocks();
+});
+
+it("releases the first progress listener when StrictMode remounts before registration completes", async () => {
+  const initial = deferred<() => void>();
+  const stopInitial = vi.fn();
+  const stopCurrent = vi.fn();
+  let registrations = 0;
+  vi.mocked(invoke).mockImplementation(() => new Promise(() => {}));
+  vi.mocked(listen).mockImplementation(async name => {
+    if (name !== "memory:embedding-model-progress") return () => {};
+    return ++registrations === 1 ? initial.promise : stopCurrent;
+  });
+
+  const root = createRoot(document.createElement("div"));
+  try {
+    await act(async () => root.render(<StrictMode><App /></StrictMode>));
+    expect(registrations).toBe(2);
+    await act(async () => initial.resolve(stopInitial));
+    expect(stopInitial).toHaveBeenCalledOnce();
+    expect(stopCurrent).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => root.unmount());
+  }
+  expect(stopCurrent).toHaveBeenCalledOnce();
 });
 
 it.each(["downloading", "verifying"])("keeps the failed %s attempt retryable even when model files already exist", async stage => {

@@ -157,11 +157,11 @@ const MemoizedChatMessage = memo(function MemoizedChatMessage({
     onPreviewImage, onRetryPersistence,
 }: MemoizedChatMessageProps) {
     const { t } = useTranslation();
-    const target = conversationId !== null && message.id !== undefined
-        ? { conversationId, generation, messageId: message.id }
-        : undefined;
     const isPresent = useIsPresent();
-    const continueTarget = !isPresent || message.failureScope || message.unfinished ? undefined : target;
+    const target = isPresent && conversationId !== null && message.id !== undefined
+        ? { characterId, conversationId, generation, messageId: message.id }
+        : undefined;
+    const continueTarget = message.failureScope || message.unfinished ? undefined : target;
     const editableTarget = message.awaitingHistory ? undefined : continueTarget;
     const retryTarget = target && !message.unfinished && (!message.failureScope || message.canRetryFailure)
         ? { ...target, historyRevision }
@@ -182,7 +182,7 @@ const MemoizedChatMessage = memo(function MemoizedChatMessage({
             onToggleTranslation={() => onToggleTranslation(globalIndex)}
             editScope={editableTarget ? JSON.stringify([characterId, conversationId, generation, message.id]) : undefined}
             historyRevision={historyRevision}
-            onEdit={editableTarget ? text => onEdit({ ...editableTarget, characterId }, text) : undefined}
+            onEdit={editableTarget ? text => onEdit(editableTarget, text) : undefined}
             onRetryEditRefresh={editableTarget ? () => chatApplication.refreshEditedHistory() : undefined}
             onRegenerate={retryTarget ? () => onRegenerate(retryTarget) : undefined}
             onRetryPersistence={persistenceRequestId ? () => onRetryPersistence(persistenceRequestId) : undefined}

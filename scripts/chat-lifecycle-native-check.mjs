@@ -804,6 +804,23 @@ async function run() {
   await check("composer failures announce once and retry removes a saved partial reply without duplicating the prompt", async () => {
     const message = "[case:composer-retry-once]";
     const input = main.locator("textarea[data-onboarding-id='chat-input']");
+    // The toast may announce first and yield to a non-announcing history row
+    // before the next IPC round trip. Count both possible renderers from send.
+    const announcements = await main.evaluateHandle(() => {
+      const alerts = new Set();
+      const observer = new MutationObserver(() => {
+        for (const node of document.querySelectorAll('[role="alert"]')) {
+          if (node.textContent.includes("controlled composer failure") && node.getClientRects().length) {
+            alerts.add(node);
+          }
+        }
+      });
+      observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["role"] });
+      return () => {
+        observer.disconnect();
+        return alerts.size;
+      };
+    });
     await input.fill(message);
     await input.press("Enter");
     const failed = await waitFor(async () => (await view(main)).turns.find(turn => turn.message === message && turn.status === "error"));
@@ -825,11 +842,12 @@ async function run() {
     await submit(pet, { ...retry, retry_failure: { ...retry.retry_failure, expected_tail_message_id: failed.user_message_id } }, "__staleRetry");
     assert.match((await outcome(pet, "__staleRetry")).error, /Conversation history changed before retry/);
     assert.deepEqual((await view(main)).messages, failedHistory);
-    const alert = main.getByRole("alert").filter({ hasText: "controlled composer failure" });
     const savedReason = main.getByText(diagnostic.content, { exact: true });
     await savedReason.waitFor({ state: "visible" });
-    await alert.waitFor({ state: "visible" });
-    assert.equal(await alert.count(), 1);
+    assert.equal(await savedReason.count(), 1);
+    const announcementCount = await announcements.evaluate(finish => finish());
+    await announcements.dispose();
+    assert.equal(announcementCount, 1);
     const blocker = "native_retry_blocker";
     await submit(pet, { message: "[case:lifecycle-hold-preparation-retry-blocker]", client_request_id: blocker }, "__retryBlocker");
     await waitFor(async () => (await view(pet)).turns.some(turn => turn.client_request_id === blocker && turn.status === "accepted"));
@@ -846,7 +864,7 @@ async function run() {
     assert.equal(history.filter(row => row.role === "user" && row.content === message).length, 1);
     assert(!history.some(row => row.id === diagnostic.id || row.id === partial.id));
     assert(history.some(row => row.id === recovered.assistant_message_id && row.content.includes(message)));
-    return { failed, recovered };
+    return { failed, recovered, announcementCount };
   });
   await check("a hidden failure cannot retry the preceding visible prompt", async () => {
     const before = await view(main);
@@ -1229,11 +1247,11 @@ async function run() {
       const continueFrom = chatApplication.continueFrom;
       chatApplication.continueFrom = async function (target, ...options) {
         this.continueFrom = continueFrom;
-        const refresh = this.refresh;
-        this.refresh = async function () {
-          this.refresh = refresh;
+        const readHistory = this.readForHistoryChange;
+        this.readForHistoryChange = async function () {
+          this.readForHistoryChange = readHistory;
           await new Promise(resolve => { window.__releaseHistoryRead = resolve; });
-          return refresh.call(this);
+          return readHistory.call(this);
         };
         try {
           return await continueFrom.call(this, target, ...options);
@@ -1269,11 +1287,11 @@ async function run() {
       const continueFrom = chatApplication.continueFrom;
       chatApplication.continueFrom = async function (target) {
         this.continueFrom = continueFrom;
-        const refresh = this.refresh;
-        this.refresh = async function () {
-          this.refresh = refresh;
+        const readHistory = this.readForHistoryChange;
+        this.readForHistoryChange = async function () {
+          this.readForHistoryChange = readHistory;
           await new Promise(resolve => { window.__releaseContinueHistoryRead = resolve; });
-          return refresh.call(this);
+          return readHistory.call(this);
         };
         return continueFrom.call(this, target);
       };

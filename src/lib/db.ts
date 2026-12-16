@@ -66,120 +66,69 @@ function openDB(): Promise<IDBDatabase> {
     });
 }
 
+// A successful request can still be rolled back when IndexedDB commits the transaction.
+async function runRequest<T>(
+    storeName: string,
+    mode: IDBTransactionMode,
+    issue: (store: IDBObjectStore) => IDBRequest<T>,
+): Promise<T> {
+    const connection = await openDB();
+    try {
+        return await new Promise<T>((resolve, reject) => {
+            const transaction = connection.transaction(storeName, mode);
+            const request = issue(transaction.objectStore(storeName));
+            request.onerror = () => reject(request.error);
+            transaction.onabort = () => reject(transaction.error ?? new DOMException("Transaction aborted", "AbortError"));
+            transaction.oncomplete = () => resolve(request.result);
+        });
+    } finally {
+        connection.close();
+    }
+}
+
 // ── Background Images ──────────────────────────────
 
 export const db = {
     async addImage(blob: Blob): Promise<number> {
-        const conn = await openDB();
-        return new Promise((resolve, reject) => {
-            const transaction = conn.transaction(STORE_NAME, "readwrite");
-            const store = transaction.objectStore(STORE_NAME);
-            const request = store.add({ blob, created: Date.now() });
-
-            request.onsuccess = () => resolve(request.result as number);
-            request.onerror = () => reject(request.error);
-        });
+        const id = await runRequest(STORE_NAME, "readwrite", store => store.add({ blob, created: Date.now() }));
+        return id as number;
     },
 
-    async getAllImages(): Promise<StoredImage[]> {
-        const conn = await openDB();
-        return new Promise((resolve, reject) => {
-            const transaction = conn.transaction(STORE_NAME, "readonly");
-            const store = transaction.objectStore(STORE_NAME);
-            const request = store.getAll();
-
-            request.onsuccess = () => resolve(request.result as StoredImage[]);
-            request.onerror = () => reject(request.error);
-        });
+    getAllImages(): Promise<StoredImage[]> {
+        return runRequest(STORE_NAME, "readonly", store => store.getAll());
     },
 
     async deleteImage(id: number): Promise<void> {
-        const conn = await openDB();
-        return new Promise((resolve, reject) => {
-            const transaction = conn.transaction(STORE_NAME, "readwrite");
-            const store = transaction.objectStore(STORE_NAME);
-            const request = store.delete(id);
-
-            request.onsuccess = () => resolve();
-            request.onerror = () => reject(request.error);
-        });
+        await runRequest(STORE_NAME, "readwrite", store => store.delete(id));
     },
 
     async clearAll(): Promise<void> {
-        const conn = await openDB();
-        return new Promise((resolve, reject) => {
-            const transaction = conn.transaction(STORE_NAME, "readwrite");
-            const store = transaction.objectStore(STORE_NAME);
-            const request = store.clear();
-
-            request.onsuccess = () => resolve();
-            request.onerror = () => reject(request.error);
-        });
-    }
+        await runRequest(STORE_NAME, "readwrite", store => store.clear());
+    },
 };
 
 // ── Character Profiles ─────────────────────────────
 
 export const characterDb = {
     async add(profile: Omit<CharacterProfile, "id">): Promise<number> {
-        const conn = await openDB();
-        return new Promise((resolve, reject) => {
-            const tx = conn.transaction(CHAR_STORE, "readwrite");
-            const store = tx.objectStore(CHAR_STORE);
-            // Ensure stableId is always set
-            const record = { ...profile, stableId: profile.stableId || crypto.randomUUID() };
-            const request = store.add(record);
-
-            request.onsuccess = () => resolve(request.result as number);
-            request.onerror = () => reject(request.error);
-        });
+        const record = { ...profile, stableId: profile.stableId || crypto.randomUUID() };
+        const id = await runRequest(CHAR_STORE, "readwrite", store => store.add(record));
+        return id as number;
     },
 
-    async getAll(): Promise<CharacterProfile[]> {
-        const conn = await openDB();
-        return new Promise((resolve, reject) => {
-            const tx = conn.transaction(CHAR_STORE, "readonly");
-            const store = tx.objectStore(CHAR_STORE);
-            const request = store.getAll();
-
-            request.onsuccess = () => resolve(request.result as CharacterProfile[]);
-            request.onerror = () => reject(request.error);
-        });
+    getAll(): Promise<CharacterProfile[]> {
+        return runRequest(CHAR_STORE, "readonly", store => store.getAll());
     },
 
-    async get(id: number): Promise<CharacterProfile | undefined> {
-        const conn = await openDB();
-        return new Promise((resolve, reject) => {
-            const tx = conn.transaction(CHAR_STORE, "readonly");
-            const store = tx.objectStore(CHAR_STORE);
-            const request = store.get(id);
-
-            request.onsuccess = () => resolve(request.result as CharacterProfile | undefined);
-            request.onerror = () => reject(request.error);
-        });
+    get(id: number): Promise<CharacterProfile | undefined> {
+        return runRequest(CHAR_STORE, "readonly", store => store.get(id));
     },
 
     async update(profile: CharacterProfile): Promise<void> {
-        const conn = await openDB();
-        return new Promise((resolve, reject) => {
-            const tx = conn.transaction(CHAR_STORE, "readwrite");
-            const store = tx.objectStore(CHAR_STORE);
-            const request = store.put({ ...profile, updatedAt: Date.now() });
-
-            request.onsuccess = () => resolve();
-            request.onerror = () => reject(request.error);
-        });
+        await runRequest(CHAR_STORE, "readwrite", store => store.put({ ...profile, updatedAt: Date.now() }));
     },
 
     async remove(id: number): Promise<void> {
-        const conn = await openDB();
-        return new Promise((resolve, reject) => {
-            const tx = conn.transaction(CHAR_STORE, "readwrite");
-            const store = tx.objectStore(CHAR_STORE);
-            const request = store.delete(id);
-
-            request.onsuccess = () => resolve();
-            request.onerror = () => reject(request.error);
-        });
+        await runRequest(CHAR_STORE, "readwrite", store => store.delete(id));
     },
 };

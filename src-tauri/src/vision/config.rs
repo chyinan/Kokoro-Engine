@@ -231,12 +231,9 @@ fn migrate_config_value(value: serde_json::Value) -> VisionConfig {
 
 /// Load config from disk, falling back to defaults.
 pub fn load_config(path: &Path) -> VisionConfig {
-    match std::fs::read_to_string(path) {
-        Ok(json) => serde_json::from_str::<serde_json::Value>(&json)
-            .map(migrate_config_value)
-            .unwrap_or_default(),
-        Err(_) => VisionConfig::default(),
-    }
+    crate::config::load_optional_json_config(path, "VISION")
+        .map(migrate_config_value)
+        .unwrap_or_default()
 }
 
 /// Save config to disk.
@@ -245,10 +242,7 @@ pub fn save_config(path: &Path, config: &VisionConfig) -> Result<(), String> {
     config.vlm_region = config.vlm_region.and_then(NormalizedRect::clamped);
     config.vision_context_history_mode =
         normalize_vision_context_history_mode(&config.vision_context_history_mode);
-    let json = serde_json::to_string_pretty(&config)
-        .map_err(|e| format!("Failed to serialize vision config: {}", e))?;
-    std::fs::write(path, json).map_err(|e| format!("Failed to write vision config: {}", e))?;
-    Ok(())
+    crate::config::save_json_config(path, &config, "VISION").map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -295,6 +289,20 @@ mod tests {
         assert_eq!(config.vlm_api_key.as_deref(), Some("secret"));
         assert!(config.camera_enabled);
         assert_eq!(config.camera_device_id.as_deref(), Some("cam-1"));
+    }
+
+    #[test]
+    fn load_config_recovers_and_migrates_a_legacy_backup() {
+        let temp = tempdir().unwrap();
+        let path = temp.path().join("vision_config.json");
+        std::fs::write(&path, "{").unwrap();
+        let backup = r#"{"enabled":true,"interval_secs":7}"#;
+        std::fs::write(temp.path().join(".vision_config.json.backup"), backup).unwrap();
+
+        let config = load_config(&path);
+        assert!(config.vlm_enabled);
+        assert_eq!(config.capture_interval_secs, 7);
+        assert_eq!(std::fs::read_to_string(path).unwrap(), backup);
     }
 
     #[test]

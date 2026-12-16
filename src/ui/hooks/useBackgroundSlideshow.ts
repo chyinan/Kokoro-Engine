@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useCallback, useRef, useMemo } from "react";
 import { db } from "../../lib/db";
+import { isBackgroundImage } from "../../lib/background-images";
 
 export type RotationMode = "sequential" | "random";
 export type BackgroundMode = "slideshow" | "generated" | "static";
@@ -52,6 +53,7 @@ export function useBackgroundSlideshow() {
     const [storedImages, setStoredImages] = useState<StoredBackgroundImage[]>([]);
     const storedImagesRef = useRef<StoredBackgroundImage[]>([]);
     const [imagesLoaded, setImagesLoaded] = useState(false);
+    const library = useRef<{ pending: Promise<unknown> } | null>(null);
 
     // Derived URL string array for consumption
     const images = useMemo(() => storedImages.map(img => img.url), [storedImages]);
@@ -94,26 +96,19 @@ export function useBackgroundSlideshow() {
             }
         }
 
-        loadImages();
+        library.current = { pending: loadImages() };
 
         return () => {
             active = false;
+            library.current = null;
+            storedImagesRef.current.forEach(img => URL.revokeObjectURL(img.url));
+            storedImagesRef.current = [];
         };
     }, []);
-
-    useEffect(() => {
-        storedImagesRef.current = storedImages;
-    }, [storedImages]);
 
     useEffect(() => {
         currentUrlRef.current = currentUrl;
     }, [currentUrl]);
-
-    useEffect(() => {
-        return () => {
-            storedImagesRef.current.forEach(img => URL.revokeObjectURL(img.url));
-        };
-    }, []);
 
     // Persist config changes
     const setConfig = useCallback((update: Partial<BackgroundConfig>) => {
@@ -127,41 +122,38 @@ export function useBackgroundSlideshow() {
         });
     }, [imagesLoaded, storedImages.length]);
 
-    // Import files from <input type="file">
-    const importFiles = useCallback(async (fileList: FileList) => {
-        const validTypes = ["image/png", "image/jpeg", "image/webp", "image/gif", "image/bmp"];
-        const validExts = [".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"];
-        const isValidImage = (file: File) => {
-            if (validTypes.includes(file.type)) return true;
-            const ext = file.name.toLowerCase().match(/\.[^.]+$/)?.[0];
-            return ext ? validExts.includes(ext) : false;
-        };
-        // 在第一个 await 前先复制，防止 WebView2 重置 input 后 FileList 失效
-        const files = Array.from(fileList);
-        const newItems: { id: number, url: string }[] = [];
+    // Keep clear and import in click order, even if the previous batch failed.
+    const enqueueBatch = useCallback(<T,>(operation: (active: () => boolean) => Promise<T>) => {
+        const current = library.current;
+        const run = () => operation(() => current !== null && current === library.current);
+        if (!current) return run();
+        const result = current.pending.then(run, run);
+        current.pending = result;
+        return result;
+    }, []);
 
-        for (const file of files) {
-            if (isValidImage(file)) {
+    const importFiles = useCallback((fileList: FileList | readonly File[]) => {
+        // Copy before the first await, since WebView2 can clear the file input.
+        const files = Array.from(fileList).filter(isBackgroundImage);
+        return enqueueBatch(async active => {
+            const added: { id: number; file: File }[] = [];
+            for (const file of files) {
+                if (!active()) break;
                 try {
                     const id = await db.addImage(file);
-                    const url = URL.createObjectURL(file);
-                    newItems.push({ id, url });
+                    added.push({ id, file });
                 } catch (e) {
                     console.error("Failed to save image to DB:", e);
                 }
             }
-        }
-
-        if (newItems.length > 0) {
-            setStoredImages(prev => {
-                const next = [...prev, ...newItems];
-                storedImagesRef.current = next;
-                return next;
-            });
-        }
-
-        return newItems.length;
-    }, []);
+            if (added.length && active()) {
+                const items = added.map(({ id, file }) => ({ id, url: URL.createObjectURL(file) }));
+                storedImagesRef.current = [...storedImagesRef.current, ...items];
+                setStoredImages(storedImagesRef.current);
+            }
+            return added.length;
+        });
+    }, [enqueueBatch]);
 
     // Remove a single image
     const removeImage = useCallback(async (index: number) => {
@@ -218,12 +210,15 @@ export function useBackgroundSlideshow() {
     }, []);
 
     // Clear all images
-    const clearImages = useCallback(async () => {
+    const clearImages = useCallback(() => enqueueBatch(async active => {
+        if (!active()) return;
         try {
             await db.clearAll();
-            storedImages.forEach(img => URL.revokeObjectURL(img.url));
+            if (!active()) return;
+            storedImagesRef.current.forEach(img => URL.revokeObjectURL(img.url));
             storedImagesRef.current = [];
             setStoredImages([]);
+            indexRef.current = 0;
             setCurrentIndex(0);
             currentUrlRef.current = null;
             setCurrentUrl(null);
@@ -237,7 +232,7 @@ export function useBackgroundSlideshow() {
             console.error("Failed to clear images:", e);
             throw e;
         }
-    }, [storedImages]);
+    }), [enqueueBatch]);
 
     // Pick next image
     const nextImage = useCallback(() => {

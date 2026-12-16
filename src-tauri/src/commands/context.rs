@@ -42,30 +42,18 @@ fn user_profile_settings_path(app_data: &std::path::Path) -> std::path::PathBuf 
 pub fn load_user_profile_settings_from_app_data(
     app_data: &std::path::Path,
 ) -> Option<UserProfileSettings> {
-    let path = user_profile_settings_path(app_data);
-    let content = std::fs::read_to_string(path).ok()?;
-    serde_json::from_str(&content).ok()
+    crate::config::load_optional_json_config(&user_profile_settings_path(app_data), "USER_PROFILE")
 }
 
-fn save_user_profile_settings_to_app_data(
+fn update_user_profile_settings(
     app_data: &std::path::Path,
-    settings: &UserProfileSettings,
+    update: impl FnOnce(&mut UserProfileSettings),
 ) -> Result<(), KokoroError> {
-    std::fs::create_dir_all(app_data).map_err(KokoroError::from)?;
-    let path = user_profile_settings_path(app_data);
-    let json = serde_json::to_string_pretty(settings)
-        .map_err(|e| KokoroError::Config(format!("Serialize error: {}", e)))?;
-    std::fs::write(path, json).map_err(KokoroError::from)
-}
-
-fn update_user_profile_settings<F>(app: &AppHandle, update: F) -> Result<(), KokoroError>
-where
-    F: FnOnce(&mut UserProfileSettings),
-{
-    let app_data = app_data_dir(app)?;
-    let mut settings = load_user_profile_settings_from_app_data(&app_data).unwrap_or_default();
-    update(&mut settings);
-    save_user_profile_settings_to_app_data(&app_data, &settings)
+    crate::config::update_json_config(
+        &user_profile_settings_path(app_data),
+        "USER_PROFILE",
+        update,
+    )
 }
 
 #[tauri::command]
@@ -142,6 +130,45 @@ pub async fn get_latest_memory_retrieval_eval_summary(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn concurrent_profile_updates_keep_both_fields() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let app_data = temp_dir.path();
+        let start = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                start.wait();
+                update_user_profile_settings(app_data, |profile| profile.user_name = "Ada".into())
+                    .unwrap();
+            });
+            start.wait();
+            update_user_profile_settings(app_data, |profile| {
+                profile.user_persona = "Writer".into()
+            })
+            .unwrap();
+        });
+        let profile = load_user_profile_settings_from_app_data(app_data).unwrap();
+        assert_eq!(profile.user_name, "Ada");
+        assert_eq!(profile.user_persona, "Writer");
+    }
+
+    #[test]
+    fn partial_profile_update_preserves_unreadable_data() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let app_data = temp_dir.path();
+        let path = user_profile_settings_path(app_data);
+        std::fs::write(&path, r#"{"user_name":"Ada","#).unwrap();
+
+        let result = update_user_profile_settings(app_data, |profile| {
+            profile.user_persona = "Writer".into()
+        });
+        assert!(result.is_err());
+        assert_eq!(
+            std::fs::read_to_string(path).unwrap(),
+            r#"{"user_name":"Ada","#
+        );
+    }
 
     #[test]
     fn memory_upgrade_config_roundtrip_uses_shared_path_rules() {
@@ -282,7 +309,7 @@ pub async fn set_user_name(
 ) -> Result<(), KokoroError> {
     let _admission = crate::ipc::admit_in(&state.lifecycle, "context", "set user name")?;
     let _activation = state.acquire_activation_lock().await;
-    update_user_profile_settings(&app, |settings| {
+    update_user_profile_settings(&app_data_dir(&app)?, |settings| {
         settings.user_name = name.clone();
     })?;
     state.set_user_name(name).await;
@@ -292,7 +319,7 @@ pub async fn set_user_name(
 #[tauri::command]
 #[specta::specta]
 pub async fn set_user_persona(persona: String, app: AppHandle) -> Result<(), KokoroError> {
-    update_user_profile_settings(&app, |settings| {
+    update_user_profile_settings(&app_data_dir(&app)?, |settings| {
         settings.user_persona = persona;
     })?;
     Ok(())

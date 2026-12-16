@@ -4,8 +4,10 @@ use super::registry::{
     ActionContext, ActionError, ActionHandler, ActionParam, ActionPermissionLevel, ActionResult,
     ActionRiskTag,
 };
+use crate::chat::event_payloads::{
+    ChatEventScope, ChatImageGenEvent, CueEvent, ImageGenDone, MemoryUpdated,
+};
 use crate::chat::events::ChatEvent;
-use crate::chat::event_payloads::{ChatEventScope, ChatImageGenEvent, CueEvent, ImageGenDone, MemoryUpdated};
 use crate::vision::capture::CaptureOptions;
 use crate::vision::context::{VisionObservation, VisionObservationSource};
 use async_trait::async_trait;
@@ -533,8 +535,7 @@ impl ActionHandler for StoreMemoryAction {
 
         tracing::info!(
             target: "tools",
-            "[Memory] Tool stored: '{}' (importance={:.1}) for '{}'",
-            fact.chars().take(60).collect::<String>(),
+            "[Memory] Tool stored a fact (importance={:.1}) for '{}'",
             importance,
             char_id
         );
@@ -602,7 +603,6 @@ impl ActionHandler for ForgetMemoryAction {
             .map_err(|e| ActionError(format!("Memory search failed: {}", e)))?;
 
         if let Some(mem) = memories.first() {
-            let content = mem.content.clone();
             orchestrator
                 .memory_manager
                 .delete_memory(mem.id, &char_id)
@@ -611,12 +611,12 @@ impl ActionHandler for ForgetMemoryAction {
 
             tracing::info!(
                 target: "tools",
-                "[Memory] Tool forgot: '{}' for '{}'",
-                &content[..content.len().min(60)],
+                "[Memory] Tool forgot memory {} for '{}'",
+                mem.id,
                 char_id
             );
 
-            Ok(ActionResult::ok(format!("Forgot: \"{}\"", content)))
+            Ok(ActionResult::ok(format!("Forgot: \"{}\"", mem.content)))
         } else {
             Ok(ActionResult::ok("No matching memory found to forget."))
         }

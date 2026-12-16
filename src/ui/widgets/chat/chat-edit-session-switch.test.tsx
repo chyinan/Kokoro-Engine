@@ -59,6 +59,15 @@ describe("application history command session ownership", () => {
     await h.app.edit(editTarget, "edited A");
     expect(invoke).not.toHaveBeenCalled();
   });
+  it.each([false, true])("ignores actions from another character with matching history IDs (regenerate: %s)", async regenerate => {
+    const h = harness();
+    h.set({ messages });
+    await h.app.refresh();
+    const remove = vi.spyOn(bridge, "deleteLastMessages").mockResolvedValue(undefined);
+    await h.app.continueFrom({ ...answerTarget, characterId: "character-b" }, regenerate);
+    expect(remove).not.toHaveBeenCalled();
+    expect(h.io.send).not.toHaveBeenCalled();
+  });
   it("reads edited history even while a pre-edit poll is still in flight", async () => {
     const h = harness(); h.set({ messages });
     const before = await h.app.refresh();
@@ -119,6 +128,30 @@ describe("application history command session ownership", () => {
     await switching;
     stale.resolve(before); await poll;
     expect(h.app.getSnapshot()).toMatchObject({ conversation_id: "conversation-b", generation: 4, messages: [], busy: false });
+  });
+  it("keeps a switch pending when a late command triggers a newer read", async () => {
+    const h = harness();
+    h.set({ messages });
+    const before = await h.app.refresh();
+    const completion = h.pending();
+    const sending = h.app.send({ message: "question", client_request_id: "a" });
+    vi.spyOn(bridge, "loadConversation").mockResolvedValue({ topic: "", pinned_state: "", messages: [] });
+    const switchRead = deferred<ChatViewSnapshot>();
+    const commandRead = deferred<ChatViewSnapshot>();
+    vi.mocked(h.io.read).mockReturnValueOnce(switchRead.promise).mockReturnValueOnce(commandRead.promise);
+    const finished = vi.fn();
+    const switching = h.app.selectConversation("conversation-b").then(finished);
+    await vi.waitFor(() => expect(h.io.read).toHaveBeenCalledTimes(2));
+    completion.resolve(chatReply({ conversation_id: "conversation-a" }));
+    await sending;
+    const after = { ...before, conversation_id: "conversation-b", generation: 4, messages: [] };
+    switchRead.resolve(after);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(finished).not.toHaveBeenCalled();
+    expect(h.app.getSnapshot().busy).toBe(true);
+    commandRead.resolve(after);
+    await switching;
+    expect(h.app.getSnapshot()).toMatchObject({ conversation_id: "conversation-b", busy: false });
   });
   it("clearing restores the authoritative empty selection before a new send", async () => {
     const h = harness(); h.set({ messages }); await h.app.refresh();
@@ -459,6 +492,26 @@ describe("application history command session ownership", () => {
     read.resolve({ ...h.app.getSnapshot(), ...selection });
     await running;
     expect(h.io.send).not.toHaveBeenCalled();
+  });
+  it.each([true, false])("only submits the latest overlapping regeneration (older read finishes first: %s)", async olderFirst => {
+    const h = harness();
+    h.set({ messages });
+    const before = await h.app.refresh();
+    const older = deferred<ChatViewSnapshot>();
+    const newer = deferred<ChatViewSnapshot>();
+    vi.mocked(h.io.read).mockReturnValueOnce(older.promise).mockReturnValueOnce(newer.promise);
+    const first = h.app.continueFrom(answerTarget, true, { client_request_id: "first" });
+    const second = h.app.continueFrom(answerTarget, true, { client_request_id: "second" });
+    if (olderFirst) {
+      older.resolve(before);
+      await first;
+      expect(h.io.send).not.toHaveBeenCalled();
+    }
+    newer.resolve(before);
+    await second;
+    older.resolve(before);
+    await first;
+    expect(h.io.send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ client_request_id: "second" }));
   });
   it("rejects regeneration when a pet turn finishes after the click and before the history read", async () => {
     const h = harness();

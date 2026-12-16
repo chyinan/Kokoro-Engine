@@ -85,9 +85,10 @@ export class Live2DController {
     }
 
     public setProfile(profile: Live2dModelProfile | null) {
+        // An explicit replacement or reset supersedes an in-flight library lookup.
         ++this.profileRequestId;
         this.baseProfile = profile;
-        this.modelPath = profile?.model_path ?? this.modelPath;
+        this.modelPath = profile?.model_path ?? null;
         this.setCharacterCues(this.characterCues);
     }
 

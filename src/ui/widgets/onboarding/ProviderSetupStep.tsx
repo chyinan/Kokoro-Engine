@@ -1,7 +1,7 @@
 // pattern: Imperative Shell
 
-import { useMemo } from "react";
-import { Check, RefreshCw, Save, Wifi } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Check, RefreshCw, RotateCcw, Save, Wifi } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { clsx } from "clsx";
 import {
@@ -16,13 +16,10 @@ import { inputClasses, labelClasses } from "../../styles/settings-primitives";
 export type ProviderSetupStepProps = Readonly<{
     setup: ProviderSetup;
     onChange: (setup: ProviderSetup) => void;
-    discoveredModels?: ReadonlyArray<string>;
-    isDiscovering?: boolean;
     isTesting?: boolean;
     isSaving?: boolean;
     connectionResult?: LlmConnectionTestResult | null;
-    error?: string | null;
-    onDiscoverModels?: () => Promise<void> | void;
+    onDiscoverModels?: () => Promise<readonly string[]>;
     onTestConnection?: () => Promise<void> | void;
     onSave?: () => Promise<void> | void;
 }>;
@@ -37,12 +34,9 @@ function requiresApiKey(setup: Readonly<ProviderSetup>): boolean {
 export function ProviderSetupStep({
     setup,
     onChange,
-    discoveredModels = [],
-    isDiscovering = false,
     isTesting = false,
     isSaving = false,
     connectionResult = null,
-    error = null,
     onDiscoverModels,
     onTestConnection,
     onSave,
@@ -50,6 +44,51 @@ export function ProviderSetupStep({
     const { t } = useTranslation();
     const normalized = useMemo(() => normalizeProviderSetup(setup), [setup]);
     const keyRequired = requiresApiKey(normalized);
+    const [discoveredModels, setDiscoveredModels] = useState<readonly string[]>([]);
+    const [status, setStatus] = useState<"discovering" | "discovery-error" | "save-error" | null>(null);
+    const isDiscovering = status === "discovering";
+    const request = useRef(0);
+
+    // Editing the connection or saving a manually entered model supersedes discovery.
+    useEffect(() => {
+        setDiscoveredModels([]);
+        setStatus(null);
+        return () => { request.current++; };
+    }, [setup.providerType, setup.endpoint, setup.apiKey]);
+
+    const discover = async () => {
+        if (!onDiscoverModels) return;
+        const current = ++request.current;
+        setStatus("discovering");
+        try {
+            const models = await onDiscoverModels();
+            if (current !== request.current) return;
+            setDiscoveredModels(models);
+            setStatus(null);
+        } catch {
+            if (current === request.current) setStatus("discovery-error");
+        }
+    };
+
+    const save = async () => {
+        if (!onSave) return;
+        request.current++;
+        setStatus(null);
+        try {
+            await onSave();
+        } catch {
+            setStatus("save-error");
+        }
+    };
+
+    const error = status === "discovery-error"
+        ? t("onboarding.workflow.errors.model_discovery", {
+            defaultValue: "We couldn't discover models from this provider. Check the endpoint and key, then retry.",
+        })
+        : status === "save-error" && t("onboarding.workflow.errors.provider_save", {
+            defaultValue: "We couldn't save this provider. Check the endpoint, model, and key, then retry.",
+        });
+
     const presetOptions = useMemo(
         () => [
             { id: "", label: t("onboarding.workflow.provider.custom", { defaultValue: "Custom endpoint" }) },
@@ -62,6 +101,7 @@ export function ProviderSetupStep({
         // Keep the editable fields as typed. Discovery, testing, and saving
         // normalize their request; doing so here prevents clearing defaults or
         // typing the first slash of a new URL.
+        if (error) setStatus(null);
         onChange({ ...setup, ...updates });
     };
 
@@ -84,7 +124,7 @@ export function ProviderSetupStep({
     };
 
     return (
-        <div className="space-y-4" data-onboarding-id="provider-setup">
+        <fieldset disabled={isSaving} className="space-y-4" data-onboarding-id="provider-setup">
             <div>
                 <label className={labelClasses} htmlFor="onboarding-provider-type">
                     {t("onboarding.workflow.provider.provider_type", { defaultValue: "Provider" })}
@@ -156,7 +196,7 @@ export function ProviderSetupStep({
                     <button
                         type="button"
                         data-onboarding-action="discover-models"
-                        onClick={onDiscoverModels}
+                        onClick={discover}
                         disabled={!onDiscoverModels || isDiscovering || (keyRequired && !normalized.apiKey)}
                         className="inline-flex items-center gap-1 text-[10px] uppercase tracking-wider text-[var(--color-accent)] hover:underline disabled:opacity-50"
                     >
@@ -206,7 +246,7 @@ export function ProviderSetupStep({
                 <button
                     type="button"
                     data-onboarding-action="save-provider"
-                    onClick={onSave}
+                    onClick={save}
                     disabled={!onSave || isSaving || isTesting || !normalized.endpoint || !normalized.model || (keyRequired && !normalized.apiKey)}
                     className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-[var(--color-accent)] bg-[var(--color-accent)]/10 px-3 py-2 text-xs text-[var(--color-accent)] transition-colors hover:bg-[var(--color-accent)]/20 disabled:opacity-50"
                 >
@@ -214,6 +254,14 @@ export function ProviderSetupStep({
                     {isSaving ? t("onboarding.workflow.provider.saving", { defaultValue: "Saving" }) : t("onboarding.workflow.provider.save", { defaultValue: "Save provider" })}
                 </button>
             </div>
-        </div>
+            {error && (
+                <button type="button" data-onboarding-action="retry-provider"
+                    onClick={status === "discovery-error" ? discover : save}
+                    className="inline-flex items-center gap-2 rounded-xl border border-[var(--color-border)] px-4 py-2 text-xs font-semibold uppercase tracking-[0.13em] text-[var(--color-text-secondary)] transition hover:border-[var(--color-border-accent)] disabled:opacity-50">
+                    <RotateCcw size={13} aria-hidden="true" />
+                    {t("onboarding.workflow.retry", { defaultValue: "Retry" })}
+                </button>
+            )}
+        </fieldset>
     );
 }

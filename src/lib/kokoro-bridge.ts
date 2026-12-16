@@ -486,14 +486,12 @@ export interface ModelListResponse {
 }
 
 export async function fetchModels(endpoint: string, apiKey: string): Promise<string[]> {
-    // Remove trailing slash if present
-    const baseUrl = endpoint.replace(/\/+$/, "");
-    // Handle cases where user provides full /v1/chat/completions URL
-    // We want the base, usually ending in /v1.
-    const cleanUrl = baseUrl.replace(/\/chat\/completions$/, "");
+    // Match normalize_openai_base_url and keep single-label hosts like http://responses.
+    const baseUrl = endpoint.trim().replace(/\/+$/, "")
+        .replace(/(^|[^/])\/(?:chat\/completions|responses)$/, "$1");
 
     try {
-        const response = await fetch(`${cleanUrl}/models`, {
+        const response = await fetch(`${baseUrl}/models`, {
             method: "GET",
             headers: {
                 "Authorization": `Bearer ${apiKey}`,

@@ -1,14 +1,15 @@
 // @vitest-environment jsdom
 // pattern: Imperative Shell
-import { act, createElement, StrictMode } from "react";
+import { act, createElement, createRef, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import Live2DViewer from "./Live2DViewer";
+import Live2DViewer, { type Live2DViewerHandle } from "./Live2DViewer";
+import { Live2DModel } from "pixi-live2d-display/cubism4";
 import { audioPlayer } from "../../core/services";
 import { Live2DController } from "./Live2DController";
 import { APP_SETTING_KEYS } from "../../lib/app-settings";
 import { parseCharacterCueProfile } from "../characters/character-cue-profile";
-import { getLive2dModelProfile, onChatCue, type ChatViewSnapshot } from "../../lib/kokoro-bridge";
+import { getLive2dModelProfile, onChatCue, type ChatViewSnapshot, type Live2dModelProfile } from "../../lib/kokoro-bridge";
 import { chatApplication } from "../../lib/chat/application";
 import { listen } from "@tauri-apps/api/event";
 
@@ -17,19 +18,32 @@ vi.mock("pixi.js", () => ({
   utils: { skipHello: vi.fn(), clearTextureCache: vi.fn() }, Ticker: class {},
   Application: class {
     view = document.createElement("canvas");
-    stage = { on: vi.fn(), off: vi.fn(), interactive: false, hitArea: null };
+    stage = { addChild: vi.fn(), on: vi.fn(), off: vi.fn(), interactive: false, hitArea: null };
     ticker = { maxFPS: 0, add: vi.fn(), remove: vi.fn() };
-    screen = {};
-    renderer = { resize: vi.fn() };
+    screen = { width: 800, height: 600 };
+    start = vi.fn();
+    stop = vi.fn();
+    renderer = { on: vi.fn(), resize: vi.fn() };
     destroy = vi.fn();
   },
 }));
 vi.mock("pixi-live2d-display/cubism4", () => ({ Live2DModel: { registerTicker: vi.fn(), from: vi.fn(() => new Promise(() => {})) } }));
 vi.mock("../../core/services", () => ({ audioPlayer: { addAmplitudeListener: vi.fn(), removeAmplitudeListener: vi.fn() } }));
-vi.mock("../../core/services/interaction-service", () => ({ interactionService: {} }));
+vi.mock("../../core/services/interaction-service", () => ({ interactionService: { handleGesture: vi.fn() } }));
 vi.mock("../../lib/kokoro-bridge", () => ({ onChatCue: vi.fn(async () => () => {}), getLive2dModelProfile: vi.fn(async () => null) }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+function queueModel() {
+  const handlers = new Map<string, (event: unknown) => void>();
+  const model = {
+    width: 200, height: 400, scale: { set: vi.fn() },
+    destroy: vi.fn(), hitTest: vi.fn(() => ["Head"]),
+    on: (name: string, handler: (event: unknown) => void) => handlers.set(name, handler),
+  };
+  vi.mocked(Live2DModel.from).mockResolvedValueOnce(model as unknown as Live2DModel);
+  return { model, handlers };
+}
 
 describe("Live2DViewer subscription lifecycle", () => {
   let root: Root;
@@ -45,6 +59,93 @@ describe("Live2DViewer subscription lifecycle", () => {
     act(() => root.unmount());
     container.remove();
     vi.restoreAllMocks();
+  });
+
+  it("exposes the internal controller through the first mounted handle", async () => {
+    const ref = createRef<Live2DViewerHandle>();
+    const { model } = queueModel();
+    await act(async () => root.render(<Live2DViewer ref={ref} modelUrl="a" />));
+    const controller = ref.current?.getController();
+    expect(controller?.getModel()).toBe(model);
+    const play = vi.spyOn(controller!, "playCue").mockResolvedValue(true);
+    ref.current?.playCue("tap");
+    expect(play).toHaveBeenCalledWith("tap");
+  });
+
+  it("ignores late profile events from the previous model while its listener is being registered", async () => {
+    const controller = new Live2DController();
+    try {
+      vi.mocked(listen).mockImplementationOnce(() => new Promise(() => {}));
+      await act(async () => root.render(<Live2DViewer controller={controller} modelUrl="a" modelPath="a" />));
+      const oldListener = vi.mocked(listen).mock.calls.find(([name]) => name === "live2d-profile-updated")![1];
+      vi.mocked(getLive2dModelProfile).mockResolvedValueOnce(profile);
+      await act(async () => root.render(<Live2DViewer controller={controller} modelUrl="b" modelPath={profile.model_path} />));
+      oldListener({ event: "live2d-profile-updated", id: 1, payload: { ...profile, model_path: "a" } });
+      expect(controller.getModelProfile()).toEqual(profile);
+    } finally {
+      controller.destroy();
+    }
+  });
+
+  it("discards a delayed library profile after a package replaces the model", async () => {
+    const ref = createRef<Live2DViewerHandle>();
+    let resolve!: (value: Live2dModelProfile) => void;
+    vi.mocked(getLive2dModelProfile).mockReturnValueOnce(new Promise(done => { resolve = done; }));
+    queueModel();
+    const { model } = queueModel();
+    await act(async () => root.render(<Live2DViewer ref={ref} modelUrl="a" modelSource="user" modelPath="library-a" />));
+    await act(async () => root.render(<Live2DViewer ref={ref} modelUrl="b" modelSource="package" modelPath="/pack/b" />));
+    expect(getLive2dModelProfile).toHaveBeenCalledExactlyOnceWith("library-a");
+    expect(ref.current?.getController()?.getModelProfile()?.model_path).toBe("/pack/b");
+    await act(async () => resolve({
+      version: 1, model_path: "library-a", available_expressions: ["old"], available_motion_groups: {},
+      available_hit_areas: [], cue_map: {}, semantic_cue_map: { smile: "old" },
+    }));
+    expect(ref.current?.getModel()).toBe(model);
+    expect(ref.current?.getController()?.getModelProfile()).toMatchObject({
+      model_path: "/pack/b", available_expressions: [], semantic_cue_map: {},
+    });
+  });
+
+  it("cancels pending presses on model replacement and pointer cancellation without losing valid taps", async () => {
+    vi.useFakeTimers();
+    try {
+      const a = queueModel();
+      const b = queueModel();
+      const onHitAreaTap = vi.fn();
+      const pointer = { data: { button: 0, global: { x: 10, y: 10 } } };
+      await act(async () => root.render(<Live2DViewer modelUrl="a" onHitAreaTap={onHitAreaTap} />));
+      a.handlers.get("pointerdown")!(pointer);
+      await act(async () => root.render(<Live2DViewer modelUrl="b" onHitAreaTap={onHitAreaTap} />));
+      expect(a.model.destroy).toHaveBeenCalledOnce();
+      vi.advanceTimersByTime(600);
+      expect(a.model.hitTest).not.toHaveBeenCalled();
+      b.handlers.get("pointerdown")!(pointer);
+      b.handlers.get("pointercancel")!(pointer);
+      vi.advanceTimersByTime(600);
+      expect(onHitAreaTap).not.toHaveBeenCalled();
+      b.handlers.get("pointerdown")!(pointer);
+      b.handlers.get("pointerup")!(pointer);
+      expect(onHitAreaTap).toHaveBeenCalledExactlyOnceWith("Head");
+      b.handlers.get("pointerdown")!(pointer);
+      vi.advanceTimersByTime(600);
+      b.handlers.get("pointerup")!(pointer);
+      expect(onHitAreaTap).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("refits the existing model and canvas when only the display mode changes", async () => {
+    const { model } = queueModel();
+    await act(async () => root.render(<Live2DViewer modelUrl="a" displayMode="full" />));
+    const canvas = container.querySelector("canvas");
+    expect(model.scale.set).toHaveBeenLastCalledWith(1.5);
+    await act(async () => root.render(<Live2DViewer modelUrl="a" displayMode="upper" />));
+    expect(container.querySelector("canvas")).toBe(canvas);
+    expect(Live2DModel.from).toHaveBeenCalledOnce();
+    expect(model.destroy).not.toHaveBeenCalled();
+    expect(model.scale.set).toHaveBeenLastCalledWith(2.25);
   });
 
   it("releases subscriptions whose registration finishes after unmount", async () => {

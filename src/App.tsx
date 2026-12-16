@@ -2,6 +2,11 @@ import { commands, events } from "@/lib/generated/ipc";
 import { OnboardingChat } from "./features/onboarding/onboarding-chat";
 import { chatApplication, submitChat } from "./lib/chat/application";
 import { createImageEventHandlers } from "./lib/chat/image-events";
+import { createEventSubscriptions } from "./lib/event-subscriptions";
+import { pickBackgroundImages } from "./lib/background-images";
+import { parseCharacterCard } from "./lib/character-card-parser";
+import { open, save } from "@tauri-apps/plugin-dialog";
+import { readTextFile, writeTextFile } from "@tauri-apps/plugin-fs";
 // pattern: Imperative Shell
 
 import { useState, useEffect, useMemo, useSyncExternalStore, useCallback, useRef } from "react";
@@ -445,9 +450,6 @@ function App() {
   const [onboardingConnectionResult, setOnboardingConnectionResult] = useState<LlmConnectionTestResult | null>(null);
   const [onboardingTestingConnection, setOnboardingTestingConnection] = useState(false);
   const [onboardingSavingProvider, setOnboardingSavingProvider] = useState(false);
-  const [onboardingProviderError, setOnboardingProviderError] = useState<string | null>(null);
-  const [onboardingDiscoveredModels, setOnboardingDiscoveredModels] = useState<string[]>([]);
-  const [onboardingDiscoveringModels, setOnboardingDiscoveringModels] = useState(false);
   const [onboardingCharacterError, setOnboardingCharacterError] = useState<string | null>(null);
   const [onboardingSubmittingChat, setOnboardingSubmittingChat] = useState(false);
   const onboardingChat = useRef(new OnboardingChat(chatApplication));
@@ -962,42 +964,15 @@ function App() {
   };
 
   const handleOnboardingProviderSave = async (): Promise<void> => {
+    if (!llmConfig) throw new Error("provider configuration is still loading");
+    // A pending save outlives the setup overlay if the user closes it.
     setOnboardingSavingProvider(true);
-    setOnboardingProviderError(null);
     try {
-      if (!llmConfig) throw new Error("provider configuration is still loading");
       const saved = await saveProviderSetup(llmConfig, onboardingProviderSetup);
       setLlmConfig(saved);
       dispatchOnboardingEvent({ type: "configure-provider", providerId: saved.active_provider });
-    } catch {
-      const message = t("onboarding.workflow.errors.provider_save", {
-        defaultValue: "We couldn't save this provider. Check the endpoint, model, and key, then retry.",
-      });
-      setOnboardingProviderError(message);
-      throw new Error(message);
     } finally {
       setOnboardingSavingProvider(false);
-    }
-  };
-
-  const handleOnboardingProviderChange = (setup: ProviderSetup): void => {
-    setOnboardingProviderSetup(setup);
-    setOnboardingDiscoveredModels([]);
-    setOnboardingProviderError(null);
-  };
-
-  const handleOnboardingDiscoverModels = async (): Promise<void> => {
-    setOnboardingDiscoveringModels(true);
-    setOnboardingProviderError(null);
-    try {
-      const models = await discoverProviderModels(onboardingProviderSetup);
-      setOnboardingDiscoveredModels(models);
-    } catch {
-      setOnboardingProviderError(t("onboarding.workflow.errors.model_discovery", {
-        defaultValue: "We couldn't discover models from this provider. Check the endpoint and key, then retry.",
-      }));
-    } finally {
-      setOnboardingDiscoveringModels(false);
     }
   };
 
@@ -1114,19 +1089,11 @@ function App() {
   }, [refreshMemoryModelStatus]);
 
   useEffect(() => {
-    let unlisten: (() => void) | undefined;
-
-    onMemoryEmbeddingModelProgress((progress) => {
+    const subscriptions = createEventSubscriptions();
+    subscriptions.listen(onMemoryEmbeddingModelProgress, progress => {
       if (memoryModelDownloadInFlightRef.current) setMemoryModelProgress(progress);
-    }).then((fn) => {
-      unlisten = fn;
-    }).catch((err) => {
-      console.error("[App] Failed to listen for memory model progress:", err);
     });
-
-    return () => {
-      unlisten?.();
-    };
+    return subscriptions.dispose;
   }, []);
 
   useEffect(() => {
@@ -1154,32 +1121,14 @@ function App() {
   }, []);
 
   useEffect(() => {
-    let aborted = false;
-    let cleanup: (() => void) | null = null;
-    void events.qqAuthorizationExpired.listen(event => {
-      if (aborted) return;
+    const subscriptions = createEventSubscriptions();
+    subscriptions.listen(events.qqAuthorizationExpired.listen, event => {
       setQQAuthorizationQueue(current => current.filter(
         request => request.request_id !== event.payload.request_id,
       ));
       setQQAuthorizationError(null);
-    }).then(unlisten => {
-      if (aborted) {
-        unlisten();
-        return;
-      }
-      cleanup = unlisten;
     });
-    return () => {
-      aborted = true;
-      cleanup?.();
-    };
-  }, []);
-
-  useEffect(() => {
-    let aborted = false;
-    let cleanup: (() => void) | null = null;
-    void events.qqAuthorizationRequest.listen(event => {
-      if (aborted) return;
+    subscriptions.listen(events.qqAuthorizationRequest.listen, event => {
       setQQAuthorizationError(null);
       setQQAuthorizationQueue(current => {
         if (current.some(request => request.request_id === event.payload.request_id)) {
@@ -1187,17 +1136,8 @@ function App() {
         }
         return [...current, event.payload];
       });
-    }).then(unlisten => {
-      if (aborted) {
-        unlisten();
-        return;
-      }
-      cleanup = unlisten;
     });
-    return () => {
-      aborted = true;
-      cleanup?.();
-    };
+    return subscriptions.dispose;
   }, []);
 
   const respondToCurrentQQAuthorization = useCallback(async (approved: boolean) => {
@@ -1226,13 +1166,14 @@ function App() {
 
   // Listen for pet window requesting main window to show
   useEffect(() => {
-    const unlisten = events.showMainWindow.listen(async () => {
+    const subscriptions = createEventSubscriptions();
+    subscriptions.listen(events.showMainWindow.listen, async () => {
       const { getCurrentWindow } = await import("@tauri-apps/api/window");
       const win = getCurrentWindow();
       await win.unminimize().catch(console.error);
       await win.setFocus().catch(console.error);
-    }).catch(console.error);
-    return () => { void unlisten.then(stop => stop?.()); };
+    });
+    return subscriptions.dispose;
   }, []);
 
   useEffect(() => {
@@ -1326,6 +1267,11 @@ function App() {
       }
     });
 
+    return () => ttsService.cleanup();
+  }, []);
+
+  useEffect(() => {
+    const subscriptions = createEventSubscriptions();
     const imageEvents = createImageEventHandlers({
       getView: () => chatApplication.getSnapshot(),
       generate: generateImage,
@@ -1333,11 +1279,11 @@ function App() {
       selectGeneratedBackground: () => bgSlideshow.setConfig({ mode: "generated" }),
       onError: error => console.error("[App] chat-imagegen generation failed:", error),
     });
-    const unlistenImageGen = onImageGenDone(imageEvents.onImageDone);
-    const unlistenChatImageGen = onChatImageGen(imageEvents.onBackgroundRequested);
+    subscriptions.listen(onImageGenDone, imageEvents.onImageDone);
+    subscriptions.listen(onChatImageGen, imageEvents.onBackgroundRequested);
 
     // ── MOD System: Theme override ──
-    const unlistenModTheme = onModThemeOverride((modTheme: ModThemeJson) => {
+    subscriptions.listen(onModThemeOverride, (modTheme: ModThemeJson) => {
       console.log("[App] Mod theme override received:", modTheme.name || modTheme.id);
       // Convert ModThemeJson to ThemeConfig for ThemeProvider
       const themeConfig: ThemeConfig = {
@@ -1357,7 +1303,7 @@ function App() {
     });
 
     // ── MOD System: Component registration ──
-    const unlistenModComponents = onModComponentsRegister((components) => {
+    subscriptions.listen(onModComponentsRegister, components => {
       console.log("[App] Mod components registered:", Object.keys(components));
       for (const [slot, src] of Object.entries(components)) {
         // Extract modId from the mod:// URL: mod://modId/path
@@ -1370,7 +1316,7 @@ function App() {
     });
 
     // ── MOD System: UI message forwarding (QuickJS → iframe) ──
-    const unlistenModUiMessage = onModUiMessage(({ component, payload }) => {
+    subscriptions.listen(onModUiMessage, ({ component, payload }) => {
       console.log(`[App] Forwarding ui-message to component '${component}'`);
       modMessageBus.send(component, {
         type: 'event',
@@ -1379,21 +1325,21 @@ function App() {
     });
 
     // ── MOD System: Engine event bridge → broadcast to iframes + forward to QuickJS ──
-    const unlistenModChatDelta = onChatTurnDelta((data) => {
+    subscriptions.listen(onChatTurnDelta, data => {
       modMessageBus.broadcast({
         type: 'event',
         payload: { name: 'chat-delta', ...data },
       });
     });
 
-    const unlistenModCue = onChatCue((data) => {
+    subscriptions.listen(onChatCue, data => {
       modMessageBus.broadcast({
         type: 'event',
         payload: { name: 'chat-cue', ...data },
       });
     });
 
-    const unlistenModChatDone = onChatTurnFinish((data) => {
+    subscriptions.listen(onChatTurnFinish, data => {
       modMessageBus.broadcast({
         type: 'event',
         payload: { name: 'chat-done', ...data },
@@ -1401,7 +1347,7 @@ function App() {
     });
 
     // ── MOD System: Script events → broadcast to iframes ──
-    const unlistenModScriptEvent = onModScriptEvent(({ event, payload }) => {
+    subscriptions.listen(onModScriptEvent, ({ event, payload }) => {
       console.log(`[App] Script event '${event}' → broadcasting to iframes`);
       modMessageBus.broadcast({
         type: 'event',
@@ -1410,7 +1356,7 @@ function App() {
     });
 
     // ── MOD System: Unload — reset to native mode ──
-    const unlistenModUnload = onModUnload(() => {
+    subscriptions.listen(onModUnload, () => {
       console.log("[App] Mod unloaded, restoring native mode");
       // 清除所有 mod 注册的组件
       registry.clearAllModComponents();
@@ -1420,19 +1366,7 @@ function App() {
       document.dispatchEvent(new CustomEvent("kokoro:mod-theme", { detail: null }));
     });
 
-    return () => {
-      ttsService.cleanup();
-      unlistenImageGen.then(unlisten => unlisten());
-      unlistenChatImageGen.then(unlisten => unlisten());
-      unlistenModTheme.then(unlisten => unlisten());
-      unlistenModComponents.then(unlisten => unlisten());
-      unlistenModUiMessage.then(unlisten => unlisten());
-      unlistenModChatDelta.then(unlisten => unlisten());
-      unlistenModCue.then(unlisten => unlisten());
-      unlistenModChatDone.then(unlisten => unlisten());
-      unlistenModScriptEvent.then(unlisten => unlisten());
-      unlistenModUnload.then(unlisten => unlisten());
-    };
+    return subscriptions.dispose;
   }, []);
 
   const formatBytes = (bytes: number): string => {
@@ -1444,7 +1378,6 @@ function App() {
   const handleExportBackup = async () => {
     setBackupStatus({ phase: "exporting", message: "正在导出备份..." });
     try {
-      const { save } = await import('@tauri-apps/plugin-dialog');
       const filePath = await save({
         defaultPath: `kokoro-backup-${new Date().toISOString().slice(0, 10)}.kokoro`,
         filters: [{ name: 'Kokoro Backup', extensions: ['kokoro'] }],
@@ -1466,7 +1399,6 @@ function App() {
 
   const handleSelectImportBackup = async () => {
     try {
-      const { open } = await import('@tauri-apps/plugin-dialog');
       const selected = await open({
         multiple: false,
         filters: [{ name: 'Kokoro Backup', extensions: ['kokoro'] }],
@@ -1529,7 +1461,6 @@ function App() {
 
   const handlePickAutoBackupDir = async () => {
     try {
-      const { open } = await import('@tauri-apps/plugin-dialog');
       const selected = await open({ directory: true, multiple: false });
       if (!selected || Array.isArray(selected)) return;
       const next = {
@@ -1577,6 +1508,12 @@ function App() {
     set_voice_interrupt: ({ data }) => {
       setVoiceInterrupt(Boolean((data as { enabled?: unknown } | undefined)?.enabled));
     },
+    import_bg_images: async () => {
+      await bgSlideshow.importFiles(await pickBackgroundImages("files"));
+    },
+    import_bg_folder: async () => {
+      await bgSlideshow.importFiles(await pickBackgroundImages("folder"));
+    },
     set_vision_enabled: ({ data }) => {
       const enabled = Boolean((data as { enabled?: unknown } | undefined)?.enabled);
       writeBooleanSetting(APP_SETTING_KEYS.visionEnabled, enabled);
@@ -1605,7 +1542,6 @@ function App() {
         }
         void (async () => {
           try {
-            const { parseCharacterCard } = await import("./lib/character-card-parser");
             const profile = await parseCharacterCard(file);
             const id = crypto.randomUUID();
             const now = Date.now();
@@ -1852,11 +1788,7 @@ function App() {
     if (detail.action === 'export_jailbreak_prompt') {
       void (async () => {
         try {
-          const [{ save }, { writeTextFile }, prompt] = await Promise.all([
-            import('@tauri-apps/plugin-dialog'),
-            import('@tauri-apps/plugin-fs'),
-            getJailbreakPrompt(),
-          ]);
+          const prompt = await getJailbreakPrompt();
           const filePath = await save({
             defaultPath: 'jailbreak_prompt.txt',
             filters: [{ name: 'Text', extensions: ['txt'] }],
@@ -1870,10 +1802,6 @@ function App() {
     if (detail.action === 'import_jailbreak_prompt') {
       void (async () => {
         try {
-          const [{ open }, { readTextFile }] = await Promise.all([
-            import('@tauri-apps/plugin-dialog'),
-            import('@tauri-apps/plugin-fs'),
-          ]);
           const selected = await open({
             multiple: false,
             filters: [{ name: 'Text', extensions: ['txt'] }],
@@ -1902,67 +1830,6 @@ function App() {
     }
     if (detail.action === 'clear_bg_images') {
       bgSlideshow.clearImages().catch((e) => console.error("clear_bg_images event failed:", e));
-    }
-    if (detail.action === 'import_bg_images') {
-      import('@tauri-apps/plugin-dialog').then(async ({ open }) => {
-        const selected = await open({
-          multiple: true,
-          filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'] }],
-        });
-        if (!selected) return;
-        const paths = Array.isArray(selected) ? selected : [selected];
-        const { readFile } = await import('@tauri-apps/plugin-fs');
-        const files: File[] = [];
-        for (const p of paths) {
-          try {
-            const data = await readFile(p);
-            const ext = p.split('.').pop()?.toLowerCase() || 'png';
-            const mimeMap: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif', bmp: 'image/bmp' };
-            const name = p.split(/[\\/]/).pop() || 'image';
-            files.push(new File([data], name, { type: mimeMap[ext] || 'image/png' }));
-          } catch (e) { console.error('[App] Failed to read bg image:', p, e); }
-        }
-        if (files.length > 0) {
-          const dt = new DataTransfer();
-          files.forEach(f => dt.items.add(f));
-          await bgSlideshow.importFiles(dt.files);
-        }
-      }).catch(err => console.error('[App] import_bg_images failed:', err));
-    }
-    if (detail.action === 'import_bg_folder') {
-      import('@tauri-apps/plugin-dialog').then(async ({ open }) => {
-        const selected = await open({ directory: true, multiple: false });
-        if (!selected || Array.isArray(selected)) return;
-        const { readDir, readFile } = await import('@tauri-apps/plugin-fs');
-        const imageExts = new Set(['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp']);
-        const mimeMap: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif', bmp: 'image/bmp' };
-        const files: File[] = [];
-        const joinPath = (base: string, name: string) => `${base.replace(/[\\/]+$/, '')}\\${name}`;
-        const walk = async (dir: string) => {
-          const entries = await readDir(dir);
-          for (const entry of entries) {
-            const childPath = joinPath(dir, entry.name);
-            if (entry.isDirectory) {
-              await walk(childPath);
-              continue;
-            }
-            const ext = entry.name.split('.').pop()?.toLowerCase() || '';
-            if (!imageExts.has(ext)) continue;
-            try {
-              const data = await readFile(childPath);
-              files.push(new File([data], entry.name, { type: mimeMap[ext] || 'image/png' }));
-            } catch (e) {
-              console.error('[App] Failed to read bg folder image:', childPath, e);
-            }
-          }
-        };
-        await walk(selected);
-        if (files.length > 0) {
-          const dt = new DataTransfer();
-          files.forEach(f => dt.items.add(f));
-          await bgSlideshow.importFiles(dt.files);
-        }
-      }).catch(err => console.error('[App] import_bg_folder failed:', err));
     }
 
     // ── TTS Playback Actions ────────────────────────
@@ -2068,7 +1935,6 @@ function App() {
     if (detail.action === 'import_mod_archive') {
       void (async () => {
         try {
-          const { open } = await import('@tauri-apps/plugin-dialog');
           const selected = await open({
             multiple: false,
             filters: [{ name: 'Mod Archive', extensions: ['zip'] }],
@@ -2133,13 +1999,7 @@ function App() {
         .then(models => setAvailableModels(models))
         .catch(err => console.error('[App] Live2D delete failed:', err));
     }
-    if (detail.action === 'refresh_live2d_models') {
-      listLive2dModels()
-        .then(models => setAvailableModels(models))
-        .catch(err => console.error('[App] Live2D refresh failed:', err));
-    }
-    // Alias for mod convenience
-    if (detail.action === 'refresh_models') {
+    if (detail.action === 'refresh_live2d_models' || detail.action === 'refresh_models') {
       listLive2dModels()
         .then(models => setAvailableModels(models))
         .catch(err => console.error('[App] Live2D refresh failed:', err));
@@ -2149,33 +2009,19 @@ function App() {
       void updateActiveCharacterRuntime({ live2dModel: newPath }).catch(console.error);
     }
     if (detail.action === 'import_model') {
-      import('@tauri-apps/plugin-dialog').then(({ open }) => {
-        open({
-          multiple: false,
-          filters: [
-            { name: 'Live2D Package (zip)', extensions: ['zip'] },
-            { name: 'Live2D Model', extensions: ['model3.json'] },
-          ]
-        }).then(async (selected) => {
-          if (selected && typeof selected === 'string') {
-            if (selected.toLowerCase().endsWith('.zip')) {
-              try {
-                const modelPath = await importLive2dZip(selected);
-                await updateActiveCharacterRuntime({ live2dModel: modelPath });
-                const models = await listLive2dModels();
-                setAvailableModels(models);
-              } catch (e) { console.error('[App] import zip failed:', e); }
-            } else {
-              try {
-                const modelPath = await importLive2dFolder(selected);
-                await updateActiveCharacterRuntime({ live2dModel: modelPath });
-                const models = await listLive2dModels();
-                setAvailableModels(models);
-              } catch (e) { console.error('[App] import folder failed:', e); }
-            }
-          }
-        });
-      });
+      void open({
+        multiple: false,
+        filters: [
+          { name: 'Live2D Package (zip)', extensions: ['zip'] },
+          { name: 'Live2D Model', extensions: ['model3.json'] },
+        ],
+      }).then(async selected => {
+        if (!selected) return;
+        const importModel = selected.toLowerCase().endsWith('.zip') ? importLive2dZip : importLive2dFolder;
+        const modelPath = await importModel(selected);
+        await updateActiveCharacterRuntime({ live2dModel: modelPath });
+        setAvailableModels(await listLive2dModels());
+      }).catch(error => console.error('[App] Live2D import failed:', error));
     }
     if (detail.action === 'export_live2d_model') {
       void (async () => {
@@ -2183,7 +2029,6 @@ function App() {
           const modelPath = detail.data?.path || customModelPath;
           const selectedModel = availableModels.find(m => m.path === modelPath);
           if (!modelPath || !selectedModel) return;
-          const { save } = await import('@tauri-apps/plugin-dialog');
           const filePath = await save({
             defaultPath: `${selectedModel.name}.zip`,
             filters: [{ name: 'Live2D Package', extensions: ['zip'] }],
@@ -2623,16 +2468,13 @@ function App() {
           connectionResult={onboardingConnectionResult}
           isTestingConnection={onboardingTestingConnection}
           isSavingProvider={onboardingSavingProvider}
-          providerError={onboardingProviderError}
           characterError={onboardingCharacterError}
           isSubmittingChat={onboardingSubmittingChat}
           onEvent={dispatchOnboardingEvent}
           onLanguageSelect={previewOnboardingLanguage}
           onCharacterSelect={handleOnboardingCharacterSelect}
-          onProviderChange={handleOnboardingProviderChange}
-          discoveredModels={onboardingDiscoveredModels}
-          isDiscoveringModels={onboardingDiscoveringModels}
-          onDiscoverModels={() => void handleOnboardingDiscoverModels()}
+          onProviderChange={setOnboardingProviderSetup}
+          onDiscoverModels={() => discoverProviderModels(onboardingProviderSetup)}
           onProviderSave={handleOnboardingProviderSave}
           onTestConnection={() => void handleOnboardingConnectionTest()}
           onChatSubmit={handleOnboardingChatSubmit}

@@ -233,7 +233,7 @@ pub async fn load_conversation(
         true,
     )
     .await
-        .map(Response)
+    .map(Response)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -373,30 +373,32 @@ pub async fn update_conversation_state(
     request: UpdateConversationStateRequest,
     state: State<'_, AIOrchestrator>,
 ) -> Result<(), KokoroError> {
-    let _operation = crate::ipc::admit_in(&state.lifecycle, "conversation", "update_conversation_state")?;
-    let current = sqlx::query_as::<_, (String, String)>(
-        "SELECT topic, pinned_state FROM conversations WHERE id = ?",
+    let _operation = crate::ipc::admit_in(
+        &state.lifecycle,
+        "conversation",
+        "update_conversation_state",
+    )?;
+    update_conversation_state_inner(request, &state.db).await
+}
+
+async fn update_conversation_state_inner(
+    request: UpdateConversationStateRequest,
+    db: &sqlx::SqlitePool,
+) -> Result<(), KokoroError> {
+    // Resolve omitted fields at write time so simultaneous patches compose.
+    let result = sqlx::query(
+        "UPDATE conversations SET topic = COALESCE(?, topic),
+         pinned_state = COALESCE(?, pinned_state), updated_at = ? WHERE id = ?",
     )
-    .bind(&request.id)
-    .fetch_one(&state.db)
-    .await
-    .map_err(|e| KokoroError::Database(e.to_string()))?;
-
-    let topic = request.topic.unwrap_or(current.0);
-    let pinned_state = request.pinned_state.unwrap_or(current.1);
-    let now = chrono::Utc::now().to_rfc3339();
-
-    sqlx::query(
-        "UPDATE conversations SET topic = ?, pinned_state = ?, updated_at = ? WHERE id = ?",
-    )
-    .bind(&topic)
-    .bind(&pinned_state)
-    .bind(&now)
-    .bind(&request.id)
-    .execute(&state.db)
-    .await
-    .map_err(|e| KokoroError::Database(e.to_string()))?;
-
+    .bind(request.topic)
+    .bind(request.pinned_state)
+    .bind(chrono::Utc::now().to_rfc3339())
+    .bind(request.id)
+    .execute(db)
+    .await?;
+    if result.rows_affected() == 0 {
+        return Err(sqlx::Error::RowNotFound.into());
+    }
     Ok(())
 }
 
@@ -1516,6 +1518,47 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(loaded.messages[1].content, previous);
+    }
+
+    #[tokio::test]
+    async fn conversation_state_patches_preserve_omitted_fields_and_reject_missing_ids() {
+        let pool = setup_test_db().await;
+        sqlx::query(
+            "INSERT INTO conversations (id, character_id, title, created_at, updated_at)
+             VALUES ('chat', 'alice', 'title', '', '')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let patch = |id: &str, topic: Option<&str>, pinned_state: Option<&str>| {
+            update_conversation_state_inner(
+                UpdateConversationStateRequest {
+                    id: id.into(),
+                    topic: topic.map(String::from),
+                    pinned_state: pinned_state.map(String::from),
+                },
+                &pool,
+            )
+        };
+        tokio::try_join!(
+            patch("chat", Some("travel"), None),
+            patch("chat", None, Some("pinned")),
+        )
+        .unwrap();
+        let state = || {
+            sqlx::query_as::<_, (String, String)>(
+                "SELECT topic, pinned_state FROM conversations WHERE id = 'chat'",
+            )
+            .fetch_one(&pool)
+        };
+        assert_eq!(state().await.unwrap(), ("travel".into(), "pinned".into()));
+        patch("chat", Some(""), None).await.unwrap();
+        assert_eq!(state().await.unwrap(), ("".into(), "pinned".into()));
+        assert!(matches!(
+            patch("missing", None, Some("")).await,
+            Err(KokoroError::Database(_))
+        ));
     }
 
     #[tokio::test]

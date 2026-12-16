@@ -360,9 +360,9 @@ fn parse_plain_response(response: &str) -> Vec<String> {
         Err(e) => {
             tracing::error!(
                 target: "memory",
-                "[Memory] Failed to parse extraction response: {}. Raw: {}",
-                e,
-                &response[..response.len().min(200)]
+                "[Memory] Failed to parse extraction response ({} bytes): {}",
+                response.len(),
+                e
             );
             Vec::new()
         }
@@ -386,6 +386,17 @@ fn strip_code_fences(response: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn malformed_multilingual_output_is_ignored_even_with_logging_enabled() {
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(std::io::sink)
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            assert!(parse_plain_response(&"中".repeat(100)).is_empty());
+            assert_eq!(parse_plain_response(r#"["你好", ""]"#), ["你好"]);
+        });
+    }
 
     #[test]
     fn extraction_prompt_includes_target_memory_language() {

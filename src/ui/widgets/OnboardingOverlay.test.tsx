@@ -64,7 +64,6 @@ function renderOverlay(overrides: Partial<OnboardingOverlayProps> = {}): {
     connectionResult: null,
     isTestingConnection: false,
     isSubmittingChat: false,
-    providerError: null,
     characterError: null,
     onEvent: vi.fn<(event: OnboardingFlowEvent) => void>(),
     onLanguageSelect: vi.fn(),
@@ -183,6 +182,19 @@ describe("OnboardingOverlay workflow", () => {
     unmount();
   });
 
+  test("keeps a reopened setup locked until the previous save settles", () => {
+    const onResume = vi.fn();
+    const draft = onboardingFlowReducer(createDraft("provider"), { type: "dismiss" });
+    const { container, rerender, unmount } = renderOverlay({ draft, isSavingProvider: true, onResume });
+    const resume = container.querySelector<HTMLButtonElement>('[data-onboarding-action="resume"]')!;
+    act(() => resume.click());
+    expect(onResume).not.toHaveBeenCalled();
+    rerender({ isSavingProvider: false });
+    act(() => resume.click());
+    expect(onResume).toHaveBeenCalledOnce();
+    unmount();
+  });
+
   test("surfaces provider save failures with a retry action", async () => {
     const onProviderSave = vi.fn<() => Promise<void>>()
       .mockRejectedValueOnce(new Error("save failed"))
@@ -201,21 +213,40 @@ describe("OnboardingOverlay workflow", () => {
     unmount();
   });
 
-  test("allows onboarding provider model discovery and shows discovered choices", () => {
-    const onDiscoverModels = vi.fn();
-    const { container, rerender, unmount } = renderOverlay({
-      onDiscoverModels,
-      discoveredModels: ["llama3", "qwen2.5"],
-    });
+  test("retries failed discovery with the same setup and only saves on an explicit save", async () => {
+    const onDiscoverModels = vi.fn().mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce(["llama3", "qwen2.5"]);
+    const onProviderSave = vi.fn();
+    const { container, unmount } = renderOverlay({ draft: createDraft("provider"), onDiscoverModels, onProviderSave });
 
-    rerender({ draft: createDraft("provider") });
-
-    const discover = container.querySelector<HTMLButtonElement>("[data-onboarding-action=\"discover-models\"]");
-    expect(discover).not.toBeNull();
-    expect(discover?.disabled).toBe(false);
+    await act(async () => click(container, '[data-onboarding-action="discover-models"]'));
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain("couldn't discover");
+    await act(async () => click(container, '[data-onboarding-action="retry-provider"]'));
+    expect(onDiscoverModels).toHaveBeenCalledTimes(2);
+    expect(onProviderSave).not.toHaveBeenCalled();
     expect(container.querySelector('option[value="qwen2.5"]')).not.toBeNull();
-    click(container, '[data-onboarding-action="discover-models"]');
-    expect(onDiscoverModels).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    await act(async () => click(container, '[data-onboarding-action="save-provider"]'));
+    expect(onProviderSave).toHaveBeenCalledOnce();
+    unmount();
+  });
+
+  test.each(["success", "failure"])("ignores a late discovery %s after editing the endpoint", async outcome => {
+    let finish!: () => void;
+    const onDiscoverModels = vi.fn()
+      .mockImplementationOnce(() => new Promise<string[]>((resolve, reject) => {
+        finish = () => outcome === "success" ? resolve(["stale"]) : reject(new Error("offline"));
+      }))
+      .mockResolvedValueOnce(["current"]);
+    const { container, rerender, unmount } = renderOverlay({ draft: createDraft("provider"), onDiscoverModels });
+    const discover = '[data-onboarding-action="discover-models"]';
+    click(container, discover);
+    expect(container.querySelector<HTMLButtonElement>(discover)?.disabled).toBe(true);
+    rerender({ providerSetup: { ...providerSetup, endpoint: "http://localhost:11435" } });
+    await act(async () => click(container, discover));
+    await act(async () => finish());
+    expect(container.querySelector('option[value="current"]')).not.toBeNull();
+    expect(container.querySelector('option[value="stale"]')).toBeNull();
+    expect(container.querySelector('[role="alert"]')).toBeNull();
     unmount();
   });
 

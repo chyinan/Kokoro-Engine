@@ -12,6 +12,10 @@ dist
 dist-ssr
 *.local
 
+# Python adapter tests
+__pycache__/
+.pytest_cache/
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json

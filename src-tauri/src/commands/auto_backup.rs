@@ -50,19 +50,11 @@ fn config_path(app_data: &Path) -> PathBuf {
 }
 
 fn load_config(app_data: &Path) -> AutoBackupConfig {
-    let path = config_path(app_data);
-    if let Ok(content) = fs::read_to_string(&path) {
-        serde_json::from_str(&content).unwrap_or_default()
-    } else {
-        AutoBackupConfig::default()
-    }
+    crate::config::load_json_config(&config_path(app_data), "AUTO_BACKUP")
 }
 
 fn save_config_to_disk(app_data: &Path, config: &AutoBackupConfig) -> Result<(), KokoroError> {
-    let path = config_path(app_data);
-    let json = serde_json::to_string_pretty(config)
-        .map_err(|e| KokoroError::Config(format!("Serialize error: {}", e)))?;
-    fs::write(&path, json).map_err(KokoroError::from)
+    crate::config::save_json_config(&config_path(app_data), config, "AUTO_BACKUP")
 }
 
 // ── IPC Commands ──────────────────────────────────
@@ -188,5 +180,31 @@ pub async fn check_and_run(app_handle: &AppHandle) {
         Err(e) => {
             tracing::error!(target: "backup", "[AutoBackup] Auto backup failed: {}", e);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn auto_backup_config_recovers_the_saved_schedule_after_an_interrupted_write() {
+        let temp = tempfile::tempdir().unwrap();
+        let app_data = temp.path();
+        let settings = AutoBackupConfig {
+            enabled: true,
+            backup_dir: "saved-backups".into(),
+            interval_days: 4,
+            ..Default::default()
+        };
+        save_config_to_disk(app_data, &settings).unwrap();
+        let path = config_path(app_data);
+        std::fs::rename(&path, app_data.join(format!(".{CONFIG_FILE}.backup"))).unwrap();
+
+        let restored = load_config(app_data);
+        assert!(restored.enabled);
+        assert_eq!(restored.backup_dir, settings.backup_dir);
+        assert_eq!(restored.interval_days, 4);
+        assert!(path.is_file());
     }
 }

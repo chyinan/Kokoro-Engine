@@ -45,17 +45,6 @@ const MEMORY_HALF_LIFE_DAYS: f64 = 30.0;
 /// about the same topic/person into false duplicates.
 const DEDUP_THRESHOLD: f32 = 0.95;
 
-/// Cosine similarity threshold for memory consolidation clustering.
-/// 0.85 requires strong topical overlap; 0.75 was too loose and merged unrelated topics.
-const CONSOLIDATION_THRESHOLD: f32 = 0.85;
-
-/// Maximum time gap (in seconds) between memories that can be consolidated together.
-/// Memories created more than N days apart are unlikely to be about the same event.
-const CONSOLIDATION_TIME_WINDOW_SECS: i64 = 7 * 24 * 3600; // 7 days
-
-/// Maximum number of memories in a single consolidation cluster.
-const MAX_CLUSTER_SIZE: usize = 5;
-
 /// Minimum RRF score to be included in search results.
 /// Prevents injecting completely irrelevant memories into the prompt.
 /// At k=60, rank-1 score ≈ 0.0164, rank-60 ≈ 0.0083.
@@ -95,7 +84,7 @@ struct NewMemoryCandidate<'a> {
     content: &'a str,
     character_id: &'a str,
     importance: f64,
-    confidence: f64,
+    embedding_bytes: &'a [u8],
     metadata: &'a MemoryMetadata,
     canonical_hash: &'a str,
     now: i64,
@@ -109,26 +98,6 @@ struct MemoryOperationRecord<'a> {
     proposal_id: Option<i64>,
     before_json: Option<String>,
     after_json: Option<String>,
-}
-
-struct EntitySlotUpsert<'a> {
-    content: &'a str,
-    embedding_bytes: &'a [u8],
-    character_id: &'a str,
-    importance: f64,
-    metadata: &'a MemoryMetadata,
-    canonical_hash: &'a str,
-    now: i64,
-}
-
-struct ActiveMemoryInsert<'a> {
-    content: &'a str,
-    embedding_bytes: Vec<u8>,
-    character_id: &'a str,
-    importance: f64,
-    metadata: &'a MemoryMetadata,
-    canonical_hash: &'a str,
-    now: i64,
 }
 
 struct DreamProposalInsert<'a> {
@@ -1766,48 +1735,28 @@ impl MemoryManager {
         Ok(exists == 1)
     }
 
-    async fn insert_memory_candidate(&self, candidate: NewMemoryCandidate<'_>) -> Result<i64> {
+    async fn insert_memory_candidate(
+        transaction: &mut sqlx::Transaction<'_, Sqlite>,
+        candidate: &NewMemoryCandidate<'_>,
+    ) -> Result<Option<i64>> {
+        // Recheck the owner as part of the first write. Deletion may have
+        // completed while the embedder was running.
         let result = sqlx::query(
             "INSERT INTO memory_candidates \
              (character_id, content, memory_type, entity_key, importance, confidence, canonical_hash, source_kind, source_refs, decision, created_at) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, 'extractor', '[]', 'pending', ?)",
+             SELECT id, ?, ?, ?, ?, ?, ?, 'extractor', '[]', 'pending', ? FROM characters WHERE id = ?",
         )
-        .bind(candidate.character_id)
         .bind(candidate.content)
         .bind(&candidate.metadata.memory_type)
         .bind(candidate.metadata.entity_key.as_deref())
-        .bind(candidate.importance.clamp(0.0, 1.0))
-        .bind(candidate.confidence.clamp(0.0, 1.0))
+        .bind(candidate.importance)
+        .bind(DREAM_CONFIDENCE_AUTO_APPLY)
         .bind(candidate.canonical_hash)
         .bind(candidate.now)
-        .execute(&self.db)
+        .bind(candidate.character_id)
+        .execute(&mut **transaction)
         .await?;
-        Ok(result.last_insert_rowid())
-    }
-
-    async fn mark_candidate_decision(
-        &self,
-        candidate_id: i64,
-        decision: &str,
-        applied_memory_id: Option<i64>,
-    ) -> Result<()> {
-        sqlx::query(
-            "UPDATE memory_candidates SET decision = ?, applied_memory_id = ?, decided_at = ? WHERE id = ?",
-        )
-        .bind(decision)
-        .bind(applied_memory_id)
-        .bind(now_ts())
-        .bind(candidate_id)
-        .execute(&self.db)
-        .await?;
-        Ok(())
-    }
-
-    async fn record_memory_operation(&self, operation: MemoryOperationRecord<'_>) -> Result<()> {
-        let mut transaction = self.db.begin().await?;
-        Self::insert_memory_operation(&mut transaction, operation).await?;
-        transaction.commit().await?;
-        Ok(())
+        Ok((result.rows_affected() == 1).then(|| result.last_insert_rowid()))
     }
 
     async fn insert_memory_operation(
@@ -1833,20 +1782,17 @@ impl MemoryManager {
     }
 
     async fn refresh_exact_duplicate_by_hash(
-        &self,
-        character_id: &str,
-        canonical_hash: &str,
-        now: i64,
-        importance: f64,
+        transaction: &mut sqlx::Transaction<'_, Sqlite>,
+        candidate: &NewMemoryCandidate<'_>,
     ) -> Result<Option<i64>> {
         let row = sqlx::query(
             "SELECT id, importance, evidence_count FROM memories \
              WHERE character_id = ? AND canonical_hash = ? AND status = 'active' \
              ORDER BY importance DESC, updated_at DESC LIMIT 1",
         )
-        .bind(character_id)
-        .bind(canonical_hash)
-        .fetch_optional(&self.db)
+        .bind(candidate.character_id)
+        .bind(candidate.canonical_hash)
+        .fetch_optional(&mut **transaction)
         .await?;
 
         let Some(row) = row else {
@@ -1856,7 +1802,7 @@ impl MemoryManager {
         let id: i64 = row.get("id");
         let existing_importance: f64 = row.get("importance");
         let evidence_count: i64 = row.get("evidence_count");
-        let best_importance = existing_importance.max(importance.clamp(0.0, 1.0));
+        let best_importance = existing_importance.max(candidate.importance);
         let tier = if best_importance >= 0.8 {
             "core"
         } else {
@@ -1868,24 +1814,24 @@ impl MemoryManager {
              SET updated_at = ?, last_seen_at = ?, evidence_count = ?, importance = ?, tier = ? \
              WHERE id = ?",
         )
-        .bind(now)
-        .bind(now)
+        .bind(candidate.now)
+        .bind(candidate.now)
         .bind(evidence_count.saturating_add(1))
         .bind(best_importance)
         .bind(tier)
         .bind(id)
-        .execute(&self.db)
+        .execute(&mut **transaction)
         .await?;
 
-        self.record_memory_operation(MemoryOperationRecord {
-            character_id,
+        Self::insert_memory_operation(transaction, MemoryOperationRecord {
+            character_id: candidate.character_id,
             operation_type: "deduplicate_exact",
             actor: "memory_pipeline",
             memory_id: Some(id),
             proposal_id: None,
             before_json: None,
             after_json: Some(
-                serde_json::json!({ "importance": best_importance, "evidence_count": evidence_count + 1 })
+                serde_json::json!({ "importance": best_importance, "evidence_count": evidence_count.saturating_add(1) })
                     .to_string(),
             ),
         })
@@ -1893,8 +1839,11 @@ impl MemoryManager {
         Ok(Some(id))
     }
 
-    async fn upsert_entity_slot_memory(&self, upsert: EntitySlotUpsert<'_>) -> Result<Option<i64>> {
-        let Some(entity_key) = upsert.metadata.entity_key.as_deref() else {
+    async fn upsert_entity_slot_memory(
+        transaction: &mut sqlx::Transaction<'_, Sqlite>,
+        candidate: &NewMemoryCandidate<'_>,
+    ) -> Result<Option<i64>> {
+        let Some(entity_key) = candidate.metadata.entity_key.as_deref() else {
             return Ok(None);
         };
 
@@ -1903,10 +1852,10 @@ impl MemoryManager {
              WHERE character_id = ? AND memory_type = ? AND entity_key = ? AND status = 'active' \
              ORDER BY importance DESC, updated_at DESC LIMIT 1",
         )
-        .bind(upsert.character_id)
-        .bind(&upsert.metadata.memory_type)
+        .bind(candidate.character_id)
+        .bind(&candidate.metadata.memory_type)
         .bind(entity_key)
-        .fetch_optional(&self.db)
+        .fetch_optional(&mut **transaction)
         .await?;
 
         let Some(row) = row else {
@@ -1918,26 +1867,20 @@ impl MemoryManager {
         let existing_importance: f64 = row.get("importance");
         let evidence_count: i64 = row.get("evidence_count");
         let first_seen_at: i64 = row.get("first_seen_at");
-        let best_importance = existing_importance.max(upsert.importance.clamp(0.0, 1.0));
+        let best_importance = existing_importance.max(candidate.importance);
         let tier = if best_importance >= 0.8 {
             "core"
         } else {
             "ephemeral"
         };
-        let merged_content = upsert
+        let merged_content = candidate
             .metadata
             .canonical_content
             .as_deref()
-            .unwrap_or(upsert.content)
+            .unwrap_or(candidate.content)
             .trim()
             .to_string();
-        let update_embedding = if merged_content == existing_content {
-            None
-        } else {
-            Some(upsert.embedding_bytes.to_vec())
-        };
-
-        if let Some(bytes) = update_embedding {
+        if merged_content != existing_content {
             sqlx::query(
                 "UPDATE memories \
                  SET content = ?, embedding = ?, updated_at = ?, importance = ?, tier = ?, confidence = ?, \
@@ -1945,16 +1888,16 @@ impl MemoryManager {
                  WHERE id = ?",
             )
             .bind(&merged_content)
-            .bind(bytes)
-            .bind(upsert.now)
+            .bind(candidate.embedding_bytes)
+            .bind(candidate.now)
             .bind(best_importance)
             .bind(tier)
             .bind(DREAM_CONFIDENCE_AUTO_APPLY)
-            .bind(upsert.now)
+            .bind(candidate.now)
             .bind(evidence_count.saturating_add(1))
-            .bind(upsert.canonical_hash)
+            .bind(candidate.canonical_hash)
             .bind(id)
-            .execute(&self.db)
+            .execute(&mut **transaction)
             .await?;
         } else {
             sqlx::query(
@@ -1962,19 +1905,19 @@ impl MemoryManager {
                  SET updated_at = ?, importance = ?, tier = ?, confidence = ?, last_seen_at = ?, evidence_count = ? \
                  WHERE id = ?",
             )
-            .bind(upsert.now)
+            .bind(candidate.now)
             .bind(best_importance)
             .bind(tier)
             .bind(DREAM_CONFIDENCE_AUTO_APPLY)
-            .bind(upsert.now)
+            .bind(candidate.now)
             .bind(evidence_count.saturating_add(1))
             .bind(id)
-            .execute(&self.db)
+            .execute(&mut **transaction)
             .await?;
         }
 
-        self.record_memory_operation(MemoryOperationRecord {
-            character_id: upsert.character_id,
+        Self::insert_memory_operation(transaction, MemoryOperationRecord {
+            character_id: candidate.character_id,
             operation_type: "entity_slot_upsert",
             actor: "memory_pipeline",
             memory_id: Some(id),
@@ -1984,7 +1927,7 @@ impl MemoryManager {
                     .to_string(),
             ),
             after_json: Some(
-                serde_json::json!({ "content": merged_content, "last_seen_at": upsert.now, "evidence_count": evidence_count + 1 })
+                serde_json::json!({ "content": merged_content, "last_seen_at": candidate.now, "evidence_count": evidence_count.saturating_add(1) })
                     .to_string(),
             ),
         })
@@ -1992,14 +1935,20 @@ impl MemoryManager {
         Ok(Some(id))
     }
 
-    async fn insert_active_memory(&self, insert: ActiveMemoryInsert<'_>) -> Result<i64> {
-        let clamped = insert.importance.clamp(0.0, 1.0);
-        let tier = if clamped >= 0.8 { "core" } else { "ephemeral" };
-        let storage_content = insert
+    async fn insert_active_memory(
+        transaction: &mut sqlx::Transaction<'_, Sqlite>,
+        candidate: &NewMemoryCandidate<'_>,
+    ) -> Result<i64> {
+        let tier = if candidate.importance >= 0.8 {
+            "core"
+        } else {
+            "ephemeral"
+        };
+        let storage_content = candidate
             .metadata
             .canonical_content
             .as_deref()
-            .unwrap_or(insert.content)
+            .unwrap_or(candidate.content)
             .trim()
             .to_string();
 
@@ -2011,31 +1960,31 @@ impl MemoryManager {
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, 1, 'extractor', '[]', ?)",
         )
         .bind(&storage_content)
-        .bind(insert.embedding_bytes)
-        .bind(insert.now)
-        .bind(insert.now)
-        .bind(clamped)
-        .bind(insert.character_id)
+        .bind(candidate.embedding_bytes)
+        .bind(candidate.now)
+        .bind(candidate.now)
+        .bind(candidate.importance)
+        .bind(candidate.character_id)
         .bind(tier)
-        .bind(&insert.metadata.memory_type)
-        .bind(insert.metadata.entity_key.as_deref())
+        .bind(&candidate.metadata.memory_type)
+        .bind(candidate.metadata.entity_key.as_deref())
         .bind(DREAM_CONFIDENCE_AUTO_APPLY)
-        .bind(insert.now)
-        .bind(insert.now)
-        .bind(insert.canonical_hash)
-        .execute(&self.db)
+        .bind(candidate.now)
+        .bind(candidate.now)
+        .bind(candidate.canonical_hash)
+        .execute(&mut **transaction)
         .await?;
 
         let id = result.last_insert_rowid();
-        self.record_memory_operation(MemoryOperationRecord {
-            character_id: insert.character_id,
+        Self::insert_memory_operation(transaction, MemoryOperationRecord {
+            character_id: candidate.character_id,
             operation_type: "insert_active",
             actor: "memory_pipeline",
             memory_id: Some(id),
             proposal_id: None,
             before_json: None,
             after_json: Some(
-                serde_json::json!({ "content": storage_content, "memory_type": insert.metadata.memory_type, "entity_key": insert.metadata.entity_key })
+                serde_json::json!({ "content": storage_content, "memory_type": candidate.metadata.memory_type, "entity_key": candidate.metadata.entity_key })
                     .to_string(),
             ),
         })
@@ -2054,52 +2003,61 @@ impl MemoryManager {
         Ok(rows.iter().map(|r| r.get::<String, _>("content")).collect())
     }
 
-    /// Like `deduplicate_or_refresh`, but also upgrades importance and tier if the
-    /// new extraction has higher importance than the existing duplicate.
-    async fn deduplicate_or_upgrade(
+    // Compare embeddings outside the write transaction. Exact or keyed matches
+    // take precedence and do not require loading a character's vector history.
+    async fn find_semantic_duplicate(
         &self,
-        new_embedding: &[f32],
-        character_id: &str,
-        now: i64,
-        new_importance: f64,
-    ) -> Result<bool> {
-        let rows =
-            sqlx::query("SELECT id, embedding, importance FROM memories WHERE character_id = ? AND tier != 'invalidated' AND status = 'active'")
-                .bind(character_id)
-                .fetch_all(&self.db)
-                .await?;
+        candidate: &NewMemoryCandidate<'_>,
+        embedding: &[f32],
+    ) -> Result<Option<(i64, Vec<u8>)>> {
+        let rows = sqlx::query_as::<_, (i64, Vec<u8>)>(
+            "SELECT id, embedding FROM memories
+             WHERE character_id = ? AND tier != 'invalidated' AND status = 'active'
+             AND NOT EXISTS (
+                 SELECT 1 FROM memories WHERE character_id = ? AND status = 'active'
+                 AND (canonical_hash = ? OR (memory_type = ? AND entity_key = ?))
+             )",
+        )
+        .bind(candidate.character_id)
+        .bind(candidate.character_id)
+        .bind(candidate.canonical_hash)
+        .bind(&candidate.metadata.memory_type)
+        .bind(candidate.metadata.entity_key.as_deref())
+        .fetch_all(&self.db)
+        .await?;
 
-        for row in rows {
-            let existing_bytes: Vec<u8> = row.get("embedding");
-            let existing: Vec<f32> = bincode::deserialize(&existing_bytes)?;
-            let sim = cosine_similarity(new_embedding, &existing);
-            if sim > DEDUP_THRESHOLD {
-                let id: i64 = row.get("id");
-                tracing::info!(
-                    target: "memory",
-                    "[Memory] Dedup-upgrade: similarity={:.3} > {:.3}, upgrading id={}",
-                    sim, DEDUP_THRESHOLD, id
-                );
-                let existing_importance: f64 = row.get("importance");
-                let best_importance = existing_importance.max(new_importance);
-                let tier = if best_importance >= 0.8 {
-                    "core"
-                } else {
-                    "ephemeral"
-                };
-                sqlx::query(
-                    "UPDATE memories SET updated_at = ?, importance = ?, tier = ? WHERE id = ?",
-                )
-                .bind(now)
-                .bind(best_importance)
-                .bind(tier)
-                .bind(id)
-                .execute(&self.db)
-                .await?;
-                return Ok(true);
-            }
-        }
-        Ok(false)
+        Ok(rows.into_iter().find(|(_, bytes)| {
+            bincode::deserialize::<Vec<f32>>(bytes).is_ok_and(|existing| {
+                existing.len() == embedding.len()
+                    && cosine_similarity(embedding, &existing) > DEDUP_THRESHOLD
+            })
+        }))
+    }
+
+    async fn upgrade_semantic_duplicate(
+        transaction: &mut sqlx::Transaction<'_, Sqlite>,
+        candidate: &NewMemoryCandidate<'_>,
+        duplicate: Option<(i64, Vec<u8>)>,
+    ) -> Result<bool> {
+        let Some((id, embedding)) = duplicate else {
+            return Ok(false);
+        };
+        // A manual edit or archive may have superseded the selected vector.
+        let updated = sqlx::query(
+            "UPDATE memories SET updated_at = ?, importance = MAX(COALESCE(importance, 0.5), ?),
+             tier = CASE WHEN importance >= 0.8 OR ? >= 0.8 THEN 'core' ELSE 'ephemeral' END
+             WHERE id = ? AND character_id = ? AND embedding = ?
+             AND tier != 'invalidated' AND status = 'active'",
+        )
+        .bind(candidate.now)
+        .bind(candidate.importance)
+        .bind(candidate.importance)
+        .bind(id)
+        .bind(candidate.character_id)
+        .bind(embedding)
+        .execute(&mut **transaction)
+        .await?;
+        Ok(updated.rows_affected() == 1)
     }
 
     pub async fn search_memories(
@@ -2813,6 +2771,7 @@ impl MemoryManager {
     ) -> Result<()> {
         // Ownership is checked before embedding so an unknown character costs
         // nothing and cannot leave an invisible row behind.
+        let character_id = character_id.trim();
         if !self.memory_owner_exists(character_id).await? {
             tracing::warn!(
                 target: "memory",
@@ -2829,81 +2788,52 @@ impl MemoryManager {
                 .await
                 .ok_or_else(|| anyhow::anyhow!("Chat memory task stopped during shutdown"))??;
         let embedding_bytes: Vec<u8> = bincode::serialize(&embedding)?;
-        // Recheck after all external work. Deletion and memory revocation use
-        // the matching write guard, so the following SQL mutations are atomic
-        // with respect to those ownership changes.
-        let _scope_guard = if let Some(scope) = scope {
-            let Some(guard) = scope.admit().await else {
-                return Err(anyhow::anyhow!(
-                    "Chat memory task was revoked before commit"
-                ));
-            };
-            Some(guard)
-        } else {
-            None
+        let candidate = NewMemoryCandidate {
+            content,
+            character_id,
+            importance: importance.clamp(0.0, 1.0),
+            embedding_bytes: &embedding_bytes,
+            metadata: &metadata,
+            canonical_hash: &hash,
+            now: now_ts(),
         };
-        let now = now_ts();
-        let candidate_id = self
-            .insert_memory_candidate(NewMemoryCandidate {
-                content,
-                character_id,
-                importance,
-                confidence: DREAM_CONFIDENCE_AUTO_APPLY,
-                metadata: &metadata,
-                canonical_hash: &hash,
-                now,
-            })
-            .await?;
+        let duplicate = self.find_semantic_duplicate(&candidate, &embedding).await?;
 
-        if let Some(id) = self
-            .refresh_exact_duplicate_by_hash(character_id, &hash, now, importance)
-            .await?
+        // Commit the candidate, its effect and its audit record together.
+        let _scope_guard = memory_scope_guard(scope).await?;
+        let mut transaction = self.db.begin().await?;
+        let Some(candidate_id) =
+            Self::insert_memory_candidate(&mut transaction, &candidate).await?
+        else {
+            return Ok(());
+        };
+        let (decision, applied_id) = if let Some(id) =
+            Self::refresh_exact_duplicate_by_hash(&mut transaction, &candidate).await?
         {
-            self.mark_candidate_decision(candidate_id, "duplicate", Some(id))
-                .await?;
+            ("duplicate", Some(id))
+        } else if let Some(id) =
+            Self::upsert_entity_slot_memory(&mut transaction, &candidate).await?
+        {
+            ("updated", Some(id))
+        } else if Self::upgrade_semantic_duplicate(&mut transaction, &candidate, duplicate).await? {
+            ("semantic_duplicate", None)
+        } else {
+            let id = Self::insert_active_memory(&mut transaction, &candidate).await?;
+            ("inserted", Some(id))
+        };
+        sqlx::query(
+            "UPDATE memory_candidates SET decision = ?, applied_memory_id = ?, decided_at = ? WHERE id = ?",
+        )
+        .bind(decision)
+        .bind(applied_id)
+        .bind(now_ts())
+        .bind(candidate_id)
+        .execute(&mut *transaction)
+        .await?;
+        transaction.commit().await?;
+        if decision != "inserted" {
             return Ok(());
         }
-
-        if let Some(id) = self
-            .upsert_entity_slot_memory(EntitySlotUpsert {
-                content,
-                embedding_bytes: &embedding_bytes,
-                character_id,
-                importance,
-                metadata: &metadata,
-                canonical_hash: &hash,
-                now,
-            })
-            .await?
-        {
-            self.mark_candidate_decision(candidate_id, "updated", Some(id))
-                .await?;
-            return Ok(());
-        }
-
-        // Deduplication check — also upgrades importance/tier if duplicate found
-        if let Ok(true) = self
-            .deduplicate_or_upgrade(&embedding, character_id, now, importance)
-            .await
-        {
-            self.mark_candidate_decision(candidate_id, "semantic_duplicate", None)
-                .await?;
-            return Ok(());
-        }
-
-        let memory_id = self
-            .insert_active_memory(ActiveMemoryInsert {
-                content,
-                embedding_bytes,
-                character_id,
-                importance,
-                metadata: &metadata,
-                canonical_hash: &hash,
-                now,
-            })
-            .await?;
-        self.mark_candidate_decision(candidate_id, "inserted", Some(memory_id))
-            .await?;
 
         // After inserting, check for contradiction with existing memories in the 0.70-0.95 band.
         // The v2 path records review proposals instead of hiding old memories immediately.
@@ -2966,9 +2896,7 @@ impl MemoryManager {
                     invalidated += 1;
                     tracing::info!(
                         target: "memory",
-                        "[Memory] Created conflict proposal for memory id={}: '{}'",
-                        id,
-                        &existing_content[..existing_content.len().min(60)]
+                        "[Memory] Created conflict proposal for memory id={}", id
                     );
                 }
             }
@@ -4536,164 +4464,11 @@ impl MemoryManager {
             .run_dream_now_with_provider_unlocked(
                 character_id,
                 "periodic_consolidation",
-                Some(provider.clone()),
-                target_language.clone(),
+                Some(provider),
+                target_language,
             )
             .await?;
-        return Ok((result.auto_applied_count + result.proposal_count) as usize);
-
-        #[allow(unreachable_code)]
-        {
-            // 1. Load all memories with embeddings for this character
-            let rows = sqlx::query(
-            "SELECT id, content, embedding, created_at, importance, tier FROM memories WHERE character_id = ?",
-        )
-        .bind(character_id)
-        .fetch_all(&self.db)
-        .await?;
-
-            if rows.len() < 2 {
-                return Ok(0);
-            }
-
-            // Parse into (id, content, embedding, importance, tier, created_at)
-            let mut entries: Vec<(i64, String, Vec<f32>, f64, String, i64)> = Vec::new();
-            for row in &rows {
-                let embedding_bytes: Vec<u8> = row.get("embedding");
-                let embedding: Vec<f32> = bincode::deserialize(&embedding_bytes)?;
-                entries.push((
-                    row.get("id"),
-                    row.get("content"),
-                    embedding,
-                    row.get("importance"),
-                    row.get("tier"),
-                    row.get("created_at"),
-                ));
-            }
-
-            // 2. Greedy clustering: group similar memories
-            let mut used = vec![false; entries.len()];
-            let mut clusters: Vec<Vec<usize>> = Vec::new();
-
-            for i in 0..entries.len() {
-                if used[i] {
-                    continue;
-                }
-                let mut cluster = vec![i];
-                used[i] = true;
-
-                for j in (i + 1)..entries.len() {
-                    if used[j] || cluster.len() >= MAX_CLUSTER_SIZE {
-                        break;
-                    }
-                    let sim = cosine_similarity(&entries[i].2, &entries[j].2);
-                    let time_diff = (entries[i].5 - entries[j].5).abs();
-                    if sim > CONSOLIDATION_THRESHOLD && time_diff <= CONSOLIDATION_TIME_WINDOW_SECS
-                    {
-                        cluster.push(j);
-                        used[j] = true;
-                    }
-                }
-
-                // Only consolidate clusters with 2+ memories
-                if cluster.len() >= 2 {
-                    clusters.push(cluster);
-                }
-            }
-
-            if clusters.is_empty() {
-                return Ok(0);
-            }
-
-            let mut consolidated_count = 0;
-
-            // 3. For each cluster, merge via LLM
-            for cluster in &clusters {
-                let facts: Vec<&str> = cluster.iter().map(|&idx| entries[idx].1.as_str()).collect();
-                let source_ids: Vec<i64> = cluster.iter().map(|&idx| entries[idx].0).collect();
-
-                // Inherit max importance; if any is core, result is core
-                let max_importance = cluster
-                    .iter()
-                    .map(|&idx| entries[idx].3)
-                    .fold(0.0_f64, f64::max);
-                let tier = if cluster.iter().any(|&idx| entries[idx].4 == "core") {
-                    "core"
-                } else {
-                    "ephemeral"
-                };
-                // 保留最早的 created_at，避免整合后记忆时间被重置
-                let earliest_created_at = cluster
-                    .iter()
-                    .map(|&idx| entries[idx].5)
-                    .min()
-                    .unwrap_or_else(|| chrono::Utc::now().timestamp());
-
-                // Call LLM to merge facts
-                let merged = match merge_facts_via_llm(
-                    &facts,
-                    &provider,
-                    target_language.as_deref(),
-                )
-                .await
-                {
-                    Ok(text) => text,
-                    Err(e) => {
-                        tracing::error!(target: "memory", "[Memory] Consolidation LLM call failed: {}", e);
-                        continue;
-                    }
-                };
-
-                if merged.trim().is_empty() {
-                    continue;
-                }
-
-                // 4. Insert consolidated memory
-                let embedding = match self.embed(&merged).await {
-                    Ok(e) => e,
-                    Err(e) => {
-                        tracing::error!(target: "memory", "[Memory] Failed to embed consolidated memory: {}", e);
-                        continue;
-                    }
-                };
-                let embedding_bytes: Vec<u8> = bincode::serialize(&embedding)?;
-                let now = chrono::Utc::now().timestamp();
-                let consolidated_from_json = serde_json::to_string(&source_ids)?;
-
-                sqlx::query(
-                "INSERT INTO memories (content, embedding, created_at, updated_at, importance, character_id, tier, consolidated_from) \
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            )
-            .bind(&merged)
-            .bind(&embedding_bytes)
-            .bind(earliest_created_at)
-            .bind(now)
-            .bind(max_importance)
-            .bind(character_id)
-            .bind(tier)
-            .bind(&consolidated_from_json)
-            .execute(&self.db)
-            .await?;
-
-                // 5. Delete source memories
-                for id in &source_ids {
-                    sqlx::query("DELETE FROM memories WHERE id = ?")
-                        .bind(id)
-                        .execute(&self.db)
-                        .await?;
-                }
-
-                consolidated_count += 1;
-                tracing::info!(
-                    target: "memory",
-                    "[Memory] Consolidated {} memories into: {}",
-                    source_ids.len(),
-                    &merged[..merged.len().min(80)]
-                );
-            }
-
-            Ok(consolidated_count)
-        }
+        Ok((result.auto_applied_count + result.proposal_count) as usize)
     }
 }
 
@@ -4794,59 +4569,6 @@ fn is_likely_contradiction(a: &str, b: &str) -> bool {
     a_neg != b_neg
 }
 
-/// Use LLM to merge multiple related facts into a single consolidated memory.
-async fn merge_facts_via_llm(
-    facts: &[&str],
-    provider: &std::sync::Arc<dyn crate::llm::provider::LlmProvider>,
-    target_language: Option<&str>,
-) -> Result<String> {
-    use crate::llm::messages::user_text_message;
-
-    let prompt = build_merge_facts_prompt(facts, target_language);
-    let messages = vec![user_text_message(prompt)];
-
-    let result = provider
-        .chat(messages, None)
-        .await
-        .map_err(|e| anyhow::anyhow!("LLM merge failed: {}", e))?;
-
-    Ok(result.trim().to_string())
-}
-
-fn build_memory_language_requirement(target_language: Option<&str>) -> String {
-    let Some(language) = target_language
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    else {
-        return String::new();
-    };
-
-    format!(
-        " Write the merged memory entry in {language}. \
-         If the source facts use another language, translate or summarize them into {language}. \
-         Preserve proper nouns, code identifiers, product names, and exact quoted phrases only when necessary."
-    )
-}
-
-fn build_merge_facts_prompt(facts: &[&str], target_language: Option<&str>) -> String {
-    let facts_list = facts
-        .iter()
-        .enumerate()
-        .map(|(i, f)| format!("{}. {}", i + 1, f))
-        .collect::<Vec<_>>()
-        .join("\n");
-    let language_requirement = build_memory_language_requirement(target_language);
-
-    format!(
-        "You are a memory consolidation assistant. Merge the following related facts into a single, \
-         concise, and complete memory entry. Preserve all important details. Do not add information \
-         that is not present in the original facts.{language_requirement} \
-         Output only the merged memory text, nothing else.\n\n\
-         Facts:\n{}",
-        facts_list
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4906,12 +4628,19 @@ mod tests {
         }
     }
 
-    #[test]
-    fn merge_facts_prompt_includes_target_memory_language() {
-        let prompt = build_merge_facts_prompt(&["The user likes cats."], Some("日本語"));
-
-        assert!(prompt.contains("Write the merged memory entry in 日本語"));
-        assert!(prompt.contains("translate or summarize them into 日本語"));
+    #[tokio::test]
+    async fn dream_prompts_include_target_memory_language() {
+        let pool = setup_test_pool().await;
+        let manager = MemoryManager::new(pool.clone());
+        seed_character(&pool, "alice").await;
+        manager.add_memory("Cats", "alice").await.unwrap();
+        manager.add_memory("Dogs", "alice").await.unwrap();
+        let entries = manager.load_dream_entries("alice").await.unwrap();
+        let language = Some("日本語");
+        let discovery = manager.build_llm_discovery_prompt(&[&entries[0], &entries[1]], language);
+        let pair = manager.build_dream_pair_prompt(&entries[0], &entries[1], language);
+        assert!(discovery.contains("Write proposed_content in 日本語"));
+        assert!(pair.contains("Write merged_memory in 日本語"));
     }
 
     #[test]
@@ -5474,6 +5203,106 @@ mod tests {
         .execute(pool)
         .await
         .expect("Failed to seed character");
+    }
+
+    #[tokio::test]
+    async fn memory_write_rechecks_owner_after_embedding() {
+        let pool = setup_test_pool().await;
+        seed_character(&pool, "alice").await;
+        let manager = MemoryManager::new(pool.clone());
+        let (entered, release) = manager.pause_embedding_for("pending");
+        let (write, ()) = tokio::join!(manager.add_memory("pending", "alice"), async {
+            entered.notified().await;
+            sqlx::query("DELETE FROM characters WHERE id = 'alice'")
+                .execute(&pool)
+                .await
+                .unwrap();
+            release.notify_one();
+        });
+        write.unwrap();
+        let counts: (i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT COUNT(*) FROM memories), (SELECT COUNT(*) FROM memory_candidates),
+                    (SELECT COUNT(*) FROM memory_operations)",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(counts, (0, 0, 0));
+    }
+
+    #[tokio::test]
+    async fn memory_write_rolls_back_new_and_existing_rows_on_failed_decision() {
+        let pool = setup_test_pool().await;
+        seed_character(&pool, "alice").await;
+        let manager = MemoryManager::new(pool.clone());
+        manager
+            .add_memory("My name is Alice", "alice")
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE TRIGGER reject_decision BEFORE UPDATE OF decision ON memory_candidates
+             BEGIN SELECT RAISE(ABORT, 'decision failed'); END",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        for content in [
+            "Fresh fact",
+            "My name is Alice",
+            "My name is Bob",
+            "Alice is my name",
+        ] {
+            let error = manager
+                .add_memory_with_importance(content, "alice", 0.9)
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("decision failed"));
+            let counts: (i64, i64, i64) = sqlx::query_as(
+                "SELECT (SELECT COUNT(*) FROM memories), (SELECT COUNT(*) FROM memory_candidates),
+                        (SELECT COUNT(*) FROM memory_operations)",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(counts, (1, 1, 1), "{content}");
+            let row: (String, f64, i64) =
+                sqlx::query_as("SELECT content, importance, evidence_count FROM memories")
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            assert_eq!(row, ("My name is Alice".into(), 0.5, 1), "{content}");
+        }
+    }
+
+    #[tokio::test]
+    async fn memory_write_skips_invalid_legacy_vectors_during_deduplication() {
+        let pool = setup_test_pool().await;
+        seed_character(&pool, "alice").await;
+        let manager = MemoryManager::new(pool.clone());
+        review_seed_memory(&pool, "alice").await;
+        manager.add_memory("Monday coffee", "alice").await.unwrap();
+        // Make the malformed row the first result in the character + status index.
+        sqlx::query("UPDATE memories SET created_at = (SELECT MAX(created_at) + 1 FROM memories) WHERE embedding = X''")
+            .execute(&pool)
+            .await
+            .unwrap();
+        manager
+            .add_memory_with_importance("coffee Monday", "alice", 0.9)
+            .await
+            .unwrap();
+        let rows: Vec<(String, f64)> =
+            sqlx::query_as("SELECT content, importance FROM memories ORDER BY id")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            rows,
+            vec![
+                ("original memory".into(), 0.5),
+                ("Monday coffee".into(), 0.9)
+            ]
+        );
     }
 
     #[tokio::test]
