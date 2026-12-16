@@ -30,6 +30,8 @@ Steam 版先用本地文字规则筛查，再用[多语言分类器](https://hug
 
 ## 内置角色与 SDK
 
+买断制的保留方案、按销量计费示例、两版差异及书面确认事项见[角色与 SDK 商业发行授权核查](avatar-licensing.md)。
+
 - [ ] **Hiyori 和 Cubism Core**。Steam 版固定 Hiyori，保留其原始设计。核对[样本条款](https://www.live2d.com/en/learn/sample/model-terms/)对应用及商店说明的完整版权文字要求，以及[专有协议第 5 条](https://www.live2d.com/eula/live2d-proprietary-software-license-agreement_en.html)对再分发和用户同意的要求。将两版的模型导入、VRM、角色包与 Mod 能力分别列给 Live2D，确认是否属于[可扩展应用](https://www.live2d.com/en/sdk/license/expandable/)，适用时应在发行前完成审批与签约。
 - [ ] **内置 VRM**。保留 [AvatarSample_A 的来源和改作说明](../../src-tauri/resources/vrm/NOTICE.md)。[pixiv 的样本条款](https://vroid.pixiv.help/hc/en-us/articles/4402394424089-VRoidPreset-A-Z)允许商用和改作，另有限制有偿再分发样本文件、素材及制作角色创建服务的条款。付费捆绑前向权利方确认当前改作和封装方式，或换成发行权明确的原创角色。
 - [ ] **商店宣传**。确认模型、音乐、字体及截图均有宣传使用权。商店描述只列可用功能，使用实际运行截图，按[图像素材规范](https://partner.steamgames.com/doc/store/assets/rules)准备适龄的胶囊图。

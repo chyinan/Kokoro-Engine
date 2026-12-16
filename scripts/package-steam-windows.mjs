@@ -22,6 +22,9 @@ function steamFiles(release, root) {
     [release, "tauri-appkokoro-engine.exe"],
     [path.join(root, "src-tauri"), "onnxruntime.dll"],
     [root, "LICENSE"],
+    ...["NOTICE.md", "runtime-licenses.txt"].map(file => [
+      path.join(root, "src-tauri/resources"), path.join("licenses/avatars", file),
+    ]),
     [path.join(root, "src-tauri/resources"), "vrm/NOTICE.md", "licenses/vrm/NOTICE.md"],
     // build.rs verifies these two files in the project cache, even with a
     // separate CARGO_TARGET_DIR. Ignore any leftovers beside the executable.

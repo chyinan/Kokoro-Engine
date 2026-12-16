@@ -144,7 +144,6 @@
             "telegram": "Telegram 社群",
             "telegram_desc": "加入官方討論群",
             "updates_title": "版本更新",
-            "sample_notice": "This content uses sample data owned and copyrighted by Live2D Inc.",
             "updates_desc": "檢查 GitHub Releases，確認是否有新版本可用。",
             "steam_updates": "此版本由 Steam 管理更新。",
             "steam_moderation": "本機透過語意比對審核文字，串流回覆整輪通過審核後才會顯示。審核可能誤判或漏判。視你啟用的功能而定，模型服務供應商可能收到對話、你選擇分享的螢幕或相機畫面，以及語音。",

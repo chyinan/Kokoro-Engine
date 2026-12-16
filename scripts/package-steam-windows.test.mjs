@@ -92,9 +92,28 @@ describe("Windows Steam packaging", () => {
     }
   });
 
+  it("preserves the avatar SDK and library notices in both distributions", () => {
+    const output = packageSteamWindows(target, "", root);
+    const notices = "licenses/avatars";
+    for (const file of ["NOTICE.md", "runtime-licenses.txt"]) {
+      const dest = notices + "/" + file;
+      expect(resources("tauri.conf.json")["resources/" + dest]).toBe(dest);
+      expect(readFileSync(path.join(output, dest))).toEqual(readFileSync(path.join(tauri, "resources", dest)));
+    }
+    const credits = readFileSync(path.join(output, notices, "NOTICE.md"), "utf8");
+    expect(credits).toContain("live2d-proprietary-software-license-agreement");
+    expect(credits).toContain("live2d-open-software-license-agreement");
+    expect(credits).toContain("live2d-free-material-license-agreement");
+    const licenses = readFileSync(path.join(output, notices, "runtime-licenses.txt"), "utf8").replaceAll("\r\n", "\n");
+    for (const dependency of ["pixi-live2d-display", "pixi.js", "@pixi/core", "@pixi/extensions", "@pixiv/three-vrm", "three"]) {
+      const installed = path.join(tauri, "../node_modules", dependency, "LICENSE");
+      expect(licenses).toContain(readFileSync(installed, "utf8").replaceAll("\r\n", "\n").trim());
+    }
+  });
+
   it("ships the VRM notice without a separate copy of the embedded model", () => {
     const source = "resources/vrm/NOTICE.md";
-    expect(resources("tauri.steam.conf.json")[source]).toBe("licenses/vrm/NOTICE.md");
+    expect(resources("tauri.conf.json")[source]).toBe("licenses/vrm/NOTICE.md");
     writeFileSync(path.join(root, "src-tauri/resources/vrm/AvatarSample_A_Kokoro.vrm"), "model");
     const output = packageSteamWindows(target, "", root);
     expect(readFileSync(path.join(output, "licenses/vrm/NOTICE.md"))).toEqual(

@@ -144,7 +144,6 @@
             "telegram": "Telegram コミュニティ",
             "telegram_desc": "公式ディスカッショングループに参加",
             "updates_title": "アップデート",
-            "sample_notice": "This content uses sample data owned and copyrighted by Live2D Inc.",
             "updates_desc": "GitHub Releases を確認して、新しいバージョンがあるか調べます。",
             "steam_updates": "このバージョンのアップデートは Steam が管理します。",
             "steam_moderation": "端末上でテキストの意味を照合し、ストリーミング応答は全文がチェックを通過してから表示します。誤判定や見落としが生じることがあります。有効な機能に応じて、会話、共有を選んだ画面やカメラの画像、入力音声がモデル提供元に送信される場合があります。",

@@ -39,6 +39,10 @@
       "../characters/kokoro": "characters/kokoro",
       "../characters/pico": "characters/pico",
       "../characters/seren": "characters/seren",
+      "../LICENSE": "LICENSE",
+      "resources/vrm/NOTICE.md": "licenses/vrm/NOTICE.md",
+      "resources/licenses/avatars/NOTICE.md": "licenses/avatars/NOTICE.md",
+      "resources/licenses/avatars/runtime-licenses.txt": "licenses/avatars/runtime-licenses.txt",
       "../mods": "mods",
       "../public/live2d": "live2d"
     },

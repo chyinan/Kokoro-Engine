@@ -144,7 +144,7 @@
             "telegram": "Telegram Community",
             "telegram_desc": "Join the official discussion group",
             "updates_title": "Updates",
-            "sample_notice": "This content uses sample data owned and copyrighted by Live2D Inc.",
+            "sample_notice": "This content uses sample data owned and copyrighted by Live2D Inc. The sample data are utilized in accordance with terms and conditions set by Live2D Inc. This content itself is created at the author’s sole discretion.",
             "updates_desc": "Check GitHub Releases to see whether a newer version is available.",
             "steam_updates": "Steam manages updates for this version.",
             "steam_moderation": "Text is checked on this device using semantic matching. Streamed replies appear after the full response passes review. Checks can miss or misclassify content. Depending on the features you enable, model providers may receive conversations, screen or camera images you choose to share, and voice input.",

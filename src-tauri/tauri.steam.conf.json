@@ -8,8 +8,6 @@
       "../mods": null,
       "../public/live2d": null,
       "../public/live2d/hiyori": "live2d/hiyori",
-      "../LICENSE": "LICENSE",
-      "resources/vrm/NOTICE.md": "licenses/vrm/NOTICE.md",
       "resources/licenses/open-nsfw": "licenses/open-nsfw",
       "target/moderation/semantic/model_quantized.onnx": "moderation/model_quantized.onnx",
       "target/moderation/semantic/tokenizer.json": "moderation/tokenizer.json",

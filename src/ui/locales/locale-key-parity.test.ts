@@ -1,6 +1,7 @@
 // pattern: Functional Core
 
 import { describe, expect, it } from "vitest";
+import { createInstance } from "i18next";
 
 import en from "./en.json";
 import ja from "./ja.json";
@@ -41,6 +42,22 @@ type Locale = Readonly<{
 const locales: Readonly<Record<string, Locale>> = { en, zh, zhTw, ja, ko, ru };
 
 describe("locale keys parity", () => {
+  it("shows the same long-form Live2D application credit in every language", async () => {
+    // Keep the publisher's prescribed text in the English fallback catalog.
+    const instance = createInstance();
+    const resources = Object.fromEntries(
+      Object.entries({ en, zh, "zh-TW": zhTw, ja, ko, ru })
+        .map(([code, translation]) => [code, { translation }]),
+    );
+    await instance.init({ resources, fallbackLng: "en" });
+    const notice = en.settings.about.sample_notice;
+    expect(notice).toContain("Live2D Inc.");
+    expect(notice.split(". ").length).toBeGreaterThanOrEqual(3);
+    for (const lng of Object.keys(resources)) {
+      expect(instance.t("settings.about.sample_notice", { lng })).toBe(notice);
+    }
+  });
+
   it("translates the Steam safety notice and local check failures", () => {
     for (const { settings, chat } of [en, zh, zhTw, ja, ko, ru]) {
       expect(settings.about.steam_moderation.trim()).toBeTruthy();
