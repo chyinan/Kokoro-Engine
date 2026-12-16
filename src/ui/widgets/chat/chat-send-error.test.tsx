@@ -287,6 +287,66 @@ describe("attachment upload feedback", () => {
     } finally { await h.close(); }
   });
 
+  it.each(["button", "enter"] as const)("waits for an attachment before sending via %s", async route => {
+    const h = await fixture();
+    const upload = deferred<string>();
+    h.uploadImage.mockReturnValueOnce(upload.promise);
+    const input = h.container.querySelector("textarea")!;
+    const writeDraft = (text: string) => act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(input, text);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const send = () => act(async () => {
+      if (route === "button") h.sendButton().click();
+      else input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    });
+    const sends = () => vi.mocked(invoke).mock.calls.filter(([command]) => command === "stream_chat");
+    try {
+      await h.upload("picker");
+      await writeDraft("Describe this");
+      await send();
+      expect(sends()).toHaveLength(0);
+      expect(h.sendButton().disabled).toBe(true);
+
+      await writeDraft("Describe this image");
+      await act(async () => upload.resolve(image));
+      expect(h.sendButton().disabled).toBe(false);
+      await send();
+      expect(sends()).toHaveLength(1);
+      expect(sends()[0][1]).toMatchObject({ request: { message: "Describe this image", images: [image] } });
+    } finally { await h.close(); }
+  });
+
+  it("does not block another character's send while an attachment is pending", async () => {
+    const h = await fixture();
+    const upload = deferred<string>();
+    h.uploadImage.mockReturnValueOnce(upload.promise);
+    try {
+      await h.upload("paste");
+      await h.change("character-b");
+      await h.submit();
+      const sent = vi.mocked(invoke).mock.calls.filter(([command]) => command === "stream_chat");
+      expect(sent).toHaveLength(1);
+      expect(sent[0][1]).toMatchObject({ request: { character_id: "character-b", images: undefined } });
+      await act(async () => upload.resolve(image));
+    } finally { await h.close(); }
+  });
+
+  it("allows text send if the pending attachment fails", async () => {
+    const h = await fixture();
+    const upload = deferred<string>();
+    h.uploadImage.mockReturnValueOnce(upload.promise);
+    try {
+      await h.upload("drop");
+      await act(async () => upload.reject(new Error("Attachment unavailable")));
+      expect(h.alerts()).toEqual(["Attachment unavailable"]);
+      await h.submit();
+      const sent = vi.mocked(invoke).mock.calls.filter(([command]) => command === "stream_chat");
+      expect(sent).toHaveLength(1);
+      expect(sent[0][1]).toMatchObject({ request: { message: "Question", images: undefined } });
+    } finally { await h.close(); }
+  });
+
   it("routes a late success back to A without sending it with B's draft", async () => {
     const h = await fixture();
     const a = deferred<string>();

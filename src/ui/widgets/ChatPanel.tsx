@@ -762,6 +762,7 @@ export default function ChatPanel({
         event?.preventDefault();
         if (interactionDisabled || recoveringDraft || submittingRef.current) return;
         const sendWithVision = readBooleanSetting(APP_SETTING_KEYS.visionEnabled, false);
+        if (sendWithVision && isUploading) return;
         const images = sendWithVision ? [...pendingImages] : [];
         if (!input.trim() && !images.length) return;
         const camera = sendWithVision ? getLatestCameraFrame() : null;
@@ -1105,6 +1106,7 @@ export default function ChatPanel({
     // Expanded state �?full chat panel
     // ════════════════════════════════════════════════════════�?
     const hasSendableImages = !recoveringDraft && visionEnabled && pendingImages.length > 0;
+    const sendDisabled = isBusy || (visionEnabled && isUploading) || (!input.trim() && !hasSendableImages);
     const panelResizeMaxWidth = getChatPanelResizeMaxWidth(minWidth);
     const panelResizeValue = Math.min(Math.max(Math.round(width), minWidth), panelResizeMaxWidth);
 
@@ -1583,13 +1585,13 @@ export default function ChatPanel({
                                 e.preventDefault();
                                 handleStopGeneration();
                             } : undefined}
-                            disabled={isStreaming ? isStopping : (isBusy || (!input.trim() && !hasSendableImages))}
+                            disabled={isStreaming ? isStopping : sendDisabled}
                             className={clsx(
                                 "p-2 rounded-xl transition-colors",
                                 isStreaming
                                     ? "bg-red-500 text-white hover:bg-red-400"
                                     : "bg-[var(--color-accent)] text-black hover:bg-white",
-                                (isStreaming ? isStopping : (isBusy || (!input.trim() && !hasSendableImages))) && "opacity-50 cursor-not-allowed"
+                                (isStreaming ? isStopping : sendDisabled) && "opacity-50 cursor-not-allowed"
                             )}
                             aria-label={isStreaming ? t("chat.actions.stop") : "Send message"}
                             title={isStreaming ? (isStopping ? t("chat.actions.stopping") : t("chat.actions.stop")) : undefined}
