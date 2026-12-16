@@ -16,6 +16,8 @@ pub mod error;
 pub mod hooks;
 pub mod imagegen;
 pub mod ipc;
+#[cfg(desktop)]
+mod license_acceptance;
 mod lifecycle;
 pub mod live2d;
 pub mod llm;
@@ -47,6 +49,11 @@ pub fn run() {
             return;
         }
     };
+
+    #[cfg(desktop)]
+    if !license_acceptance::allow_startup() {
+        return;
+    }
 
     // Pin the ONNX Runtime dylib to the copy we ship, so the ort crate
     // never accidentally loads an incompatible system-wide library

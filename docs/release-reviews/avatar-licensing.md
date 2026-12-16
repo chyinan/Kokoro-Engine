@@ -9,7 +9,7 @@
 | Steam 的 Cubism SDK | 小规模主体发行普通应用通常可免发行协议和费用。AI 聊天界面原则上可用。 | 固定 Hiyori 后仍能载入 VRM、角色和 Mod。确认可扩展应用分类、两版的授权单位和中间件并用。 |
 | Hiyori Momose | 属 Live2D 原创角色。满足规模、用途及个别条件时，允许商用。 | 确认成品内的运行文件分发、可配置人格、AI 生成内容和宣传边界。保持角色设计和版权信息。 |
 | 精修版 AvatarSample_A | 官方明确列出商用、应用内角色、改造及销售改作的例子。 | 确认买断软件中随附完整改作数据的情况。模型数据不另行计价或提供导出。 |
-| 社区版和公开源代码 | 社区版可自由追加 Live2D 模型。仓库还单独提供了 Core 和样本运行文件。 | 按可扩展应用准备咨询，核实免费版条件、历史版本、源仓独立文件及 Hiyori 在自由对话中的使用。 |
+| 社区版和公开源代码 | 社区版可自由追加 Live2D 模型。历史提交还单独提供了 Core 和样本运行文件。 | 按可扩展应用准备咨询，核实免费版条件、历史版本、源仓独立文件及 Hiyori 在自由对话中的使用。 |
 
 ## 1. 先确定 Live2D 发行类别
 
@@ -59,8 +59,8 @@
 | --- | --- |
 | Cubism Core | [Web 可再分发清单](https://github.com/Live2D/CubismWebSamples/blob/develop/Core/RedistributableFiles.txt)列有 `live2dcubismcore.min.js`。按专有协议 §§5.1–5.3、6.2、6.8，核实对应版本、重要集成功能、原样保留、标识、分发者与终端用户同等保护条款。保留原 SDK 包的清单和取得记录。 |
 | Framework 与封装 | [pixi-live2d-display 0.4.0](https://github.com/guansss/pixi-live2d-display/tree/v0.4.0) 外层为 MIT，其中的 [Cubism Web Framework](https://github.com/guansss/CubismWebFramework/blob/1f9cdfd140e87ba0ae68a356bb5ec339a0e65f99/LICENSE.md) 受 Open 协议 §§2.2–2.3、5.6–5.7 约束。向官方确认普通小规模豁免在两套协议下的适用方式。Kokoro 的 MIT 范围限自有代码。 |
-| 公开源码 | [官方 Web 手册](https://docs.live2d.com/en/cubism-sdk-manual/cubism-sdk-for-web/)说明其 GitHub 仓库排除 Core。[官方论坛的库分发答复](https://creatorsforum.live2d.com/t/topic/1942)亦要求该场景排除 Core。项目 Git 正跟踪独立 Core、Hiyori/Haru 运行文件和改作 VRM。优先请权利方确认历史与当前分发，规划开发者从[官方渠道](https://www.live2d.com/en/sdk/download/web/)自行接受协议并取得运行库、构建时注入受控资源。单独移除当前文件仍会留下历史。 |
-| 最终用户与平台 | 仓库能核实到署名和许可链接。另需确认 Steam 分销协议及终端同意覆盖专有协议 §5.2.2。请法务拟定与自有 MIT 权利分开的保护条款。按 [Steam 审核流程](https://partner.steamgames.com/doc/store/review_process)在 App Admin → Installation → EULA 配置协议，确认接受时点并在干净账号上实测。社区版也要有对应安排。 |
+| 公开源码 | [官方 Web 手册](https://docs.live2d.com/en/cubism-sdk-manual/cubism-sdk-for-web/)说明其 GitHub 仓库排除 Core。[官方论坛的库分发答复](https://creatorsforum.live2d.com/t/topic/1942)亦要求该场景排除 Core。Core 已调整为构建时从本地或私有来源取得，历史提交仍包含原件。项目 Git 仍跟踪 Hiyori/Haru 运行文件和改作 VRM。优先请权利方确认历史与当前分发，规划开发者从[官方渠道](https://www.live2d.com/en/sdk/download/web/)自行接受协议并取得运行库、构建时注入受控资源。单独移除当前文件仍会留下历史。 |
+| 最终用户与平台 | 两版启动时已要求用户同意[应用许可](../../src-tauri/resources/EULA.txt)，拒绝会退出。协议摘要和接受时间仅存本机，正文变更后需重新同意。另需确认 Steam 分销协议及终端同意覆盖专有协议 §5.2.2。请法务拟定与自有 MIT 权利分开的保护条款。按 [Steam 审核流程](https://partner.steamgames.com/doc/store/review_process)在 App Admin → Installation → EULA 配置协议，确认接受时点并在干净账号上实测。社区版也要有对应安排。 |
 
 本次核对的 [Steam 资源清单](../../scripts/package-steam-windows.mjs)包含 Hiyori 的 17 个运行文件和一份说明，另含[组件归属说明](../../src-tauri/resources/licenses/avatars/NOTICE.md)、库许可及 VRM 说明。Steam 目录未见 Haru 模型、单独的 VRM、建模工程或随包 Mod。Web SDK 随前端嵌入，现有用户目录仍可能有 Mod。社区版另含 Haru，需纳入同一次询问。
 
@@ -69,7 +69,7 @@
 | 核对对象 | 2026 年 12 月 16 日核验结果 |
 | --- | --- |
 | Hiyori PRO | [官方样本页](https://www.live2d.com/en/learn/sample/momose-hiyori/)的[英文下载包](https://cubism.live2d.com/sample-data/bin/hiyori/hiyori_en.zip)中，`hiyori_pro/runtime/` 下的 1 个模型、2 张贴图、4 个配置、10 个动作与仓库及 Steam 测试包逐字节一致。此次下载包的 SHA-256 为 `1e4254d561f2a151562aa67036d78e17e4ffee08869b8ce10ab6052a05e2b3a4`。 |
-| Cubism Core | 两版可执行文件内的 Web 资源解压后与仓库中的 `live2dcubismcore.min.js` 一致，SHA-256 为 `913e10e881aa7abec8e65bbb8c2540db3fe9acf987c7537befa521f8a7f51009`。对外发版前另核对当初取得的 SDK 原包、可再分发清单及适用协议。 |
+| Cubism Core | 两版可执行文件内的 Web 资源解压后与核对时本机的 `live2dcubismcore.min.js` 一致，SHA-256 为 `913e10e881aa7abec8e65bbb8c2540db3fe9acf987c7537befa521f8a7f51009`。对外发版前另核对当初取得的 SDK 原包、可再分发清单及适用协议。 |
 | AvatarSample_A · Kokoro | 两版可执行文件均内嵌完整的 16,369,976 字节改作，SHA-256 为 `2e4376ea9caf18e86ee3bc630669bcc7b63c8b7211b00eb965d54c5b6aeeb040`。实际显示需要将模型数据提供给渲染器。无单独文件和导出按钮，仍应向权利人说明完整字节随付费产品交付。 |
 
 本次校验用于识别实际交付的素材。许可范围以权利人的条款和答复为准。商店用图、用户上传内容、语音模型及角色以外的全产品开源依赖需另行核对。

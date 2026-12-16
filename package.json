@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "postinstall": "node scripts/prune-target.mjs --setup-hooks --safe",
-    "predev": "node scripts/prune-target.mjs --auto",
+    "predev": "node scripts/prune-target.mjs --auto && node scripts/prepare-cubism-core.mjs",
+    "prepare:core": "node scripts/prepare-cubism-core.mjs",
     "dev": "vite",
     "pretauri": "node scripts/prune-target.mjs --auto",
     "tauri:dev": "node scripts/prune-target.mjs --auto && node scripts/tauri.mjs dev",

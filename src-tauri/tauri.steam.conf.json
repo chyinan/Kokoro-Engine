@@ -1,6 +1,6 @@
 {
   "build": {
-    "beforeBuildCommand": "npm run build -- --mode steam"
+    "beforeBuildCommand": "npm run prepare:core && npm run build -- --mode steam"
   },
   "bundle": {
     "active": false,

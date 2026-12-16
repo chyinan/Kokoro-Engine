@@ -13,6 +13,7 @@ permissions:
 jobs:
   build-linux:
     name: Build Linux App
+    if: github.ref != 'refs/heads/main' || github.event_name != 'push' || vars.KOKORO_CORE_READY == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -41,6 +42,10 @@ jobs:
         with:
           node-version: 20.x
           cache: 'npm'
+      - name: Prepare licensed Cubism Core
+        env:
+          KOKORO_CUBISM_CORE_URL: ${{ secrets.KOKORO_CUBISM_CORE_URL }}
+        run: node scripts/prepare-cubism-core.mjs
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable

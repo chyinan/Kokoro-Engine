@@ -22,6 +22,7 @@ function steamFiles(release, root) {
     [release, "tauri-appkokoro-engine.exe"],
     [path.join(root, "src-tauri"), "onnxruntime.dll"],
     [root, "LICENSE"],
+    [path.join(root, "src-tauri/resources"), "EULA.txt"],
     ...["NOTICE.md", "runtime-licenses.txt"].map(file => [
       path.join(root, "src-tauri/resources"), path.join("licenses/avatars", file),
     ]),

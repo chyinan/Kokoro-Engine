@@ -53,7 +53,7 @@ describe("Windows Steam packaging", () => {
     writeFileSync(path.join(root, "characters/kokoro/private.json"), "local");
     const output = packageSteamWindows(target, "", root);
     expect(readdirSync(output).sort()).toEqual([
-      "LICENSE", "characters", "licenses", "live2d", "moderation", "onnxruntime.dll", "tauri-appkokoro-engine.exe",
+      "EULA.txt", "LICENSE", "characters", "licenses", "live2d", "moderation", "onnxruntime.dll", "tauri-appkokoro-engine.exe",
     ]);
     expect(readdirSync(path.join(output, "characters")).sort()).toEqual(["kokoro", "pico", "seren"]);
     expect(readFileSync(path.join(output, "licenses/open-nsfw/NOTICE"), "utf8")).toContain("Yahoo");

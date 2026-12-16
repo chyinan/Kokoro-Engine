@@ -95,6 +95,16 @@ Tauri 启动入口会在当前 PATH 找不到 Cargo 时，自动查找 `CARGO_HO
 > 频繁调试与测试 Rust/Tauri 项目常导致 `target` 目录突破数十 GB 甚至写满磁盘。Kokoro Engine 内置了**全生命周期闭环存储看门狗（Kokoro Storage Sentinel, KSS）**：`npm install` 自动配置安全 Hooks，分支切换自动写入标记，后续运行内置 npm 开发命令或手动 prune 时定向消解孤儿代际，启动 `npm run tauri dev` 或 `npm run dev` 自动控水在 12GB 警戒线内（带编译器锁安全避让），测试产物自动按 30 分钟窗口收敛，驱动器剩余空间 < 5GB 自动紧急熔断。**每次启动开发前自动静默检查与修剪，日常开发无需任何手动清理命令**。
 > 开发者亦可随时运行 `npm run storage:doctor` 进行透明体检，详见 [开发者存储占用全生命周期闭环管理与极速编译指南](docs/developer-storage-guide.md)。
 
+#### 准备 Live2D Core
+
+首次启动或打包桌面端前，请从 [Cubism SDK for Web](https://www.live2d.com/en/sdk/download/web/) 阅读并接受适用协议，使用随 SDK 提供的 Core 5.1.0。将 `Core/live2dcubismcore.min.js` 放到 Git 已忽略的 `public/live2dcubismcore.min.js`，或将环境变量 `KOKORO_CUBISM_CORE` 指向该文件再运行 `npm run prepare:core`。开发启动和桌面打包会自动校验文件。现有检出更新前请在仓库外保留已授权的原件，Git 更新可能清掉原先跟踪的文件。
+
+三平台发行工作流使用仓库 Actions Secret `KOKORO_CUBISM_CORE_URL`，指向有权限使用的私有 HTTPS 直链，要求无需重定向。配置后将 Actions Variable `KOKORO_CORE_READY` 设为 `true` 恢复 main 分支自动打包。手动和标签发行也会校验原件。公开源码测试无需下载 Core。请勿上传单独的 Core 或包含该文件的前端 dist。
+
+#### 最终用户许可
+
+两版启动时在创建窗口及服务之前显示 [共同协议](src-tauri/resources/EULA.txt)。确定后在当前系统用户的 Kokoro 数据目录保存协议摘要、时间与版本。取消或关闭退出，原数据保留。相同协议跨版本共用记录，正文变更会重新询问。安装资源中的 `EULA.txt` 可随时查阅。Steam 发行前需在 App Admin → Installation → EULA 中同步经审核的最终文本，并确认分销商条款。
+
 #### 构建发行版
 
 ```bash
