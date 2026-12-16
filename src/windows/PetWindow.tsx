@@ -2,7 +2,7 @@ import { commands, events } from "@/lib/generated/ipc";
 import { ttsService } from "../core/services";
 // pattern: Imperative Shell
 
-import { useState, useEffect, useRef, useCallback, useMemo } from "react";
+import { useState, useEffect, useRef, useCallback, useMemo, useSyncExternalStore } from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { getCurrentWindow, PhysicalPosition } from "@tauri-apps/api/window";
 import { AvatarStage, type AvatarModel } from "../features/avatar/AvatarStage";
@@ -11,12 +11,20 @@ import { usePetChat } from "../features/pet/usePetChat";
 import { live2dUrl } from "../lib/utils";
 import { getCommittedCharacterRuntime } from "../lib/kokoro-bridge";
 import { distribution } from "../lib/distribution";
-import { APP_SETTING_KEYS, readStringSetting } from "../lib/app-settings";
+import { APP_SETTING_KEYS, readBooleanSetting, readStringSetting } from "../lib/app-settings";
 import { resolveFrontendAssetSource } from "../features/characters/character-runtime-profile";
 import { BUILTIN_LIVE2D_MODEL_PATH, mapLive2dModelUrl } from "../features/live2d/live2d-model-url";
 import { selectPetModelSelection } from "./pet-runtime-selection";
 
 type ResizeDirection = "East" | "North" | "NorthEast" | "NorthWest" | "South" | "SouthEast" | "SouthWest" | "West";
+
+function subscribeGazeTracking(onChange: () => void) {
+    const onStorage = (event: StorageEvent) => {
+        if (event.key === APP_SETTING_KEYS.gazeTracking || event.key === null) onChange();
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+}
 
 export default function PetWindow() {
     useEffect(() => { void ttsService.init(); return () => ttsService.cleanup(); }, []);
@@ -26,6 +34,10 @@ export default function PetWindow() {
 
     const [model, setModelSelection] = useState<AvatarModel>();
     const [selectionReady, setSelectionReady] = useState(false);
+    const gazeTracking = useSyncExternalStore(
+        subscribeGazeTracking,
+        () => readBooleanSetting(APP_SETTING_KEYS.gazeTracking, true),
+    );
 
     // Subscribe before recovering the initial snapshot so we cannot miss a
     // model change while this auxiliary window is starting.
@@ -657,7 +669,7 @@ export default function PetWindow() {
                     model={model}
                     backgroundAlpha={0}
                     displayMode="full"
-                    gazeTracking={true}
+                    gazeTracking={gazeTracking}
                     fixedSize={canvasSize || undefined}
                     scaleMultiplier={scaleMultiplier}
                     maxFps={renderFps}
