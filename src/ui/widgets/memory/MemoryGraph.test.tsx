@@ -1,11 +1,11 @@
 // @vitest-environment jsdom
-import { act } from "react";
+import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
-import { expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import type { MemoryRecord } from "../../../lib/kokoro-bridge";
 import { MemoryGraph } from "./MemoryGraph";
 
-it("stops rendering when settled, redraws hover, and restarts layout for new data or size", () => {
+function mountGraph() {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     const frames = new Map<number, FrameRequestCallback>();
     let frameId = 0;
@@ -41,37 +41,109 @@ it("stops rendering when settled, redraws hover, and restarts layout for new dat
     vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(context as unknown as CanvasRenderingContext2D);
     const container = document.createElement("div");
     const root = createRoot(container);
-    const memories = [1, 2].map(id => ({ id, content: "moonlight starlight" } as MemoryRecord));
     const select = vi.fn();
-    try {
-        act(() => root.render(<MemoryGraph memories={memories} onSelectKeyword={select} />));
-        act(() => advance(600));
-        expect(edges).toBe(1);
-        const settledDraws = draws;
-        act(() => advance(60));
-        expect(draws).toBe(settledDraws);
-        expect(frames.size).toBe(0);
-        const canvas = container.querySelector("canvas")!;
-        act(() => {
-            canvas.dispatchEvent(new MouseEvent("mousemove", {
-                bubbles: true, clientX: firstNode.x, clientY: firstNode.y,
-            }));
-        });
-        expect(firstNode.font).toContain("bold");
-        act(() => canvas.click());
-        expect(select).toHaveBeenCalledExactlyOnceWith("moonlight");
-        expect(frames.size).toBe(0);
-        act(() => resize([{ contentRect: { width: 720, height: 480 } } as ResizeObserverEntry], {} as ResizeObserver));
-        expect(frames.size).toBe(1);
-        act(() => advance(600));
-        expect(frames.size).toBe(0);
-        act(() => root.render(<MemoryGraph memories={memories.slice(0, 1)} />));
-        expect(frames.size).toBe(1);
-        expect(edges).toBe(0);
-    } finally {
-        act(() => root.unmount());
-        vi.restoreAllMocks();
-        vi.unstubAllGlobals();
-    }
-    expect(frames.size).toBe(0);
+    const testRect = { x: 25, y: 40, width: 600, height: 400 };
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(() => new DOMRect(
+        testRect.x, testRect.y, testRect.width, testRect.height,
+    ));
+    const changeSize = (width: number, height: number) => {
+        Object.assign(testRect, { width, height });
+        act(() => resize([{ contentRect: new DOMRect(0, 0, width, height) } as ResizeObserverEntry], {} as ResizeObserver));
+    };
+    const canvas = () => container.querySelector<HTMLCanvasElement>("canvas")!;
+    const point = () => ({
+        clientX: testRect.x + firstNode.x * testRect.width / canvas().width,
+        clientY: testRect.y + firstNode.y * testRect.height / canvas().height,
+    });
+    const mouse = (type: string, coordinates = point()) => act(() => {
+        canvas().dispatchEvent(new MouseEvent(type, { bubbles: true, ...coordinates }));
+    });
+    const render = (memories: MemoryRecord[]) =>
+        act(() => root.render(createElement(MemoryGraph, { memories, onSelectKeyword: select })));
+    const cleanup = () => act(() => root.unmount());
+    return {
+        frames, advance: (count: number) => act(() => advance(count)), render, changeSize,
+        select, mouse, point, canvas, cleanup,
+        get draws() { return draws; }, get edges() { return edges; }, get firstNode() { return firstNode; },
+    };
+}
+
+const memories = [1, 2].map(id => ({ id, content: "moonlight starlight" } as MemoryRecord));
+let graph: ReturnType<typeof mountGraph> | undefined;
+afterEach(() => {
+    graph?.cleanup();
+    graph = undefined;
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+});
+
+it("stops rendering when settled, redraws hover, and restarts layout for new data or size", () => {
+    const g = graph = mountGraph();
+    g.render(memories);
+    g.advance(600);
+    expect(g.edges).toBe(1);
+    const settledDraws = g.draws;
+    g.advance(60);
+    expect(g.draws).toBe(settledDraws);
+    expect(g.frames.size).toBe(0);
+    g.mouse("mousemove");
+    expect(g.firstNode.font).toContain("bold");
+    g.mouse("click");
+    expect(g.select).toHaveBeenCalledExactlyOnceWith("moonlight");
+    expect(g.frames.size).toBe(0);
+    g.changeSize(720, 480);
+    expect(g.frames.size).toBe(1);
+    g.advance(600);
+    expect(g.frames.size).toBe(0);
+    g.render(memories.slice(0, 1));
+    expect(g.frames.size).toBe(1);
+    expect(g.edges).toBe(0);
+    g.cleanup();
+    graph = undefined;
+    expect(g.frames.size).toBe(0);
+});
+
+it("selects the node under the click after resizing and settling without a mousemove", () => {
+    const g = graph = mountGraph();
+    g.render(memories);
+    g.advance(600);
+    g.changeSize(720, 480);
+    g.advance(600);
+    expect(g.frames.size).toBe(0);
+    g.mouse("click");
+    expect(g.select).toHaveBeenCalledExactlyOnceWith("moonlight");
+    expect(g.frames.size).toBe(0);
+});
+
+it("does not select an old hovered node after it moves away from a stationary pointer", () => {
+    const g = graph = mountGraph();
+    g.render([{ id: 1, content: "moonlight" } as MemoryRecord]);
+    const oldPoint = g.point();
+    g.mouse("mousemove", oldPoint);
+    expect(g.firstNode.font).toContain("bold");
+    g.advance(600);
+    expect(g.frames.size).toBe(0);
+    const newPoint = g.point();
+    expect(Math.abs(newPoint.clientX - oldPoint.clientX)).toBeGreaterThan(20);
+
+    g.mouse("click", oldPoint);
+    expect(g.select).not.toHaveBeenCalled();
+    g.mouse("click", newPoint);
+    expect(g.select).toHaveBeenCalledExactlyOnceWith("moonlight");
+    expect(g.frames.size).toBe(0);
+});
+
+it("accounts for the displayed canvas being smaller than its minimum backing size", () => {
+    const g = graph = mountGraph();
+    g.render([{ id: 1, content: "moonlight" } as MemoryRecord]);
+    g.changeSize(190, 270);
+    g.advance(600);
+    expect(g.canvas().width).toBe(320);
+    expect(g.canvas().height).toBe(320);
+
+    g.mouse("mousemove");
+    expect(g.firstNode.font).toContain("bold");
+    g.mouse("click");
+    expect(g.select).toHaveBeenCalledExactlyOnceWith("moonlight");
+    expect(g.frames.size).toBe(0);
 });

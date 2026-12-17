@@ -394,25 +394,25 @@ export function MemoryGraph({ memories, onSelectKeyword }: MemoryGraphProps) {
         drawRef.current?.();
     };
 
-    const handleMouseMove = (e: ReactMouseEvent) => {
-        const canvas = canvasRef.current;
-        if (!canvas) return;
+    const hitTest = (e: ReactMouseEvent<HTMLCanvasElement>) => {
+        const canvas = e.currentTarget;
         const rect = canvas.getBoundingClientRect();
-        const x = e.clientX - rect.left;
-        const y = e.clientY - rect.top;
-
-        const renderedNodes = renderedNodesRef.current.length > 0 ? renderedNodesRef.current : nodes;
-        const found = renderedNodes.find(n => {
+        if (rect.width <= 0 || rect.height <= 0) return null;
+        // Simulation positions are in canvas pixels, not CSS display pixels.
+        const x = (e.clientX - rect.left) * canvas.width / rect.width;
+        const y = (e.clientY - rect.top) * canvas.height / rect.height;
+        return renderedNodesRef.current.find(n => {
             const dx = n.x - x;
             const dy = n.y - y;
             return dx * dx + dy * dy < (n.radius + 5) * (n.radius + 5);
-        });
-
-        setHover(found?.id ?? null);
+        })?.id ?? null;
     };
 
-    const handleClick = () => {
-        if (hoveredNodeIdRef.current) onSelectKeyword?.(hoveredNodeIdRef.current);
+    const handleMouseMove = (e: ReactMouseEvent<HTMLCanvasElement>) => setHover(hitTest(e));
+
+    const handleClick = (e: ReactMouseEvent<HTMLCanvasElement>) => {
+        const id = hitTest(e);
+        if (id) onSelectKeyword?.(id);
     };
 
     return (
