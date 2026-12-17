@@ -2,15 +2,21 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
+    <link rel="preload" href="/fonts/rajdhani/Rajdhani-Bold.woff2" as="font" type="font/woff2" crossorigin />
     <style>
       body { margin: 0; background: #101321 }
       #startup { position: fixed; inset: 0; display: grid; place-content: center; justify-items: center;
         background: radial-gradient(ellipse at center, #292844, #101321 70%); color: #faf5ff;
-        font: 500 24px system-ui, sans-serif; letter-spacing: .14em }
-      #startup svg { width: 52px; margin-bottom: 18px; color: #f4b8dc }
+        font: 700 24px/1.2 var(--font-heading, "Rajdhani", sans-serif); letter-spacing: .05em }
+      #root:not(:empty) + #startup { display: none }
+      #startup img { margin-bottom: 20px }
+      #startup::after { content: ""; box-sizing: border-box; width: 24px; height: 24px; margin-top: 24px;
+        border: 2px solid #b8a4ff38; border-top-color: #d4c5ff; border-right-color: #9577fa; border-radius: 50% }
       @media (prefers-reduced-motion: no-preference) {
-        #startup svg { animation: heartbeat 1.45s ease-in-out infinite }
-        @keyframes heartbeat { 50% { transform: scale(1.13); filter: drop-shadow(0 0 12px #f192ce88) } }
+        #startup img { animation: logo-pulse 1.8s ease-in-out infinite }
+        #startup::after { animation: loading-spin .9s linear infinite }
+        @keyframes loading-spin { to { transform: rotate(1turn) } }
+        @keyframes logo-pulse { 50% { transform: scale(1.06); filter: drop-shadow(0 0 16px #9064ff80) } }
       }
     </style>
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -18,13 +24,10 @@
   </head>
 
   <body>
-    <div id="root">
-      <div id="startup" role="status" aria-busy="true">
-        <svg viewBox="0 0 48 44" fill="currentColor" aria-hidden="true">
-          <path d="M24 42C15 34 2 25 2 14C2 2 16 -2 24 9C32 -2 46 2 46 14C46 25 33 34 24 42Z"/>
-        </svg>
-        Kokoro
-      </div>
+    <div id="root"></div>
+    <div id="startup" role="status" aria-busy="true">
+      <img src="/src-tauri/icons/128x128@2x.png" width="88" height="88" alt="" fetchpriority="high" />
+      Kokoro Engine
     </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

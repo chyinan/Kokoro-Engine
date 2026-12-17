@@ -14,6 +14,7 @@ import { DEFAULT_VRM_MODEL_ID, type PetConfig_Serialize } from "@/lib/generated/
 import PetWindow from "./PetWindow";
 
 const win = vi.hoisted(() => ({
+    isVisible: vi.fn(async () => true),
     outerPosition: vi.fn(async () => ({ x: 10, y: 10 })),
     setPosition: vi.fn(async () => {}),
     setResizable: vi.fn(async () => {}),
@@ -88,6 +89,39 @@ const saved = () => vi.mocked(invoke).mock.calls.filter(([name]) => name === "sa
 
 const savedModel = (modelPath: string, revision = 1) => ({
     revision, runtime: { live2d_model: { source: "library", model_id: modelPath } },
+});
+
+it("keeps quick toggles warm and releases the hidden stage until the native window returns", async () => {
+    const mock = vi.mocked(invoke).getMockImplementation()!;
+    vi.mocked(invoke).mockImplementation((command, ...rest) => command === "get_committed_character_runtime"
+        ? Promise.resolve({ revision: 1, runtime: { vrm_model: DEFAULT_VRM_MODEL_ID } }) : mock(command, ...rest));
+    await act(async () => root.render(<PetWindow />));
+    const stage = () => container.querySelector("[data-vrm]");
+    const original = stage();
+    expect(original).toBeTruthy();
+    const event = "pet-config-updated";
+    const listener = vi.mocked(listen).mock.calls.find(([name]) => name === event)![1];
+    const update = async (visible: boolean) => {
+        win.isVisible.mockResolvedValueOnce(visible);
+        await act(async () => listener({ event, payload: config, id: 1 }));
+    };
+    await update(false);
+    expect(stage()?.closest("[hidden]")).toBeTruthy();
+    await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
+    await update(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+    expect(stage()).toBe(original);
+    expect(stage()?.closest("[hidden]")).toBeNull();
+    const old = deferred<boolean>();
+    win.isVisible.mockReturnValueOnce(old.promise);
+    await act(async () => listener({ event, payload: config, id: 2 }));
+    await update(false);
+    await act(async () => old.resolve(true));
+    await act(async () => { await vi.advanceTimersByTimeAsync(5100); });
+    expect(stage()).toBeNull();
+    await update(true);
+    expect(stage()).toBeTruthy();
+    expect(stage()).not.toBe(original);
 });
 
 it.each(["steam", "community"] as const)("restores, repairs and switches a %s pet VRM", async channel => {

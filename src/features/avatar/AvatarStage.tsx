@@ -31,6 +31,7 @@ export interface AvatarViewProps {
   scaleMultiplier?: number;
   /** Zero disables the frame limit. */
   maxFps?: number;
+  idle?: boolean;
   onModelLoaded?: (bounds: { width: number; height: number }) => void;
   enableHorizontalDrag?: boolean;
   horizontalOffsetStorageKey?: string;

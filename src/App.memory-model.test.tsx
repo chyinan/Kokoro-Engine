@@ -17,7 +17,7 @@ vi.mock("./ui/widgets/SettingsPanel", () => ({ default: () => null, normalizeSet
 vi.mock("./ui/widgets/WindowTitleBar", () => ({ default: () => null }));
 vi.mock("./features/camera/CameraWatcher", () => ({ CameraWatcher: () => null }));
 vi.mock("./core/init", () => ({ registerCoreComponents: () => {} }));
-vi.mock("./core/services", () => ({ ttsService: { init: () => {}, cleanup: () => {} } }));
+vi.mock("./core/services", () => ({ audioPlayer: { isPlaying: false, onPlayStateChange: () => () => {} }, ttsService: { init: () => {}, cleanup: () => {} } }));
 vi.mock("./lib/db", () => ({ db: { getAllImages: async () => [] }, characterDb: { getAll: async () => [] } }));
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;

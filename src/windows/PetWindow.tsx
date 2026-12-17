@@ -1,5 +1,6 @@
 import { commands, events } from "@/lib/generated/ipc";
-import { audioPlayer, ttsService } from "../core/services";
+import { useSpeechPlayback } from "@/ui/hooks/useIdleFrameLimit";
+import { ttsService } from "../core/services";
 // pattern: Imperative Shell
 
 import { useState, useEffect, useRef, useCallback, useMemo, useSyncExternalStore } from "react";
@@ -140,9 +141,9 @@ export default function PetWindow() {
     const [renderFps, setRenderFps] = useState(60);
     const { isStreaming, sendMessage } = usePetChat();
 
-    const [speaking, setSpeaking] = useState(audioPlayer.isPlaying);
+    const speaking = useSpeechPlayback();
+    const [stageState, setStageState] = useState<"visible" | "hidden" | "released">("visible");
     const [hovered, setHovered] = useState(false);
-    useEffect(() => audioPlayer.onPlayStateChange(setSpeaking), []);
     const active = speaking || hovered || isStreaming || isDragMode || isResizeMode || chatInputVisible || contextMenu.visible;
     const frameLimit = active || renderFps <= 0 ? renderFps : Math.min(renderFps, 30);
 
@@ -169,7 +170,30 @@ export default function PetWindow() {
     }, []);
 
     useEffect(() => {
+        // A hidden native WebView can still report document.hidden === false.
+        // Keep the window and chat draft, but release the renderer after a short toggle.
+        let visibilityRevision = 0;
+        let disposed = false;
+        let releaseTimer: number | undefined;
+        const syncVisibility = () => {
+            if (disposed) return;
+            const revision = ++visibilityRevision;
+            void currentWindow.isVisible().then(visible => {
+                if (disposed || revision !== visibilityRevision) return;
+                if (visible) {
+                    window.clearTimeout(releaseTimer);
+                    releaseTimer = undefined;
+                    setStageState("visible");
+                } else if (releaseTimer === undefined) {
+                    setHovered(false);
+                    setStageState("hidden");
+                    releaseTimer = window.setTimeout(() => setStageState("released"), 5000);
+                }
+            }).catch(console.error);
+        };
+        window.addEventListener("focus", syncVisibility);
         const unlisten = events.petConfigUpdated.listen((event) => {
+            syncVisibility();
             const cfg = event.payload;
 
             configRevision.current++;
@@ -191,11 +215,15 @@ export default function PetWindow() {
             }
         });
 
+        void unlisten.then(syncVisibility).catch(console.error);
         return () => {
+            disposed = true;
+            window.clearTimeout(releaseTimer);
+            window.removeEventListener("focus", syncVisibility);
             scaleRevision.current++;
             unlisten.then(fn => fn()).catch(console.error);
         };
-    }, []);
+    }, [currentWindow]);
 
     // savePetConfig replaces the whole snapshot. Serialize read + write, not just
     // the write, and discard reads overtaken by a newer gesture or settings event.
@@ -685,18 +713,22 @@ export default function PetWindow() {
 
             {/* Wait for the saved scale before mounting the avatar. */}
             <div
+                hidden={stageState !== "visible"}
                 onPointerEnter={() => setHovered(true)}
                 onPointerLeave={() => setHovered(false)}
                 style={{ position: "absolute", inset: 0, pointerEvents: isDragMode ? "none" : "auto" }}
             >
-                {configLoaded && selectionReady && <AvatarStage
+                {configLoaded && selectionReady && stageState !== "released" && <AvatarStage
                     model={model}
                     backgroundAlpha={0}
                     displayMode="full"
                     gazeTracking={gazeTracking}
-                    fixedSize={canvasSize || undefined}
+                    fixedSize={canvasSize ?? (model?.kind === "vrm"
+                        ? { width: window.innerWidth, height: window.innerHeight }
+                        : undefined)}
                     scaleMultiplier={scaleMultiplier}
                     maxFps={frameLimit}
+                    idle={!active && renderFps > 0}
                     onModelLoaded={handleModelLoaded}
                 />}
             </div>

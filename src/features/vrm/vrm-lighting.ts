@@ -10,7 +10,26 @@ import type { VrmBounds } from "./vrm-scene";
 const faceDetail = /eye|lash|brow|mouth|teeth|tongue|睫|まつげ|眉|瞳|口/i;
 const glint = /eye[ _.-]*(?:high ?light|shine|catch)|ハイライト|眼睛高光/i;
 
-/** Capture authored values once. All presets are absolute, including a return to eco. */
+// The bundled avatar uses the same UVs and sampler for its lit and shaded colors.
+// Only reuse that sample when the installed MToon shader exposes it.
+export function reuseKokoroShadeSample(vrm: Pick<VRM, "materials">) {
+  for (const material of vrm.materials ?? []) {
+    if (!(material instanceof MToonMaterial)) continue;
+    const { map, shadeMultiplyTexture: shade } = material;
+    if (!map || !shade || map.source !== shade.source || map.colorSpace !== shade.colorSpace ||
+        map.wrapS !== shade.wrapS || map.wrapT !== shade.wrapT || map.minFilter !== shade.minFilter ||
+        map.magFilter !== shade.magFilter || map.flipY !== shade.flipY || map.channel !== shade.channel ||
+        map.anisotropy !== shade.anisotropy) continue;
+    if (map.matrixAutoUpdate) map.updateMatrix();
+    if (shade.matrixAutoUpdate) shade.updateMatrix();
+    if (!map.matrix.equals(shade.matrix)) continue;
+    if (!material.fragmentShader.includes("vec4 sampledDiffuseColor = texture2D( map, mapUv );")) continue;
+    material.fragmentShader = material.fragmentShader.replace(
+      "texture2D( shadeMultiplyTexture, shadeMultiplyTextureUv ).rgb", "sampledDiffuseColor.rgb",
+    );
+  }
+}
+
 /** The built-in body atlas paints lace threads at zero reflectance. Restore
  * diffuse reflectance before the MToon lighting pass, including its shade ramp.
  * This UV island is specific to AvatarSample_A · Kokoro. */

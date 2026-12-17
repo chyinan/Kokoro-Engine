@@ -2,13 +2,64 @@ import { VRMLoaderPlugin, VRMUtils, type VRM } from "@pixiv/three-vrm";
 import {
   Box3, LoadingManager, Mesh, ShaderMaterial, Texture, Vector3, type Object3D, type OrthographicCamera,
 } from "three";
-import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { GLTFLoader, type GLTFParser } from "three/addons/loaders/GLTFLoader.js";
 import { vrmModelUrl } from "@/lib/vrm";
 import { DEFAULT_VRM_MODEL_ID } from "@/lib/generated/ipc";
-import { tuneKokoroLace } from "./vrm-lighting";
+import { reuseKokoroShadeSample, tuneKokoroLace } from "./vrm-lighting";
 import type { AvatarDisplayMode } from "../avatar/AvatarStage";
 
-export async function loadVrm(modelId: string, signal: AbortSignal): Promise<VRM> {
+// MToon uniforms (including outlines) can point to the same decoded atlas.
+// Keep only the compressed source for a one-time upgrade if the pet grows.
+export async function compactPetTextures(vrm: VRM, parser: GLTFParser, signal: AbortSignal) {
+  if (typeof createImageBitmap !== "function" || typeof ImageBitmap === "undefined") return;
+  const groups = new Map<ImageBitmap, Set<Texture>>();
+  for (const material of vrm.materials ?? []) {
+    if (!(material instanceof ShaderMaterial)) continue;
+    for (const { value } of Object.values(material.uniforms)) {
+      if (!(value instanceof Texture) || !(value.image instanceof ImageBitmap)) continue;
+      const image = value.image;
+      if (image.width !== 2048 || image.height !== 2048) continue;
+      if (!groups.has(image)) groups.set(image, new Set());
+      groups.get(image)!.add(value);
+    }
+  }
+  const upgrades: (() => Promise<void>)[] = [];
+  for (const [image, textures] of groups) {
+    if (signal.aborted) break;
+    const index = parser.associations.get(textures.values().next().value!)?.textures;
+    if (index === undefined) continue;
+    const source = parser.json.images[parser.json.textures[index].source];
+    if (source?.bufferView === undefined) continue;
+    try {
+      const blob = new Blob([await parser.getDependency("bufferView", source.bufferView)], { type: source.mimeType });
+      const options: ImageBitmapOptions = { premultiplyAlpha: "none", colorSpaceConversion: "none" };
+      const small = await createImageBitmap(blob, {
+        ...options, resizeWidth: 1024, resizeHeight: 1024, resizeQuality: "high",
+      });
+      if (signal.aborted) { small.close(); break; }
+      for (const texture of textures) texture.image = small;
+      image.close();
+      upgrades.push(async () => {
+        const full = await createImageBitmap(blob, options);
+        if (signal.aborted) { full.close(); return; }
+        for (const texture of textures) {
+          texture.dispose();
+          texture.image = full;
+          texture.needsUpdate = true;
+        }
+        small.close();
+      });
+    } catch {
+      // Keep the original bitmap when the platform cannot resize this format.
+    }
+  }
+  if (!upgrades.length) return;
+  return () => {
+    for (const upgrade of upgrades.splice(0)) void upgrade().catch(console.warn);
+  };
+}
+
+export async function loadVrm(modelId: string, signal: AbortSignal, compact = false) {
   const response = await fetch(vrmModelUrl(modelId), { signal });
   if (!response.ok) throw new Error(`VRM request failed (${response.status})`);
   const bytes = await response.arrayBuffer();
@@ -33,10 +84,17 @@ export async function loadVrm(modelId: string, signal: AbortSignal): Promise<VRM
       throw new Error("Missing VRM humanoid");
     }
     VRMUtils.rotateVRM0(vrm);
-    if (modelId === DEFAULT_VRM_MODEL_ID) tuneKokoroLace(vrm);
+    if (modelId === DEFAULT_VRM_MODEL_ID) {
+      // Each face primitive references a subset of the full vertex and morph buffers.
+      VRMUtils.removeUnnecessaryVertices(vrm.scene);
+      reuseKokoroShadeSample(vrm);
+      tuneKokoroLace(vrm);
+    }
     // Rest-pose bounds don't account for later changes to the skeleton.
     vrm.scene.traverse(node => { node.frustumCulled = false; });
-    return vrm;
+    const restoreTextures = compact && modelId === DEFAULT_VRM_MODEL_ID
+      ? await compactPetTextures(vrm, gltf.parser, signal) : undefined;
+    return { vrm, restoreTextures };
   } finally {
     signal.removeEventListener("abort", abort);
   }

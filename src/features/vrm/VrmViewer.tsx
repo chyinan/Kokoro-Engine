@@ -29,7 +29,7 @@ export default function VrmViewer(props: VrmViewerProps) {
   useLayoutEffect(() => { view.current = { ...props, quality }; });
   useLayoutEffect(() => {
     resize.current?.();
-  }, [quality, fixedSize?.width, fixedSize?.height, props.displayMode, props.scaleMultiplier,
+  }, [quality, props.idle, fixedSize?.width, fixedSize?.height, props.displayMode, props.scaleMultiplier,
     props.enableHorizontalDrag, props.horizontalOffsetStorageKey, props.backgroundAlpha]);
   useLayoutEffect(() => {
     lighting.current?.configure(quality, props.backgroundLight ?? null);
@@ -42,12 +42,14 @@ export default function VrmViewer(props: VrmViewerProps) {
     let renderer: WebGLRenderer | undefined;
     let scene: Scene | undefined;
     let observer: ResizeObserver | undefined;
+    let intersection: IntersectionObserver | undefined;
     let frameId = 0;
     const dispose = () => {
       if (signal.aborted) return;
       controller.abort();
       cancelAnimationFrame(frameId);
       observer?.disconnect();
+      intersection?.disconnect();
       resize.current = null;
       lighting.current?.dispose();
       lighting.current = null;
@@ -66,7 +68,14 @@ export default function VrmViewer(props: VrmViewerProps) {
       view.current.onLoadError(error);
     };
 
-    void loadVrm(modelId, signal).then(vrm => {
+    const smallPet = () => {
+      const { fixedSize, scaleMultiplier, quality } = view.current;
+      if (!fixedSize || quality === "high") return false;
+      const { width, height } = fixedSize;
+      const ratio = vrmPixelRatio(quality, width, height, window.devicePixelRatio);
+      return Math.max(width, height) * ratio * (scaleMultiplier ?? 1) <= 1024;
+    };
+    void loadVrm(modelId, signal, smallPet()).then(({ vrm, restoreTextures }) => {
       if (signal.aborted) {
         disposeVrmScene(vrm.scene);
         return;
@@ -109,10 +118,11 @@ export default function VrmViewer(props: VrmViewerProps) {
         width = fixedSize?.width ?? container.clientWidth;
         height = fixedSize?.height ?? container.clientHeight;
         if (!(width > 0 && height > 0)) return;
+        if (restoreTextures && !smallPet()) restoreTextures();
         const saved = horizontalOffsetStorageKey && enableHorizontalDrag
           ? Number(localStorage.getItem(horizontalOffsetStorageKey)) : 0;
         offset = Number.isFinite(saved) ? saved : 0;
-        const scale = vrmPixelRatio(quality, width, height, window.devicePixelRatio);
+        const scale = vrmPixelRatio(quality, width, height, window.devicePixelRatio, view.current.idle);
         if (canvas.width !== Math.floor(width * scale) || canvas.height !== Math.floor(height * scale)) {
           renderer.setDrawingBufferSize(width, height, scale);
         }
@@ -139,7 +149,7 @@ export default function VrmViewer(props: VrmViewerProps) {
       let previousLimit = 0;
       const render = (now: number) => {
         if (signal.aborted || !renderer || !scene) return;
-        const fps = vrmFrameLimit(view.current.quality, view.current.maxFps);
+        const fps = vrmFrameLimit(view.current.quality, view.current.maxFps, view.current.idle);
         if (width > 0 && height > 0 && (fps <= 0 || fps !== previousLimit || now + 0.5 >= nextFrame)) {
           try {
             const delta = lastFrame === null ? 0 : Math.min((now - lastFrame) / 1000, 0.1);
@@ -159,12 +169,23 @@ export default function VrmViewer(props: VrmViewerProps) {
         }
         frameId = requestAnimationFrame(render);
       };
+      let onScreen = true;
       const syncVisibility = () => {
+        if (signal.aborted) return;
         cancelAnimationFrame(frameId);
         lastFrame = null;
         nextFrame = 0;
-        if (!document.hidden) frameId = requestAnimationFrame(render);
+        if (onScreen && !document.hidden) frameId = requestAnimationFrame(render);
       };
+      if (typeof IntersectionObserver !== "undefined") {
+        intersection = new IntersectionObserver(entries => {
+          const visible = entries[entries.length - 1]?.isIntersecting;
+          if (visible === undefined || visible === onScreen) return;
+          onScreen = visible;
+          syncVisibility();
+        });
+        intersection.observe(container);
+      }
       document.addEventListener("visibilitychange", syncVisibility, { signal });
       window.addEventListener("resize", updateSize, { signal });
       syncVisibility();

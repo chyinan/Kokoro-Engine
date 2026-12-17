@@ -1,7 +1,25 @@
 import { MToonMaterial, VRMExpressionMaterialColorBind, type VRM } from "@pixiv/three-vrm";
-import { Box3, Color, Group, Mesh, MeshStandardMaterial, Scene, Vector3, type WebGLRenderer } from "three";
+import { Box3, Color, Group, Mesh, MeshStandardMaterial, Scene, Texture, Vector3, type WebGLRenderer } from "three";
 import { expect, it } from "vitest";
-import { createVrmLighting, tuneKokoroLace } from "./vrm-lighting";
+import { createVrmLighting, reuseKokoroShadeSample, tuneKokoroLace } from "./vrm-lighting";
+
+it("shares only matching diffuse and shade samples from the bundled atlas", () => {
+  const matching = new MToonMaterial();
+  const shifted = new MToonMaterial();
+  const other = new MToonMaterial();
+  const atlas = new Texture();
+  for (const material of [matching, shifted, other]) {
+    material.map = atlas;
+    material.shadeMultiplyTexture = atlas.clone();
+  }
+  shifted.shadeMultiplyTexture!.offset.x = 0.5;
+  other.shadeMultiplyTexture = new Texture();
+  const shader = matching.fragmentShader;
+  reuseKokoroShadeSample({ materials: [matching, shifted, other] });
+  expect(matching.fragmentShader).toContain("material.shadeColor *= sampledDiffuseColor.rgb");
+  expect(shifted.fragmentShader).toBe(shader);
+  expect(other.fragmentShader).toBe(shader);
+});
 
 it("restores cloth reflectance before lighting without altering the jacket or emitting light", () => {
   const body = new MToonMaterial();

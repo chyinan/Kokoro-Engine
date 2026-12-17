@@ -2,8 +2,11 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { BoxGeometry, DirectionalLight, Group, HemisphereLight, Mesh, Object3D, type OrthographicCamera, type Scene } from "three";
-import { GLTFLoader, type GLTF } from "three/addons/loaders/GLTFLoader.js";
+import { ShaderMaterial, Texture, BoxGeometry, DirectionalLight, Group, HemisphereLight, Mesh, Object3D, type OrthographicCamera, type Scene } from "three";
+import { GLTFLoader, type GLTF, type GLTFParser } from "three/addons/loaders/GLTFLoader.js";
+import { DEFAULT_VRM_MODEL_ID } from "@/lib/generated/ipc";
+import { compactPetTextures } from "./vrm-scene";
+import { VRMUtils, type VRM } from "@pixiv/three-vrm";
 import { interactionService } from "@/core/services/interaction-service";
 import VrmViewer from "./VrmViewer";
 import { APP_SETTING_KEYS } from "@/lib/app-settings";
@@ -60,7 +63,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(8) })));
-  vi.stubGlobal("requestAnimationFrame", (next: FrameRequestCallback) => { frame = next; return 1; });
+  vi.stubGlobal("requestAnimationFrame", vi.fn((next: FrameRequestCallback) => { frame = next; return 1; }));
   vi.stubGlobal("cancelAnimationFrame", vi.fn());
   vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
   host = document.createElement("div");
@@ -113,6 +116,10 @@ it("respects lower user caps and draws 24 frames during one second at 60 Hz in e
   expect(vrmFrameLimit("eco", 12)).toBe(12);
   expect(vrmFrameLimit("standard", 0)).toBe(0);
   expect(vrmFrameLimit("high", 30)).toBe(30);
+  expect(vrmFrameLimit("standard", 30, true)).toBe(24);
+  expect(vrmFrameLimit("standard", 15, true)).toBe(15);
+  expect(vrmFrameLimit("standard", 0, true)).toBe(0);
+  expect(vrmFrameLimit("high", 30, true)).toBe(30);
   saveVrmQuality("eco");
   vi.spyOn(GLTFLoader.prototype, "parseAsync").mockResolvedValue(model().gltf);
   await act(async () => root.render(<VrmViewer {...pet} modelId="owner" maxFps={0} />));
@@ -121,6 +128,96 @@ it("respects lower user caps and draws 24 frames during one second at 60 Hz in e
   act(() => saveVrmQuality("standard"));
   for (let tick = 60; tick < 120; tick++) frame(tick * 1000 / 60);
   expect(gpu.draw).toHaveBeenCalledTimes(84);
+});
+
+it.each([false, true])("shares a compact pet atlas and closes late upgrades on abort (%s)", async aborted => {
+  class Bitmap {
+    width = 2048;
+    height = 2048;
+    close = vi.fn();
+  }
+  vi.stubGlobal("ImageBitmap", Bitmap);
+  const original = new Bitmap();
+  const compact = new Bitmap();
+  const restored = new Bitmap();
+  const decode = vi.fn().mockResolvedValueOnce(compact).mockResolvedValueOnce(restored);
+  vi.stubGlobal("createImageBitmap", decode);
+  const color = new Texture();
+  color.image = original;
+  const shade = color.clone();
+  const material = new ShaderMaterial({ uniforms: { color: { value: color }, shade: { value: shade } } });
+  const parser = {
+    associations: new Map([[color, { textures: 0 }]]),
+    json: { images: [{ bufferView: 0, mimeType: "image/png" }], textures: [{ source: 0 }] },
+    getDependency: async () => new ArrayBuffer(8),
+  } as unknown as GLTFParser;
+  const controller = new AbortController();
+  const restore = await compactPetTextures({ materials: [material] } as unknown as VRM, parser, controller.signal);
+  expect(decode).toHaveBeenCalledOnce();
+  expect(original.close).toHaveBeenCalledOnce();
+  expect(shade.image).toBe(compact);
+  restore!();
+  restore!();
+  if (aborted) controller.abort();
+  await Promise.resolve();
+  expect(decode).toHaveBeenCalledTimes(2);
+  expect(color.image).toBe(aborted ? compact : restored);
+  expect(shade.image).toBe(color.image);
+  expect((aborted ? restored : compact).close).toHaveBeenCalledOnce();
+});
+
+it("compacts only the bundled mesh and restores active resolution without reparsing", async () => {
+  vi.stubGlobal("devicePixelRatio", 1.5);
+  const parse = vi.spyOn(GLTFLoader.prototype, "parseAsync")
+    .mockResolvedValueOnce(model().gltf).mockResolvedValueOnce(model().gltf);
+  const compact = vi.spyOn(VRMUtils, "removeUnnecessaryVertices");
+  const render = (idle: boolean) => act(async () => root.render(
+    <VrmViewer {...pet} modelId={DEFAULT_VRM_MODEL_ID} idle={idle} />,
+  ));
+  await render(false);
+  expect(gpu.setSize).toHaveBeenLastCalledWith(300, 400, 1.5);
+  const canvas = host.querySelector("canvas");
+  await render(true);
+  expect(gpu.setSize).toHaveBeenLastCalledWith(300, 400, 1);
+  await render(false);
+  expect(gpu.setSize).toHaveBeenLastCalledWith(300, 400, 1.5);
+  expect(host.querySelector("canvas")).toBe(canvas);
+  expect(parse).toHaveBeenCalledOnce();
+  expect(loaded).toHaveBeenCalledOnce();
+  expect(compact).toHaveBeenCalledOnce();
+  await act(async () => root.render(<VrmViewer {...pet} modelId="custom" />));
+  expect(parse).toHaveBeenCalledTimes(2);
+  expect(compact).toHaveBeenCalledOnce();
+  expect(vrmPixelRatio("high", 300, 400, 1.5, true)).toBe(2.25);
+  expect(vrmPixelRatio("eco", 300, 400, 1, true)).toBe(0.85);
+});
+
+it("pauses offscreen stages, resumes once and ignores late visibility callbacks", async () => {
+  let visibility!: (visible: boolean) => void;
+  const disconnect = vi.fn();
+  vi.stubGlobal("IntersectionObserver", class {
+    constructor(callback: (entries: { isIntersecting: boolean }[]) => void) {
+      visibility = visible => callback([{ isIntersecting: visible }]);
+    }
+    observe() {}
+    disconnect = disconnect;
+  });
+  vi.spyOn(GLTFLoader.prototype, "parseAsync").mockResolvedValue(model().gltf);
+  await act(async () => root.render(<VrmViewer {...pet} modelId="user" />));
+  frame(0);
+  vi.mocked(cancelAnimationFrame).mockClear();
+  const scheduled = vi.mocked(requestAnimationFrame).mock.calls.length;
+  visibility(false);
+  expect(cancelAnimationFrame).toHaveBeenCalledOnce();
+  expect(requestAnimationFrame).toHaveBeenCalledTimes(scheduled);
+  visibility(true);
+  visibility(true);
+  expect(requestAnimationFrame).toHaveBeenCalledTimes(scheduled + 1);
+  act(() => root.render(null));
+  expect(disconnect).toHaveBeenCalledOnce();
+  visibility(false);
+  visibility(true);
+  expect(requestAnimationFrame).toHaveBeenCalledTimes(scheduled + 1);
 });
 
 it("bounds supersampling on high-DPI and ultrawide displays", () => {

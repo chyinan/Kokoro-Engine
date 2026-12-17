@@ -25,6 +25,7 @@ import { defaultTheme } from "./ui/theme/default";
 import { registry } from "./ui/registry/ComponentRegistry";
 import { registerCoreComponents } from "./core/init";
 import { ttsService } from "./core/services";
+import { useIdleFrameLimit } from "./ui/hooks/useIdleFrameLimit";
 import SettingsPanelLoader from "./ui/widgets/SettingsPanelLoader";
 import { normalizeSettingsTabId, type SettingsTabId } from "./ui/widgets/settings/settings-groups";
 import BackgroundLayer from "./ui/widgets/BackgroundLayer";
@@ -258,6 +259,7 @@ function App() {
     () => readBooleanSetting(APP_SETTING_KEYS.gazeTracking, true)
   );
   const [renderFps = 60, setRenderFps] = useState<number>();
+  const homeFrameLimit = useIdleFrameLimit(renderFps);
   const handleGazeTrackingChange = (enabled: boolean) => {
     setGazeTracking(enabled);
     writeBooleanSetting(APP_SETTING_KEYS.gazeTracking, enabled);
@@ -659,7 +661,8 @@ function App() {
     applyLanguage: applyOnboardingLanguage,
   });
   const layout = useHomeLayout({
-    displayMode, customModelPath, vrmModel, backgroundLight, runtimeReady, gazeTracking, renderFps, onboardingOpen: onboarding.open,
+    displayMode, customModelPath, vrmModel, backgroundLight, runtimeReady, gazeTracking, renderFps: homeFrameLimit,
+    idle: homeFrameLimit < renderFps, onboardingOpen: onboarding.open,
   });
   const memoryModelDialog = useMemoryModelDownload(
     (onboarding.open && onboarding.overlay.draft.step === "chat") || (settingsOpen && activeSettingsTab === "memory"),
@@ -1594,7 +1597,8 @@ function App() {
   const renderedBackgroundUrl = mapBackgroundAssetUrl(activeBackgroundUrl, convertFileSrc);
 
   if (!runtimeReady) {
-    return <div className="h-screen w-screen bg-black" aria-label="Loading character runtime" />;
+    // Keep the static startup screen visible until the first usable layout.
+    return null;
   }
 
   return (
