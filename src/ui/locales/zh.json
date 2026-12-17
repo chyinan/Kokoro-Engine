@@ -1392,6 +1392,11 @@
     },
     "bot": {
         "title": "Bot 接入",
+        "action_error": {
+            "start": "无法启动此 Bot。",
+            "stop": "无法停止此 Bot，请重试。",
+            "shared_http_hint": "请检查 LINE 和 Webhook 共用的监听地址和端口，再重试。"
+        },
         "config_conflict": {
             "stale": "编辑期间 Bot 设置发生了变化。请刷新并检查你的修改，再重新保存。",
             "overlap": "草稿与已保存的设置修改了部分相同字段。你可以保留这些字段的已保存值，再检查其余修改。",

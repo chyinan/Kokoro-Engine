@@ -56,6 +56,7 @@ export default function BotTab({
     const [botStatus, setBotStatus] = useState<BotStatus | null>(null);
     const [loading, setLoading] = useState(!(hasInitialStatus && hasInitialCharacters));
     const [characters, setCharacters] = useState<CharacterRecord[]>(initialCharacters ?? []);
+    const [actionErrors, setActionErrors] = useState<Partial<Record<BotPlatformId, "start" | "stop">>>({});
 
     const loadStatus = async () => {
         try {
@@ -117,33 +118,38 @@ export default function BotTab({
         ? status?.running ?? false
         : Boolean(platform && botStatus?.[platform]?.running);
 
-    const handleStart = async (id: BotPlatformId) => {
+    const runPlatformAction = async (id: BotPlatformId, action: "start" | "stop") => {
+        setActionErrors(current => ({ ...current, [id]: undefined }));
         try {
-            await onStartWithBotConfig(async () => {
-                if (id === "telegram") {
-                    await startTelegramBot();
-                    setStatus(await getTelegramStatus());
-                } else {
-                    await startBotPlatform(id);
-                    setBotStatus(await getBotStatus());
-                }
-            });
+            if (action === "start") {
+                if (id === "telegram") await startTelegramBot();
+                else await startBotPlatform(id);
+            } else {
+                if (id === "telegram") await stopTelegramBot();
+                else await stopBotPlatform(id);
+            }
         } catch (e) {
-            console.error(`[BotTab] ${id} start failed:`, e);
+            console.error(`[BotTab] ${id} ${action} failed:`, e);
+            setActionErrors(current => ({ ...current, [id]: action }));
+            return;
+        }
+
+        // A failed status read does not undo a successful start or stop.
+        // Keep the last status visible until the normal poll or manual refresh.
+        try {
+            if (id === "telegram") setStatus(await getTelegramStatus());
+            else setBotStatus(await getBotStatus());
+        } catch (e) {
+            console.error(`[BotTab] ${id} status refresh failed:`, e);
         }
     };
 
-    const handleStop = async (id: BotPlatformId) => {
+    const handleStart = async (id: BotPlatformId) => {
         try {
-            if (id === "telegram") {
-                await stopTelegramBot();
-                setStatus(await getTelegramStatus());
-            } else {
-                await stopBotPlatform(id);
-                setBotStatus(await getBotStatus());
-            }
+            await onStartWithBotConfig(() => runPlatformAction(id, "start"));
         } catch (e) {
-            console.error(`[BotTab] ${id} stop failed:`, e);
+            // Saving and conflict feedback belong to SettingsPanel.
+            console.error(`[BotTab] ${id} settings save before start failed:`, e);
         }
     };
 
@@ -194,9 +200,16 @@ export default function BotTab({
                             : botConfig[platform].enabled ? t("bot.status.enabled") : t("bot.status.disabled")}
                         startDisabled={startDisabled}
                         onStart={() => handleStart(platform)}
-                        onStop={() => handleStop(platform)}
+                        onStop={() => runPlatformAction(platform, "stop")}
                         onRefresh={loadStatus}
                     />
+                    {actionErrors[platform] && (
+                        <p role="alert" className="text-sm text-red-400">
+                            {t(actionErrors[platform] === "start" ? "bot.action_error.start" : "bot.action_error.stop")}
+                            {actionErrors[platform] === "start" && (platform === "line" || platform === "webhook")
+                                && <>{" "}{t("bot.action_error.shared_http_hint")}</>}
+                        </p>
+                    )}
                     <ToggleRow
                         label={platform === "telegram"
                             ? t("telegram.auto_start")
