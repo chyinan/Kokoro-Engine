@@ -271,3 +271,80 @@ it("leaves updates to Steam and displays the bundled model credits", async () =>
   expect(host.textContent).toContain("settings.about.sample_terms");
   expect(fetch).not.toHaveBeenCalled();
 });
+
+it("does not restore a deleted VRM after a format switch during deletion", async () => {
+  const deleting = deferred<void>();
+  vi.spyOn(window, "confirm").mockReturnValue(true);
+  vi.mocked(listVrmModels).mockResolvedValueOnce([builtin, aki]).mockResolvedValue([builtin]);
+  vi.mocked(deleteVrmModel).mockReturnValueOnce(deleting.promise);
+  await render("model");
+  await click("VRM");
+  await act(async () => modelRow(aki.id).click());
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="settings.model.vrm.delete"]')!.click());
+  expect(deleteVrmModel).toHaveBeenCalledExactlyOnceWith(aki.id);
+  expect(save().disabled).toBe(true);
+  expect(button("Live2D").disabled).toBe(true);
+  await click("Live2D");
+  await act(async () => deleting.resolve());
+  await click("VRM");
+  await act(async () => save().click());
+  expect(saveRuntime).toHaveBeenCalledExactlyOnceWith({ vrmModel: builtin.id });
+  expect(modelRow(builtin.id).getAttribute("aria-pressed")).toBe("true");
+  expect(host.textContent).not.toContain("settings.model.vrm.missing");
+  await click("Live2D");
+  expect(button("Live2D").getAttribute("aria-pressed")).toBe("true");
+});
+
+it("does not delete the VRM being saved while its runtime write is pending", async () => {
+  const writing = deferred<void>();
+  vi.spyOn(window, "confirm").mockReturnValue(true);
+  vi.mocked(listVrmModels).mockResolvedValue([builtin, aki]);
+  saveRuntime.mockReturnValueOnce(writing.promise);
+  await render("model");
+  await click("VRM");
+  await act(async () => modelRow(aki.id).click());
+  await act(async () => save().click());
+  expect(saveRuntime).toHaveBeenCalledExactlyOnceWith({ vrmModel: aki.id });
+  expect(save().disabled).toBe(true);
+  const remove = host.querySelector<HTMLButtonElement>('[aria-label="settings.model.vrm.delete"]')!;
+  expect(remove.disabled).toBe(true);
+  await act(async () => remove.click());
+  await act(async () => writing.resolve());
+  expect(deleteVrmModel).not.toHaveBeenCalled();
+  expect(remove.disabled).toBe(false);
+  expect(modelRow(aki.id).getAttribute("aria-pressed")).toBe("true");
+});
+
+it("restores format selection and allows retry after a failed VRM deletion", async () => {
+  vi.spyOn(window, "confirm").mockReturnValue(true);
+  vi.mocked(listVrmModels).mockResolvedValue([builtin, aki]);
+  vi.mocked(deleteVrmModel).mockRejectedValueOnce(new Error("Delete failed"));
+  await render("model", builtin.id);
+  await act(async () => modelRow(aki.id).click());
+  const remove = host.querySelector<HTMLButtonElement>('[aria-label="settings.model.vrm.delete"]')!;
+  await act(async () => remove.click());
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain("Delete failed");
+  expect(button("Live2D").disabled).toBe(false);
+  expect(save().disabled).toBe(false);
+  expect(modelRow(aki.id).getAttribute("aria-pressed")).toBe("true");
+  await act(async () => remove.click());
+  expect(deleteVrmModel).toHaveBeenCalledTimes(2);
+  expect(modelRow(builtin.id).getAttribute("aria-pressed")).toBe("true");
+  await act(async () => save().click());
+  expect(saveRuntime).not.toHaveBeenCalled();
+});
+
+it("still lets Live2D supersede an import in flight", async () => {
+  const importing = deferred<typeof aki>();
+  vi.mocked(importVrmModel).mockReturnValueOnce(importing.promise);
+  await render("model");
+  await click("VRM");
+  await click("settings.model.vrm.import");
+  expect(save().disabled).toBe(true);
+  await click("Live2D");
+  await act(async () => importing.resolve(aki));
+  expect(button("Live2D").getAttribute("aria-pressed")).toBe("true");
+  expect(save().disabled).toBe(false);
+  await act(async () => save().click());
+  expect(saveRuntime).not.toHaveBeenCalled();
+});
