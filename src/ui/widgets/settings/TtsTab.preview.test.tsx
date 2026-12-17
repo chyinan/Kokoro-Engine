@@ -10,6 +10,10 @@ import { getLatestTtsRequestId, type TtsSystemConfig } from "@/lib/kokoro-bridge
 import TtsTab from "./TtsTab";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+vi.mock("@/lib/kokoro-bridge", async importOriginal => ({
+    ...await importOriginal<typeof import("@/lib/kokoro-bridge")>(),
+    getAlignmentStatus: async () => "missing",
+}));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
 vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 

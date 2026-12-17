@@ -29,6 +29,7 @@ export function usesShortTtsVoiceId(providerId: string, ttsConfig?: TtsSystemCon
 
 function usesShortVoiceIds(providerType?: string): boolean {
     return providerType === "edge_tts"
+        || providerType === "headtts"
         || providerType === "openai"
         || providerType === "openai_realtime";
 }
@@ -68,6 +69,7 @@ function getDefaultTtsVoice(
     if (providerId === "browser") return "";
 
     const provider = getProviderConfig(providerId, ttsConfig);
+    if (provider?.provider_type === "headtts") return provider.default_voice || "af_bella";
     if (provider?.provider_type === "openai" || provider?.provider_type === "openai_realtime") {
         const defaultVoice = provider.default_voice || (provider.provider_type === "openai_realtime" ? "marin" : "alloy");
         const normalizedVoice = stripTtsProviderVoiceId(providerId, defaultVoice);

@@ -1,7 +1,23 @@
 import { MToonMaterial, VRMExpressionMaterialColorBind, type VRM } from "@pixiv/three-vrm";
 import { Box3, Color, Group, Mesh, MeshStandardMaterial, Scene, Vector3, type WebGLRenderer } from "three";
 import { expect, it } from "vitest";
-import { createVrmLighting } from "./vrm-lighting";
+import { createVrmLighting, tuneKokoroLace } from "./vrm-lighting";
+
+it("restores cloth reflectance before lighting without altering the jacket or emitting light", () => {
+  const body = new MToonMaterial();
+  body.name = "F00_000_00_Body_00_SKIN";
+  const jacket = new MToonMaterial();
+  jacket.name = "F00_006_01_Tops_01_CLOTH";
+  const original = jacket.fragmentShader;
+  const emission = body.emissive.clone();
+  tuneKokoroLace({ materials: [body, jacket] });
+  expect(body.fragmentShader).toContain("material.diffuseColor += thread");
+  expect(body.fragmentShader).toContain("material.shadeColor += thread");
+  expect(body.emissive).toEqual(emission);
+  expect(jacket.fragmentShader).toBe(original);
+  body.dispose();
+  jacket.dispose();
+});
 
 function surface(name: string) {
   const material = new MToonMaterial();

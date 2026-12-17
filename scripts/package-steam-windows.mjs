@@ -5,32 +5,35 @@ import {
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-const hiyori = "live2d/hiyori";
-const modelName = "hiyori_pro_t11.model3.json";
 const repository = fileURLToPath(new URL("../", import.meta.url));
 
 // Cargo's build directory layout varies by toolchain. Only the executable
 // comes from release/. Read fresh resources from their declared source paths.
 function steamFiles(release, root) {
-  const model = path.join(root, "public", hiyori, modelName);
-  const refs = JSON.parse(readFileSync(model, "utf8")).FileReferences;
-  const modelFiles = [
-    modelName, "NOTICE.md", refs.Moc, refs.Physics, refs.Pose, refs.DisplayInfo,
-    ...refs.Textures, ...Object.values(refs.Motions).flat().map(motion => motion.File),
-  ];
   return [
     [release, "tauri-appkokoro-engine.exe"],
     [path.join(root, "src-tauri"), "onnxruntime.dll"],
     [root, "LICENSE"],
+    [path.join(root, "src-tauri/resources"), "EULA.txt"],
+    ...["NOTICE.md", "runtime-licenses.txt"].map(file => [
+      path.join(root, "src-tauri/resources"), path.join("licenses/avatars", file),
+    ]),
+    [path.join(root, "src-tauri/resources"), "vrm/NOTICE.md", "licenses/vrm/NOTICE.md"],
+    // build.rs verifies these two files in the project cache, even with a
+    // separate CARGO_TARGET_DIR. Ignore any leftovers beside the executable.
+    ...["model_quantized.onnx", "tokenizer.json"].map(file => [
+      path.join(root, "src-tauri/target/moderation/semantic"), file, path.join("moderation", file),
+    ]),
+    ...["LICENSE", "NOTICE"].map(file => [
+      path.join(root, "src-tauri/resources"), path.join("licenses/content-safety-guard-small", file),
+    ]),
+    ...["LICENSE", "NOTICE", "THIRD_PARTY_LICENSES/open_nsfw-BSD-2-Clause.txt",
+      "THIRD_PARTY_LICENSES/opennsfw-standalone-MIT.txt",
+    ].map(file => [path.join(root, "src-tauri/resources"), path.join("licenses/open-nsfw", file)]),
     ...["kokoro", "pico", "seren"].flatMap(id =>
       ["character.json", "cues.json", "LICENSE.md"].map(file => [root, path.join("characters", id, file)]),
     ),
-    ...modelFiles.map(file => {
-      if (path.isAbsolute(file) || file.split(/[\\/]/).includes("..")) {
-        throw new Error("Invalid Hiyori resource: " + file);
-      }
-      return [path.join(root, "public"), path.join(hiyori, file)];
-    }),
+    [root, "public/live2d/hiyori/NOTICE.md", "licenses/hiyori/NOTICE.md"],
   ];
 }
 
@@ -46,13 +49,13 @@ export function packageSteamWindows(targetDirectory, buildTarget = "", root = re
   }
   const staging = mkdtempSync(path.join(target, ".steam-windows-"));
   try {
-    for (const [directory, file] of steamFiles(release, root)) {
+    for (const [directory, file, destinationFile = file] of steamFiles(release, root)) {
       const source = path.join(directory, file);
       const info = statSync(source);
       if (path.relative(source, realpathSync(source)) || !info.isFile() || !info.size) {
         throw new Error("Invalid Steam runtime file: " + source);
       }
-      const output = path.join(staging, file);
+      const output = path.join(staging, destinationFile);
       mkdirSync(path.dirname(output), { recursive: true });
       copyFileSync(source, output);
     }

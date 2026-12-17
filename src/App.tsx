@@ -8,6 +8,7 @@ import { useModBackup } from "./ui/mods/useModBackup";
 import { parseMcpJson } from "./lib/mcp-server-config";
 import { chatApplication, submitChat } from "./lib/chat/application";
 import { createImageEventHandlers } from "./lib/chat/image-events";
+import { moderationCode, moderationMessage, type ModerationCode } from "./lib/moderation";
 import { createEventSubscriptions } from "./lib/event-subscriptions";
 import { pickBackgroundImages } from "./lib/background-images";
 import { parseCharacterCard } from "./lib/character-card-parser";
@@ -88,11 +89,14 @@ import {
 import { convertFileSrc } from "@tauri-apps/api/core";
 import {
   onImageGenDone,
+  onChatImageGenError,
   unloadMod,
   loadMod,
   installMod,
   listLive2dModels,
   getTtsConfig,
+  listTtsProviders,
+  listTtsVoices,
   prepareCharacterActivation,
   commitCharacterActivation,
   getCommittedCharacterRuntime,
@@ -124,8 +128,6 @@ import {
   getSttConfig,
   listMcpServers,
   listMods,
-  listTtsProviders,
-  listTtsVoices,
   // Actions
   fetchModels,
   listAnthropicModels,
@@ -181,8 +183,6 @@ import {
   type ModManifest,
   type McpServerConfig,
   type McpServerStatus,
-  type ProviderStatus,
-  type VoiceProfile,
   type GptSovitsModels,
   type MemoryRecord,
   type TelegramStatus,
@@ -285,8 +285,6 @@ function App() {
   // Lists
   const [mcpServers, setMcpServers] = useState<McpServerStatus[]>([]);
   const [modList, setModList] = useState<ModManifest[]>([]);
-  const [ttsProviders, setTtsProviders] = useState<ProviderStatus[]>([]);
-  const [ttsVoices, setTtsVoices] = useState<VoiceProfile[]>([]);
 
   // Character list for mod settings
   const [characters, setCharacters] = useState<CharacterRecord[]>([]);
@@ -662,7 +660,24 @@ function App() {
   const layout = useHomeLayout({
     displayMode, customModelPath, vrmModel, backgroundLight, runtimeReady, gazeTracking, renderFps, onboardingOpen: onboarding.open,
   });
-  const memoryModelDialog = useMemoryModelDownload(onboarding.open && onboarding.overlay.draft.step === "chat");
+  const memoryModelDialog = useMemoryModelDownload(
+    (onboarding.open && onboarding.overlay.draft.step === "chat") || (settingsOpen && activeSettingsTab === "memory"),
+  );
+  // The built-in settings editor owns its speech lists. Only a replacement
+  // settings component needs the host to supply them.
+  const [modSpeech, setModSpeech] = useState<{
+    ttsProviders: Awaited<ReturnType<typeof listTtsProviders>>;
+    ttsVoices: Awaited<ReturnType<typeof listTtsVoices>>;
+  }>({ ttsProviders: [], ttsVoices: [] });
+  const modSettingsOpen = settingsOpen && registry.isModComponent("SettingsPanel");
+  useEffect(() => {
+    if (!modSettingsOpen) return;
+    let current = true;
+    void Promise.all([listTtsProviders(), listTtsVoices()])
+      .then(([ttsProviders, ttsVoices]) => { if (current) setModSpeech({ ttsProviders, ttsVoices }); })
+      .catch(() => console.warn("[App] Could not load Mod speech settings"));
+    return () => { current = false; };
+  }, [modSettingsOpen, ttsConfig]);
   const authorizationDialog = useQQAuthorization(applyBotConfig);
 
   useEffect(() => {
@@ -693,40 +708,31 @@ function App() {
       .then(cfg => setRenderFps(current => current ?? cfg.render_fps))
       .catch(err => console.error("[App] Failed to load pet config:", err));
 
-    // Fetch initial data for settings
-    // Fetch initial data — split into fast (configs) and slow (scans) batches
-    // so core settings reach the mod iframe faster.
-    Promise.all([
-      getTtsConfig(),
-      getLlmConfig(),
-      getSttConfig(),
-      getVisionConfig(),
-      getImageGenConfig(),
-      listMcpServers(),
-      listMods(),
-      getProactiveEnabled(),
-      getTelegramStatus(),
-      getBotConfig(),
-      getBotStatus(),
-      getAutoBackupConfig(),
-    ]).then(([tts, llm, stt, vision, imageGen, mcp, mods, proactive, telegramStatus, botConfig, botStatus, autoBackup]) => {
-      setTtsConfig(tts);
+    // Deliver each domain independently. A slow integration must not hold up first chat.
+    let active = true;
+    function load<T>(domain: string, read: () => Promise<T>, apply: (value: T) => void) {
+      void read().then(value => { if (active) apply(value); })
+        .catch(() => console.warn("[App] Could not load", domain));
+    }
+    load("llm", getLlmConfig, llm => {
       setLlmConfig(llm);
-      const activeProvider = llm.providers.find((provider) => provider.id === llm.active_provider) ?? llm.providers[0];
-      if (activeProvider) onboarding.setProviderSetup(providerToSetup(activeProvider));
-      setSttConfig(stt);
-      setVisionConfig(vision);
-      // A duplicate startup read must not replace a config already in use.
-      setImageGenConfig(current => current ?? imageGen);
-      setMcpServers(mcp);
-      setModList(mods);
-      setProactiveEnabledState(proactive);
-      writeBooleanSetting(APP_SETTING_KEYS.proactiveEnabled, proactive);
-      setTelegramStatus(telegramStatus);
-      applyBotConfig(botConfig);
-      setBotStatus(botStatus);
-      backup.setAutoBackupConfig(autoBackup);
-    }).catch(err => console.error("[App] Failed to fetch initial configs:", err));
+      const provider = llm.providers.find(item => item.id === llm.active_provider) ?? llm.providers[0];
+      if (provider) onboarding.setProviderSetup(providerToSetup(provider));
+    });
+    load("tts", getTtsConfig, setTtsConfig);
+    load("stt", getSttConfig, setSttConfig);
+    load("vision", getVisionConfig, setVisionConfig);
+    load("images", getImageGenConfig, config => setImageGenConfig(current => current ?? config));
+    load("mcp", listMcpServers, setMcpServers);
+    load("mods", listMods, setModList);
+    load("proactive", getProactiveEnabled, value => {
+      setProactiveEnabledState(value);
+      writeBooleanSetting(APP_SETTING_KEYS.proactiveEnabled, value);
+    });
+    load("telegram", getTelegramStatus, setTelegramStatus);
+    load("bot config", getBotConfig, applyBotConfig);
+    load("bot status", getBotStatus, setBotStatus);
+    load("backup", getAutoBackupConfig, backup.setAutoBackupConfig);
 
     // User language is application-wide. Character response language is
     // restored by the committed activation runtime below.
@@ -747,13 +753,6 @@ function App() {
         .then(models => setAvailableModels(models))
         .catch(err => console.error("[App] Failed to list Live2D models:", err));
     }
-    listTtsProviders()
-      .then(prov => setTtsProviders(prov))
-      .catch(err => console.error("[App] Failed to list TTS providers:", err));
-    listTtsVoices()
-      .then(voices => setTtsVoices(voices))
-      .catch(err => console.error("[App] Failed to list TTS voices:", err));
-
     // Backend committed runtime is authoritative for startup and window recreation.
     userProfileHydration.finally(async () => {
       try {
@@ -779,8 +778,20 @@ function App() {
       }
     });
 
-    return () => ttsService.cleanup();
+    return () => { active = false; ttsService.cleanup(); };
   }, []);
+
+  const [contentNotice, setContentNotice] = useState<ModerationCode | null>(null);
+  const reportActionFailure = useCallback((label: string, error: unknown) => {
+    const code = moderationCode(error);
+    if (code) setContentNotice(code);
+    else console.error(label, error);
+  }, []);
+  useEffect(() => {
+    if (!contentNotice) return;
+    const timer = window.setTimeout(() => setContentNotice(null), 5000);
+    return () => window.clearTimeout(timer);
+  }, [contentNotice]);
 
   useEffect(() => {
     const subscriptions = createEventSubscriptions();
@@ -789,13 +800,14 @@ function App() {
       generate: generateImage,
       showImage: result => setGeneratedImage(convertFileSrc(result.image_url)),
       selectGeneratedBackground: () => bgSlideshow.setConfig({ mode: "generated" }),
-      onError: error => console.error("[App] chat-imagegen generation failed:", error),
+      onError: error => reportActionFailure("[App] chat-imagegen generation failed:", error),
     });
     subscriptions.listen(onImageGenDone, imageEvents.onImageDone);
+    if (distribution.restrictExplicitContent) subscriptions.listen(onChatImageGenError, imageEvents.onImageError);
     subscriptions.listen(onChatImageGen, imageEvents.onBackgroundRequested);
 
     return subscriptions.dispose;
-  }, []);
+  }, [reportActionFailure]);
 
   useModEvents();
 
@@ -941,7 +953,7 @@ function App() {
               client_request_id: clientRequestId,
             });
         } catch (err) {
-          console.error("[App] Mod send_message failed:", err);
+          reportActionFailure("[App] Mod send_message failed:", err);
         }
       })();
     }
@@ -952,7 +964,8 @@ function App() {
       if (target) handleCustomModelChange(target.path);
     }
     if (detail.action === 'set_persona' && detail.data?.persona) {
-      void updateActiveCharacterRuntime({ persona: detail.data.persona }).catch(console.error);
+      void updateActiveCharacterRuntime({ persona: detail.data.persona })
+        .catch(error => reportActionFailure("[App] Persona update failed:", error));
     }
     if (detail.action === 'set_language' && detail.data?.language) {
       void updateActiveCharacterRuntime({ responseLanguage: detail.data.language }).catch(console.error);
@@ -966,11 +979,6 @@ function App() {
       const config = detail.data.config as TtsSystemConfig;
       setTtsConfig(config);
       saveTtsConfig(config).then(() => {
-        // Refresh providers & voices after save
-        Promise.all([listTtsProviders(), listTtsVoices()]).then(([p, v]) => {
-          setTtsProviders(p);
-          setTtsVoices(v);
-        }).catch(err => console.error("[App] Failed to refresh TTS lists:", err));
         const provider = config.providers.find((candidate) => candidate.id === config.default_provider) ?? null;
         return updateActiveCharacterRuntime({
           tts: {
@@ -1171,7 +1179,7 @@ function App() {
         voice: readStringSetting(APP_SETTING_KEYS.ttsVoice, "") || undefined,
         speed: readNumberSetting(APP_SETTING_KEYS.ttsSpeed, 1.0),
         pitch: readNumberSetting(APP_SETTING_KEYS.ttsPitch, 1.0),
-      }).catch(err => console.error('[App] TTS test failed:', err));
+      }).catch(err => reportActionFailure('[App] TTS test failed:', err));
     }
     if (detail.action === 'set_tts_playback' && detail.data) {
       const { speed, pitch, voice, provider } = detail.data;
@@ -1281,7 +1289,7 @@ function App() {
         .then(() => {
           if (detail.data?.tier) return updateMemoryTier(characterId, id, detail.data.tier);
         })
-        .catch(err => console.error('[App] Memory update failed:', err));
+        .catch(err => reportActionFailure('[App] Memory update failed:', err));
     }
     if (detail.action === 'delete_memory' && detail.data?.id !== undefined) {
       const characterId = activeCharacterId.trim();
@@ -1299,7 +1307,7 @@ function App() {
     if (detail.action === 'test_image_gen') {
       generateImage("A cute chibi anime character, white background, high quality", detail.data?.providerId)
         .then(result => console.log('[App] Image generation test completed:', result.image_url))
-        .catch(err => console.error('[App] Image generation test failed:', err));
+        .catch(err => reportActionFailure('[App] Image generation test failed:', err));
     }
 
     // ── Vision Actions ─────────────────────────────
@@ -1383,12 +1391,16 @@ function App() {
 
     // ── User Profile Actions ───────────────────────
     if (detail.action === 'set_user_name' && detail.data?.name) {
-      writeStringSetting(APP_SETTING_KEYS.userName, detail.data.name);
-      setUserName(detail.data.name).catch(console.error);
+      const { name } = detail.data;
+      setUserName(name)
+        .then(() => writeStringSetting(APP_SETTING_KEYS.userName, name))
+        .catch(error => reportActionFailure("[App] User name update failed:", error));
     }
     if (detail.action === 'set_user_persona' && detail.data?.persona) {
-      writeStringSetting(APP_SETTING_KEYS.userPersona, detail.data.persona);
-      setUserPersona(detail.data.persona).catch(console.error);
+      const { persona } = detail.data;
+      setUserPersona(persona)
+        .then(() => writeStringSetting(APP_SETTING_KEYS.userPersona, persona))
+        .catch(error => reportActionFailure("[App] User persona update failed:", error));
     }
 
     // ── Character Actions ─────────────────────────
@@ -1420,7 +1432,7 @@ function App() {
     }
     if (detail.action === 'import_character') {
       void importCharacterFromFile().catch((error) => {
-        setCharacterImportError(getKokoroErrorMessage(error));
+        setCharacterImportError(moderationMessage(error, t) ?? getKokoroErrorMessage(error));
         console.error("[App] import character failed:", error);
       });
     }
@@ -1626,6 +1638,12 @@ function App() {
         onDismiss={() => setRecommendedCapabilities(null)}
       />
 
+      {contentNotice && (
+        <div role="alert" className="pointer-events-none fixed top-14 left-1/2 z-[160] max-w-md -translate-x-1/2 rounded-lg bg-slate-900/95 px-4 py-3 text-sm text-white shadow-lg">
+          {t(`chat.errors.${contentNotice}`)}
+        </div>
+      )}
+
       {/* Floating settings gear — top-right corner */}
       <WindowTitleBar />
 
@@ -1654,6 +1672,7 @@ function App() {
         const isMod = registry.isModComponent("SettingsPanel");
         const component = (
             <SettingsComponent
+            {...(isMod ? modSpeech : { onInstallMemoryModel: memoryModelDialog.installOptional })}
             isOpen={settingsOpen}
             onClose={closeSettings}
             activeTab={activeSettingsTab}
@@ -1666,6 +1685,7 @@ function App() {
               removeImage: bgSlideshow.removeImage,
               clearImages: bgSlideshow.clearImages,
               imageCount: bgSlideshow.imageCount,
+              imagesLoaded: bgSlideshow.imagesLoaded,
             }}
             displayMode={displayMode}
             onDisplayModeChange={handleDisplayModeChange}
@@ -1693,8 +1713,6 @@ function App() {
             backupStatus={backup.backupStatus}
             mcpServers={mcpServers}
             modList={modList}
-            ttsProviders={ttsProviders}
-            ttsVoices={ttsVoices}
             // Dynamic State
             fetchedLlmModels={fetchedLlmModels}
             scannedTtsModels={scannedTtsModels}
@@ -1756,6 +1774,7 @@ function App() {
       {onboarding.open && (
         <OnboardingOverlay
           {...onboarding.overlay}
+          onInstallMemoryModel={memoryModelDialog.installOptional}
           characters={characters.map<OnboardingCharacter>((character) => ({
             id: character.id,
             name: character.name,

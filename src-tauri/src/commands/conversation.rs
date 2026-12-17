@@ -357,6 +357,7 @@ pub async fn rename_conversation(
     state: State<'_, AIOrchestrator>,
 ) -> Result<(), KokoroError> {
     let _operation = crate::ipc::admit_in(&state.lifecycle, "conversation", "rename_conversation")?;
+    crate::moderation::check_text(&request.title)?;
     sqlx::query("UPDATE conversations SET title = ? WHERE id = ?")
         .bind(&request.title)
         .bind(&request.id)
@@ -385,6 +386,12 @@ async fn update_conversation_state_inner(
     request: UpdateConversationStateRequest,
     db: &sqlx::SqlitePool,
 ) -> Result<(), KokoroError> {
+    for text in [request.topic.as_deref(), request.pinned_state.as_deref()]
+        .into_iter()
+        .flatten()
+    {
+        crate::moderation::check_text(text)?;
+    }
     // Resolve omitted fields at write time so simultaneous patches compose.
     let result = sqlx::query(
         "UPDATE conversations SET topic = COALESCE(?, topic),
@@ -515,6 +522,8 @@ pub async fn edit_conversation_message_inner(
     if role == "user" {
         crate::chat::persistence::validate_user_input(&request.new_content)?;
     }
+    // Only the proposed replacement is new input, including assistant edits.
+    crate::moderation::check_text(&request.new_content)?;
 
     let message_update = sqlx::query(
         "UPDATE conversation_messages SET content = ? WHERE id = ? AND conversation_id = ?",
@@ -660,6 +669,59 @@ mod tests {
         .unwrap();
 
         pool
+    }
+
+    #[tokio::test]
+    async fn review_message_edits_before_modifying_the_row_or_active_history() {
+        let pool = setup_test_db().await;
+        sqlx::query("INSERT INTO conversations (id, character_id, title, created_at, updated_at) VALUES ('current', 'owner', 'Current', 'then', 'then')")
+            .execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO conversation_messages (conversation_id, role, content, created_at) VALUES ('current', 'user', 'user text', 'then'), ('current', 'assistant', 'assistant text', 'then')")
+            .execute(&pool).await.unwrap();
+        let history = Mutex::new(VecDeque::new());
+        let active = Mutex::new(Some("current".into()));
+        let lock = switch_lock();
+        let generation = AtomicU64::new(1);
+        let marked = "KOKORO_MODERATION_TEST_BLOCK";
+        for (id, visible_index) in [(Some(1), None), (None, Some(1))] {
+            let result = edit_conversation_message_inner(
+                EditConversationMessageRequest {
+                    conversation_id: Some("current".into()),
+                    conversation_generation: Some(1),
+                    message_id: id,
+                    visible_index,
+                    new_content: marked.into(),
+                },
+                &pool,
+                &history,
+                &active,
+                2000,
+                &lock,
+                &generation,
+            )
+            .await;
+            if cfg!(feature = "steam") {
+                assert!(matches!(result, Err(KokoroError::ContentBlocked(_))));
+            } else {
+                assert_eq!(result.unwrap().updated_content, marked);
+            }
+        }
+        let messages: Vec<String> =
+            sqlx::query_scalar("SELECT content FROM conversation_messages ORDER BY id")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        if cfg!(feature = "steam") {
+            assert_eq!(messages, ["user text", "assistant text"]);
+            let stamp: String = sqlx::query_scalar("SELECT updated_at FROM conversations")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            assert_eq!(stamp, "then");
+            assert!(history.lock().await.is_empty());
+        } else {
+            assert_eq!(messages, [marked, marked]);
+        }
     }
 
     #[tokio::test]

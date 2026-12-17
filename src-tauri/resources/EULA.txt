@@ -1,0 +1,15 @@
+Kokoro Engine · 最终用户许可协议 / End User License Agreement · 1.0
+
+确定即表示同意以下条款并继续。取消或关闭将退出。接受记录仅保存在本机。
+
+1. Kokoro 自有代码适用 MIT 许可。第三方代码、角色与模型各自适用原许可，以下限制仅适用于受相应许可保护的部分。
+2. Live2D Inc. 保留 Cubism Core 及 Framework 的权利。仅可随本应用使用所附运行组件。未经许可，不得单独提取、复制、公开、修改、再分发、转授权、逆向工程或移除权利标识。法律强制允许及权利人另行授权的情形除外。
+3. 尊重模型使用条件。不得改动 Hiyori 的设计、单独分发其素材，或让其表现色情、暴力、侮辱、歧视、煽动犯罪、猎奇、政治或宗教主张。不得将内置 VRoid 样本标为 CC0、用于角色制作服务或违规收费再分发。请仅使用有权使用的内容。
+4. 启用外部服务时，所选服务商可能收到对话、图片或语音。请遵守其条款。组件及角色许可见安装资源中的 licenses/avatars/NOTICE.md 和 licenses/vrm/NOTICE.md。
+
+Select OK to agree and continue. Cancel or close to exit. Acceptance is recorded locally.
+
+1. Kokoro's own code remains under MIT. Third-party code and models retain their respective licenses. Restrictions apply only to the corresponding protected components.
+2. Live2D Inc. retains its rights in Cubism Core and Framework. Use the supplied runtime only with this app. Separate extraction, copying, disclosure, modification, redistribution, sublicensing, reverse engineering and removal of rights notices are prohibited except where authorized by the rights holder or mandatory law.
+3. Respect model terms. Preserve Hiyori's design. Do not redistribute her assets separately or use her for sexual, violent, insulting, discriminatory, criminally provocative, grotesque, political or religious advocacy content. Do not mark the bundled VRoid sample CC0, use it in character creation services or redistribute it for payment contrary to its terms. Use only authorized content.
+4. Enabled external providers may receive chats, images or audio. Follow their terms. See licenses/avatars/NOTICE.md and licenses/vrm/NOTICE.md in the application resources.

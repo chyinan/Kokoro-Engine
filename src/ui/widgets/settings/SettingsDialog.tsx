@@ -15,7 +15,7 @@ import { SETTINGS_GROUPS, type SettingsTabId } from "./settings-groups";
 const tabIcons = {
     persona: User, model: PersonStanding, tts: Volume2, stt: Mic, bg: Image, imagegen: Sparkles,
     vision: Eye, memory: Brain, mcp: Server, mods: Package, bot: Bot, api: Key,
-    jailbreak: Shield, pet: Ghost, backup: HardDrive, about: Info,
+    privacy: Shield, jailbreak: Shield, pet: Ghost, backup: HardDrive, about: Info,
 } satisfies Record<SettingsTabId, typeof Key>;
 
 const APP_LANGUAGE_OPTIONS = [

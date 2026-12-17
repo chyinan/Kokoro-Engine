@@ -129,6 +129,8 @@ pub fn is_vision_context_message(message: &Message) -> bool {
 pub fn is_memory_candidate_message(message: &Message) -> bool {
     !is_vision_context_message(message)
         && !is_unfinished_draft(message)
+        && !crate::moderation::is_blocked(&message.role)
+        && !crate::moderation::is_blocked(&message.content)
         && message
             .metadata
             .as_ref()
@@ -139,6 +141,24 @@ pub fn is_memory_candidate_message(message: &Message) -> bool {
 
 pub fn is_summary_candidate_message(message: &Message) -> bool {
     is_memory_candidate_message(message)
+}
+
+/// Keep independent turns separate for policy checks. Joining them first can
+/// turn a factual question and an unrelated writing request into one request.
+pub(crate) fn memory_transcript<'a>(
+    candidates: impl IntoIterator<Item = &'a Message>,
+    target_language: Option<&str>,
+) -> Option<String> {
+    if target_language.is_some_and(crate::moderation::is_blocked) {
+        return None;
+    }
+    Some(
+        candidates
+            .into_iter()
+            .map(|message| format!("{}: {}", message.role, message.content))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
 }
 
 fn is_unfinished_draft(message: &Message) -> bool {
@@ -161,10 +181,29 @@ fn should_include_message_for_llm_history(
         .and_then(|value| value.as_str());
 
     if is_unfinished_draft(message)
+        || crate::moderation::is_blocked(&message.content)
         || matches!(
             technical_type,
             Some("translation_instruction") | Some("invalid_failure_event")
         )
+    {
+        return false;
+    }
+
+    // These fields also leave the app via history_message_to_llm_chat_message.
+    if crate::distribution::RESTRICT_EXPLICIT_CONTENT
+        && matches!(message.role.as_str(), "assistant" | "tool")
+        && message.metadata.as_ref().is_some_and(|metadata| {
+            [
+                "tool_calls",
+                "tool_call_id",
+                "reasoning_content",
+                "provider_data",
+            ]
+            .iter()
+            .filter_map(|key| metadata.get(*key))
+            .any(|field| crate::moderation::check_json(field).is_err())
+        })
     {
         return false;
     }
@@ -659,7 +698,10 @@ impl AIOrchestrator {
         summary_language: String,
         scope: Option<Arc<crate::chat::ownership::MemoryWriteScope>>,
     ) {
-        if *self.context_strategy.lock().await != "summary" || !self.is_memory_enabled() {
+        if *self.context_strategy.lock().await != "summary"
+            || !self.is_memory_enabled()
+            || crate::moderation::is_blocked(&summary_language)
+        {
             return;
         }
         let scope = scope.unwrap_or_else(|| {
@@ -672,7 +714,6 @@ impl AIOrchestrator {
         });
         let conversation_id = target.conversation_id.clone();
         let memory_manager = self.memory_manager.clone();
-        let summary_db = self.db.clone();
         let cid = target.character_id.clone();
         let tasks = self.chat_memory_work();
         let _ = tasks.spawn_durable("conversation summary", async move {
@@ -718,34 +759,16 @@ impl AIOrchestrator {
                     provider.chat(vec![user_text_message(prompt)], None),
                 ),
             ).await;
-            let Some(_commit_guard) = scope.admit().await else {
-                // Clear a running row after cancellation/revocation so it cannot
-                // block a future summary.
-                let _ = sqlx::query(
-                    "DELETE FROM conversation_summaries WHERE id=? AND status='running'",
-                )
-                .bind(task.record_id)
-                .execute(&summary_db)
+            let result = match summary.as_ref() {
+                Some(Ok(Ok(text))) if !text.trim().is_empty() => Ok(text.trim()),
+                Some(Ok(Ok(_))) => Err("summary provider returned empty output".to_owned()),
+                Some(Ok(Err(error))) => Err(error.to_string()),
+                Some(Err(_)) => Err("conversation summary provider timed out".to_owned()),
+                None => Err("conversation summary cancelled".to_owned()),
+            };
+            let written = memory_manager
+                .finish_conversation_summary(task.record_id, result, Some(&scope))
                 .await;
-                return;
-            };
-            let Some(summary) = summary else {
-                return;
-            };
-            let written = match summary {
-                Ok(Ok(text)) if !text.trim().is_empty() => {
-                    memory_manager.complete_conversation_summary(task.record_id, text.trim()).await
-                }
-                Ok(Ok(_)) => memory_manager
-                    .fail_conversation_summary(task.record_id, "summary provider returned empty output")
-                    .await,
-                Ok(Err(error)) => memory_manager
-                    .fail_conversation_summary(task.record_id, &error.to_string())
-                    .await,
-                Err(_) => memory_manager
-                    .fail_conversation_summary(task.record_id, "conversation summary provider timed out")
-                    .await,
-            };
             if let Err(error) = written {
                 tracing::error!(target: "context", "Failed to persist summary for '{conversation_id}': {error}");
             }
@@ -1072,6 +1095,162 @@ mod tests {
             assert_eq!(system.content.contains("Community prefix for Ada"), !steam);
             assert_eq!(system.content.contains("<content_policy>"), steam);
             assert_eq!(system.content.contains("explicit sexual content"), steam);
+        }
+    }
+
+    #[tokio::test]
+    async fn historical_content_is_filtered_only_when_building_steam_prompts() {
+        let entry = Message {
+            role: "assistant".into(),
+            content: "KOKORO_MODERATION_TEST_BLOCK".into(),
+            metadata: None,
+        };
+        let included = !cfg!(feature = "steam");
+        assert_eq!(is_memory_candidate_message(&entry), included);
+        assert_eq!(is_summary_candidate_message(&entry), included);
+        let state = setup_test_orchestrator().await;
+        state.set_memory_enabled(false).await;
+        state.push_history_message(entry.clone()).await;
+        let (prompt, _) = state
+            .compose_prompt("hello", false, None, true, "default")
+            .await
+            .unwrap();
+        assert_eq!(
+            prompt
+                .iter()
+                .any(|message| message.content == entry.content),
+            included
+        );
+        assert_eq!(
+            state.selection.history.lock().await.back().unwrap().content,
+            entry.content
+        );
+    }
+
+    #[tokio::test]
+    async fn independent_turns_survive_memory_extraction_and_session_summary() {
+        let state = setup_test_orchestrator().await;
+        let blocked = "KOKORO_MODERATION_TEST_BLOCK";
+        for content in [
+            "为什么平台要给成人内容加年龄限制？",
+            blocked,
+            "帮我写一份读书计划",
+        ] {
+            state
+                .push_history_message(Message {
+                    role: "user".into(),
+                    content: content.into(),
+                    metadata: None,
+                })
+                .await;
+        }
+        let recent = state.get_recent_history(20).await;
+        let transcript = memory_transcript(&recent, Some("中文")).unwrap();
+        assert!(transcript.contains("年龄限制"));
+        assert!(transcript.contains("读书计划"));
+        assert_eq!(transcript.contains(blocked), !cfg!(feature = "steam"));
+        assert_eq!(
+            memory_transcript(&recent, Some(blocked)).is_none(),
+            cfg!(feature = "steam")
+        );
+        let history = state.selection.history.lock().await;
+        assert_eq!(history.len(), 3);
+        let candidates = history
+            .iter()
+            .filter(|message| is_memory_candidate_message(message));
+        assert_eq!(memory_transcript(candidates, None), Some(transcript));
+    }
+
+    #[tokio::test]
+    async fn escaped_pinned_state_is_filtered_only_in_steam_prompts() {
+        let state = setup_test_orchestrator().await;
+        state.set_character_id("test_char".into()).await;
+        state.set_memory_enabled(false).await;
+        insert_test_conversation(&state, "pinned").await;
+        let pinned = r#"{"preference":"KOKORO_MODERATION_TEST_\u0042LOCK"}"#;
+        sqlx::query("UPDATE conversations SET topic='book club', pinned_state=? WHERE id='pinned'")
+            .bind(pinned)
+            .execute(&state.db)
+            .await
+            .unwrap();
+        *state.selection.current_conversation_id.lock().await = Some("pinned".into());
+        let (messages, _) = state
+            .compose_prompt("hello", false, None, false, "test_char")
+            .await
+            .unwrap();
+        assert!(messages
+            .iter()
+            .any(|message| message.content.contains("book club")));
+        assert_eq!(
+            messages
+                .iter()
+                .any(|message| message.content.contains(pinned)),
+            !cfg!(feature = "steam")
+        );
+        let stored: String =
+            sqlx::query_scalar("SELECT pinned_state FROM conversations WHERE id='pinned'")
+                .fetch_one(&state.db)
+                .await
+                .unwrap();
+        assert_eq!(stored, pinned);
+    }
+
+    #[tokio::test]
+    async fn historical_tool_calls_and_results_are_filtered_as_complete_exchanges() {
+        let state = setup_test_orchestrator().await;
+        state.set_memory_enabled(false).await;
+        let blocked = "KOKORO_MODERATION_TEST_BLOCK";
+        let calls = |argument: &str| Message {
+            role: "assistant".into(),
+            content: "tool request".into(),
+            metadata: Some(serde_json::json!({
+                "type": "assistant_tool_calls",
+                "tool_calls": [
+                    {"id":"one", "tool_name":"first", "arguments":"{}"},
+                    {"id":"two", "tool_name":"second", "arguments":argument}
+                ]
+            })),
+        };
+        let result = |id: &str, content: &str| Message {
+            role: "tool".into(),
+            content: content.into(),
+            metadata: Some(serde_json::json!({ "type":"tool_result", "tool_call_id":id })),
+        };
+        let history = vec![
+            calls("{}"),
+            result("one", "unused"),
+            result("two", blocked),
+            calls(&serde_json::json!({"query":blocked}).to_string()),
+            result("two", "hidden result"),
+            result("one", "sibling"),
+            calls("{}"),
+            result("two", "kept result"),
+            result("one", "kept sibling"),
+        ];
+        let snapshot = state.prompt_snapshot("default").await.unwrap();
+        let (messages, _) = state
+            .compose_chat_prompt(
+                "safe",
+                false,
+                None,
+                true,
+                "default",
+                None,
+                Some(history),
+                true,
+                &snapshot,
+            )
+            .await
+            .unwrap();
+        let kept: Vec<_> = messages
+            .iter()
+            .filter(|m| m.role != "system")
+            .map(|m| m.content.as_str())
+            .collect();
+        if cfg!(feature = "steam") {
+            assert_eq!(kept, ["tool request", "kept result", "kept sibling"]);
+        } else {
+            assert_eq!(kept.len(), 9);
         }
     }
 

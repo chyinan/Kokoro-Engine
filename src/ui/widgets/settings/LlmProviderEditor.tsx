@@ -1,11 +1,12 @@
 // pattern: Imperative Shell
 import { useEffect, useRef, useState } from "react";
+import { connectionHint, uniqueModels, validEndpoint } from "@/features/onboarding/connection-feedback";
 import { clsx } from "clsx";
 import { Check, RefreshCw } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { discoverProviderModels, providerToSetup } from "@/features/onboarding/provider-setup";
 import {
-  getCodexRuntimeStatus, getKokoroErrorMessage, getLlamaCppStatus, listAnthropicModels,
+  getCodexRuntimeStatus, getLlamaCppStatus, listAnthropicModels,
   listCodexRuntimeModels, type CodexRuntimeInfo, type LlmProviderConfig,
 } from "@/lib/kokoro-bridge";
 import { inputClasses, labelClasses } from "../../styles/settings-primitives";
@@ -132,16 +133,23 @@ export function LlmProviderEditor({ activeProvider, onChange: updateActiveProvid
   }, [activeProvider.id, activeProvider.provider_type, activeProvider.base_url, activeProvider.api_key]);
 
   async function handleFetchModels() {
+    if (activeProvider.provider_type !== "codex_runtime" && activeProvider.base_url?.trim() && !validEndpoint(activeProvider.base_url)) {
+      onError(t("connectionHelp.address"));
+      return;
+    }
     const request = ++discovery.current;
     setIsLoadingModels(true);
     onError(null);
     try {
       const result = await fetchProviderModels(activeProvider);
       if (request !== discovery.current) return;
-      setAvailableModels(result.models);
+      const choices = uniqueModels(result.models);
+      setAvailableModels(choices);
+      if (!choices.length && !result.updates) onError(t("connectionHelp.empty"));
       if (result.updates) updateActiveProvider(result.updates);
     } catch (error) {
-      if (request === discovery.current) onError(getKokoroErrorMessage(error));
+      const hint = connectionHint(error);
+      if (request === discovery.current) onError(hint ? t(`connectionHelp.${hint}`) : t("onboarding.workflow.errors.model_discovery"));
     } finally {
       if (request === discovery.current) setIsLoadingModels(false);
     }
@@ -188,6 +196,7 @@ export function LlmProviderEditor({ activeProvider, onChange: updateActiveProvid
         <div>
           <label className={labelClasses}>{t("settings.api.api_key")}</label>
           <input
+            autoComplete="off"
             type="password"
             value={activeProvider.api_key || ""}
             onChange={(e) => updateActiveProvider({ api_key: e.target.value })}

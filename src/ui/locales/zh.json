@@ -1,4 +1,21 @@
 {
+    "connectionHelp": {
+        "address": "请填写以 http:// 或 https:// 开头的服务地址，密钥请填在单独的输入框。",
+        "auth": "密钥未通过验证。请检查是否属于当前服务商，或重新生成密钥。",
+        "denied": "服务商拒绝访问。请检查账户和模型权限。",
+        "quota": "可用额度不足，请检查账户余额或配额。",
+        "rate": "请求过于频繁，请稍后再试。",
+        "model": "找不到接口或模型。请核对基础地址，并从列表选择可用模型。",
+        "timeout": "连接超时，请检查网络或等待本地模型加载后重试。",
+        "offline": "无法连接。请检查服务地址、端口和服务是否已启动。",
+        "server": "服务商暂时不可用，请稍后重试或切换服务商。",
+        "key": "请填写当前服务商的 API 密钥。",
+        "empty": "没有发现模型。请先安装或加载模型，也可以手动填写模型名。",
+        "pick": "选择或输入模型名称",
+        "memory": "安装语义记忆模型（可选，可直接聊天）",
+        "local": "本地服务需要先启动并加载模型。可点击“发现模型”检查连接。",
+        "preset": "选择预设可填入基础地址和示例模型。切换地址后请确认使用对应的密钥。"
+    },
   "characterCatalog": {
     "active": "当前角色",
     "eyebrow": "角色卡组",
@@ -111,7 +128,16 @@
     },
     "settings": {
         "title": "设置",
+        "privacy": {
+            "apply": "保存后生效。这里管理自动采集，手动录音和发送附件由你单独操作。",
+            "feedback": "遇到不当回复？",
+            "route": "第三方模型的输出可向对应服务商反馈。本地模型可停止使用或更换。涉嫌违法的内容可通过 Steam 举报。若 Kokoro 审核漏拦或误拦，可向项目反馈。链接仅打开页面，不附带对话。公开反馈请勿粘贴隐私、密钥或原始违规内容。",
+            "issue": "反馈应用问题（公开）",
+            "mods": "Steam 版使用独立模组目录，仅加载无需权限的主题和布局，不运行模组脚本或自定义网页。",
+            "importAvatar": "请在设置的模型页导入 VRM。"
+        },
         "tabs": {
+            "privacy": "隐私与反馈",
             "bg": "背景",
             "model": "模型",
             "imagegen": "绘图",
@@ -144,9 +170,9 @@
             "telegram": "Telegram 社群",
             "telegram_desc": "加入官方讨论群",
             "updates_title": "版本更新",
-            "sample_notice": "This content uses sample data owned and copyrighted by Live2D Inc.",
             "updates_desc": "检查 GitHub Releases，确认是否有新版本可用。",
             "steam_updates": "此版本由 Steam 管理更新。",
+            "steam_moderation": "本机通过语义匹配审核文本，流式回复整轮审核通过后才会显示。审核可能误判或漏判。根据你启用的功能，模型服务商可能收到对话、你选择分享的屏幕或相机画面，以及语音。",
             "model_credits": "原画 Kani Biimu · 建模 Live2D",
             "sample_terms": "Live2D 样本数据使用条款",
             "vrm_credits": "原模型 VRoid Project（pixiv Inc.） · Kokoro 精修",
@@ -310,6 +336,17 @@
             }
         },
         "tts": {
+            "alignment": {
+                "title": "中文口型对齐",
+                "checking": "检查中…",
+                "installed": "已安装",
+                "install": "一键安装",
+                "repair": "修复安装",
+                "retry": "重试",
+                "description": "可选组件，约 14.3 MB。直接从 GitHub 下载模型与词典，GPT-SoVITS 和本地 VITS 的中文 WAV 在本机对齐。",
+                "invalid": "文件不完整或校验失败。修复会保留旧目录。",
+                "failed": "检查或安装失败，请检查网络和目录权限。仍可使用实时口型。"
+            },
             "auto_speak": {
                 "label": "自动语音播放",
                 "desc": "使用选定的 TTS 服务朗读 AI 的回复"
@@ -349,6 +386,7 @@
             "fields": {
                 "api_key": "API 密钥",
                 "realtime_api_key_hint": "留空时使用环境变量 OPENAI_API_KEY。",
+                "headtts_hint": "需单独启动 HeadTTS REST 服务。默认英语音色，使用服务端提供的逐音素时间戳。其他语言请确认服务支持。",
                 "realtime_endpoint_hint": "此服务需要支持 Realtime WebSocket 的网关；仅支持 Speech API 的网关会报错且不会回退。",
                 "server_url": "服务器地址",
                 "base_url": "API 地址 (可选)",
@@ -1215,6 +1253,9 @@
         },
         "errors": {
             "history_turns_interleaved": "不同轮次的消息交错，从这里继续可能会删掉部分回复。",
+            "content_blocked": "此内容未通过本地审核。请调整措辞或更换图片。",
+            "image_moderation_unavailable": "图片审核暂时不可用。请改发纯文字或稍后再试。",
+            "text_moderation_unavailable": "本机文本审核组件加载失败。请重启应用后再试。",
             "image_too_large": "图片过大 (最大 5MB)",
             "only_images": "仅支持图片文件",
             "upload_failed": "图片上传失败",
@@ -1258,6 +1299,7 @@
             "newChat": "新对话",
             "delete": "删除对话",
             "rename": "重命名",
+            "rename_failed": "无法重命名此会话，请重试保存。",
             "loading": "正在加载对话记录…",
             "loadFailed": "加载对话记录失败。",
             "empty": "暂无对话记录",
@@ -1351,6 +1393,11 @@
     },
     "bot": {
         "title": "Bot 接入",
+        "action_error": {
+            "start": "无法启动此 Bot。",
+            "stop": "无法停止此 Bot，请重试。",
+            "shared_http_hint": "请检查 LINE 和 Webhook 共用的监听地址和端口，再重试。"
+        },
         "config_conflict": {
             "stale": "编辑期间 Bot 设置发生了变化。请刷新并检查你的修改，再重新保存。",
             "overlap": "草稿与已保存的设置修改了部分相同字段。你可以保留这些字段的已保存值，再检查其余修改。",

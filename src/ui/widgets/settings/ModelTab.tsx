@@ -8,7 +8,7 @@ import { labelClasses } from "../../styles/settings-primitives";
 import { Select } from "@/components/ui/select";
 import { distribution } from "@/lib/distribution";
 import { DEFAULT_VRM_MODEL_ID } from "@/lib/generated/ipc";
-import VrmModelPicker from "./VrmModelPicker";
+import VrmModelPicker, { type VrmMutation } from "./VrmModelPicker";
 import {
     importLive2dZip,
     importLive2dFolder,
@@ -92,7 +92,9 @@ export interface ModelTabProps {
     onVrmQualityChange?: (quality: VrmQuality) => void;
     savedVrmModel?: string | null;
     onVrmModelChange?: (id: string | null) => void;
-    onVrmBusyChange?: (busy: boolean) => void;
+    onVrmMutationChange?: (operation: VrmMutation | null) => void;
+    vrmDeletePending?: boolean;
+    settingsWritePending?: boolean;
     gazeTracking?: boolean;
     onGazeTrackingChange?: (enabled: boolean) => void;
     renderFps: number;
@@ -100,13 +102,19 @@ export interface ModelTabProps {
 }
 
 export default function ModelTab(props: ModelTabProps) {
-    const { vrmModel = null, onVrmModelChange, onVrmBusyChange, vrmQuality, onVrmQualityChange } = props;
+    const { vrmModel = null, onVrmModelChange, onVrmMutationChange, vrmQuality, onVrmQualityChange } = props;
     const { t } = useTranslation();
     const lastVrm = useRef<string | null>(null);
-    const showVrm = vrmModel !== null;
+    const [choosingVrm, setChoosingVrm] = useState(false);
+    const showVrm = choosingVrm || vrmModel !== null || !import.meta.env.KOKORO_HAS_HIYORI;
 
     const switchModelType = (vrm: boolean) => {
         if (vrm === showVrm) return;
+        if (vrm && !lastVrm.current && !import.meta.env.KOKORO_HAS_DEFAULT_VRM) {
+            setChoosingVrm(true);
+            return;
+        }
+        setChoosingVrm(false);
         if (!vrm) lastVrm.current = vrmModel;
         // The built-in ID is available even before an asynchronous library scan finishes.
         onVrmModelChange?.(vrm ? lastVrm.current ?? DEFAULT_VRM_MODEL_ID : null);
@@ -114,13 +122,14 @@ export default function ModelTab(props: ModelTabProps) {
 
     return (
         <div className="space-y-5">
-            {onVrmModelChange && (
+            {onVrmModelChange && import.meta.env.KOKORO_HAS_HIYORI && (
                 <div role="group" aria-label={t("settings.model.type")}
                     className="grid grid-cols-2 gap-1 rounded-lg border border-[var(--color-border)] bg-black/10 p-1">
                     {(["Live2D", "VRM"] as const).map(format => {
                         const active = showVrm === (format === "VRM");
                         return (
                             <button key={format} type="button" aria-pressed={active}
+                                disabled={props.vrmDeletePending}
                                 onClick={() => switchModelType(format === "VRM")}
                                 className={clsx(
                                     "rounded-md py-2 text-sm font-medium transition-colors",
@@ -135,9 +144,13 @@ export default function ModelTab(props: ModelTabProps) {
             )}
             {showVrm && onVrmModelChange && (
                 <VrmModelPicker
-                    selectedId={vrmModel}
-                    onSelect={id => onVrmModelChange(id ?? props.savedVrmModel ?? DEFAULT_VRM_MODEL_ID)}
-                    onBusyChange={onVrmBusyChange}
+                    selectedId={vrmModel ?? DEFAULT_VRM_MODEL_ID}
+                    onSelect={id => {
+                        setChoosingVrm(false);
+                        onVrmModelChange(id ?? props.savedVrmModel ?? (import.meta.env.KOKORO_HAS_DEFAULT_VRM ? DEFAULT_VRM_MODEL_ID : null));
+                    }}
+                    onMutationChange={onVrmMutationChange}
+                    deleteDisabled={props.settingsWritePending}
                 />
             )}
             {showVrm && vrmQuality && onVrmQualityChange && (
@@ -499,12 +512,24 @@ function Live2DModelEditor({ customModelPath, onCustomModelPathChange }: ModelTa
             },
         };
 
-        if (cueDraft.key && cueDraft.key !== cue) {
-            delete nextCueMap[cueDraft.key];
+        const renamedCue = cueDraft.key && cueDraft.key !== cue ? cueDraft.key : null;
+        const nextProfile = { ...modelProfile, cue_map: nextCueMap };
+        if (renamedCue) {
+            delete nextCueMap[renamedCue];
+            // Model interaction bindings refer to the cue name, not its motion.
+            nextProfile.semantic_cue_map = Object.fromEntries(
+                Object.entries(modelProfile.semantic_cue_map).map(([key, target]) => [
+                    key, key.startsWith("interaction:") && target === renamedCue ? cue : target,
+                ]),
+            );
         }
 
-        await persistProfile({ ...modelProfile, cue_map: nextCueMap }, () => {
+        await persistProfile(nextProfile, () => {
             setCueDraft(finishDraft(cueDraft, cue, emptyCueDraft));
+            if (renamedCue) {
+                setInteractionDraft(current => current.cue === renamedCue ? { ...current, cue } : current);
+                setExcludedPromptCue(current => current === renamedCue ? cue : current);
+            }
         });
     };
 

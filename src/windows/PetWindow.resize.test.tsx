@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { PhysicalSize } from "@tauri-apps/api/dpi";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -26,8 +26,8 @@ vi.mock("@tauri-apps/api/core", async original => ({ ...await original<typeof im
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}), emit: vi.fn(async () => {}) }));
 vi.mock("../features/live2d/Live2DViewerLoader", () => ({ default: (props: Live2DViewerProps) => { viewer = props; return null; } }));
 vi.mock("../features/vrm/VrmViewer", () => ({
-    default: ({ modelId, onLoadError }: { modelId: string; onLoadError: (error: Error) => void }) =>
-        <button data-vrm={modelId} onClick={() => onLoadError(new Error("missing"))} />,
+    default: ({ modelId, gazeTracking, onLoadError }: { modelId: string; gazeTracking?: boolean; onLoadError: (error: Error) => void }) =>
+        <button data-vrm={modelId} data-gaze={gazeTracking} onClick={() => onLoadError(new Error("missing"))} />,
 }));
 vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock("../core/services", () => ({ ttsService: { init: vi.fn(), cleanup: vi.fn() } }));
@@ -139,9 +139,55 @@ it("keeps a saved community model untouched when the Steam pet opens", async () 
     }
 });
 
+// These scenarios explicitly exercise the library and model selection listener
+// that only the community build exposes, regardless of Vitest's build mode.
+function useCommunityModels() {
+    const policy = vi.spyOn(distributionModule, "distribution", "get").mockReturnValue({
+        channel: "community", allowCustomLive2d: true, allowJailbreak: true, restrictExplicitContent: false,
+    });
+    onTestFinished(() => policy.mockRestore());
+}
+
+it("honors the saved gaze setting across pet model changes and live updates", async () => {
+    useCommunityModels();
+    const key = APP_SETTING_KEYS.gazeTracking;
+    const id = "c".repeat(64);
+    const mock = vi.mocked(invoke).getMockImplementation()!;
+    vi.mocked(invoke).mockImplementation((command, ...rest) => command === "get_committed_character_runtime"
+        ? Promise.resolve({ revision: 1, runtime: { vrm_model: id } }) : mock(command, ...rest));
+    localStorage.setItem(key, "false");
+    onTestFinished(() => localStorage.removeItem(key));
+    await act(async () => root.render(<PetWindow />));
+    const vrm = () => container.querySelector<HTMLButtonElement>("[data-vrm]");
+    expect(vrm()?.dataset.gaze).toBe("false");
+
+    await act(async () => root.render(null));
+    vi.mocked(listen).mockClear();
+    await act(async () => root.render(<PetWindow />));
+    expect(vrm()?.dataset.gaze).toBe("false");
+
+    const change = (value: boolean) => {
+        localStorage.setItem(key, String(value));
+        act(() => { window.dispatchEvent(new StorageEvent("storage", { key })); });
+    };
+    change(true);
+    expect(vrm()?.dataset.gaze).toBe("true");
+    change(false);
+    expect(vrm()?.dataset.gaze).toBe("false");
+
+    const event = "character-runtime-committed";
+    const listener = vi.mocked(listen).mock.calls.find(([name]) => name === event)![1];
+    await act(async () => listener({ event, payload: savedModel("custom/face.model3.json", 2), id: 2 }));
+    expect(viewer.gazeTracking).toBe(false);
+    localStorage.removeItem(key);
+    act(() => { window.dispatchEvent(new StorageEvent("storage", { key: null })); });
+    expect(viewer.gazeTracking).toBe(true);
+});
+
 it.each(["live2d-model-selection-updated", "character-runtime-committed"] as const)(
     "does not overwrite %s with an older startup model snapshot",
     async name => {
+        useCommunityModels();
         const recovered = deferred<ReturnType<typeof savedModel>>();
         const getSnapshot = vi.mocked(invoke).getMockImplementation()!;
         vi.mocked(invoke).mockImplementation((command, ...rest) => command === "get_committed_character_runtime"
@@ -163,6 +209,7 @@ it.each(["live2d-model-selection-updated", "character-runtime-committed"] as con
 );
 
 it("waits for the model listener before taking a fallback snapshot", async () => {
+    useCommunityModels();
     const register = deferred<() => void>();
     vi.mocked(listen).mockImplementation((event) => event === "character-runtime-committed"
         ? register.promise : Promise.resolve(() => {}));
@@ -183,6 +230,7 @@ it("waits for the model listener before taking a fallback snapshot", async () =>
 it.each(["committed", "display"] as const)(
     "only overrides an earlier %s update with a provably newer snapshot",
     async kind => {
+        useCommunityModels();
         const register = deferred<() => void>();
         const delayed = kind === "committed" ? "live2d-model-selection-updated" : "character-runtime-committed";
         vi.mocked(listen).mockImplementation((event) => event === delayed
@@ -212,6 +260,7 @@ it.each(["committed", "display"] as const)(
 );
 
 it("keeps the user's model on a role with no model and uses the next explicit selection", async () => {
+    useCommunityModels();
     const modelPath = "Custom/Custom.model3.json";
     localStorage.setItem(APP_SETTING_KEYS.customModelPath, modelPath);
     localStorage.setItem(APP_SETTING_KEYS.characterLive2dSource, "user");
@@ -265,6 +314,7 @@ it("keeps the latest logical size when leaving resize mode before the debounce",
 });
 
 it("keeps a first-session manual size across a model change", async () => {
+    useCommunityModels();
     const resize = await openResize();
     await act(async () => viewer.onModelLoaded!({ width: 250, height: 400 }));
     await resize(960, 1280);
@@ -433,4 +483,109 @@ it("does not save an older drop over a newer one", async () => {
     await dropAt(140);
     await act(async () => drop.resolve());
     expect(config).toMatchObject({ position_x: 50, position_y: 10 });
+});
+
+const wheelUp = () => act(async () => {
+    document.dispatchEvent(new WheelEvent("wheel", { ctrlKey: true, deltaY: -1 }));
+});
+
+it("keeps the last wheel scale when an older config read finishes after resize mode exits", async () => {
+    await openResize();
+    const first = deferred<PetConfig_Serialize>();
+    const snapshot = { ...config };
+    vi.mocked(invoke).mockReturnValueOnce(first.promise);
+    await wheelUp();
+    await wheelUp();
+    await toggleResize();
+    await act(async () => first.resolve(snapshot));
+    expect(config.model_scale).toBeCloseTo(1.04);
+});
+
+it("keeps wheel increments while the previous scale write is being echoed", async () => {
+    await openResize();
+    const first = deferred<void>();
+    const original = vi.mocked(invoke).getMockImplementation()!;
+    const event = "pet-config-updated";
+    const listener = vi.mocked(listen).mock.calls.find(([name]) => name === event)![1];
+    let pending = true;
+    vi.mocked(invoke).mockImplementation(async (command, ...args) => {
+        if (command === "save_pet_config" && pending) {
+            pending = false;
+            await first.promise;
+            await original(command, ...args);
+            listener({ event, payload: config, id: 1 });
+            return null;
+        }
+        return original(command, ...args);
+    });
+    await wheelUp();
+    await wheelUp();
+    await act(async () => first.resolve());
+    await wheelUp();
+    expect(config.model_scale).toBeCloseTo(1.06);
+});
+
+it("keeps a manual resize and drop when an earlier wheel read finishes late", async () => {
+    const resize = await openResize();
+    const first = deferred<PetConfig_Serialize>();
+    const snapshot = { ...config };
+    vi.mocked(invoke).mockReturnValueOnce(first.promise);
+    await wheelUp();
+    await resize(960, 1280);
+    await tick();
+    await toggleResize();
+    await act(async () => right("mousedown", 100));
+    await dropAt(130);
+    await act(async () => first.resolve(snapshot));
+    expect(config).toMatchObject({
+        model_scale: 1.02, window_width: 480, window_height: 640, position_x: 40, position_y: 10,
+    });
+});
+
+it("keeps live settings while a wheel read is pending and accepts later scale updates", async () => {
+    await openResize();
+    const first = deferred<PetConfig_Serialize>();
+    const snapshot = { ...config };
+    vi.mocked(invoke).mockReturnValueOnce(first.promise);
+    await wheelUp();
+    const event = "pet-config-updated";
+    const listener = vi.mocked(listen).mock.calls.find(([name]) => name === event)![1];
+    config = { ...config, render_fps: 45, enabled: false };
+    await act(async () => listener({ event, payload: config, id: 1 }));
+    expect(viewer.maxFps).toBe(45);
+    await act(async () => first.resolve(snapshot));
+    expect(config).toMatchObject({ model_scale: 1.02, render_fps: 45, enabled: false });
+    config = { ...config, model_scale: 1.2 };
+    await act(async () => listener({ event, payload: { model_scale: 1.2 }, id: 2 }));
+    expect(viewer.scaleMultiplier).toBe(1.2);
+    expect(viewer.maxFps).toBe(45);
+});
+
+it("ignores a delayed echo between two completed scale writes and the next wheel gesture", async () => {
+    await openResize();
+    const event = "pet-config-updated";
+    const listener = vi.mocked(listen).mock.calls.find(([name]) => name === event)![1];
+    await wheelUp();
+    const echo = { ...config };
+    await wheelUp();
+    expect(config.model_scale).toBeCloseTo(1.04);
+    await act(async () => listener({ event, payload: echo, id: 1 }));
+    await wheelUp();
+    expect(config.model_scale).toBeCloseTo(1.06);
+});
+
+it("does not roll back a later gesture when a scale confirmation finishes late", async () => {
+    await openResize();
+    const event = "pet-config-updated";
+    const listener = vi.mocked(listen).mock.calls.find(([name]) => name === event)![1];
+    const stale = { ...config };
+    await wheelUp();
+    const confirmation = deferred<PetConfig_Serialize>();
+    const snapshot = { ...config };
+    vi.mocked(invoke).mockReturnValueOnce(confirmation.promise);
+    await act(async () => listener({ event, payload: stale, id: 1 }));
+    await wheelUp();
+    await act(async () => confirmation.resolve(snapshot));
+    expect(viewer.scaleMultiplier).toBeCloseTo(1.04);
+    expect(config.model_scale).toBeCloseTo(1.04);
 });

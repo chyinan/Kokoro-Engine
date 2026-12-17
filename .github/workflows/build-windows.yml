@@ -18,7 +18,7 @@ permissions:
 jobs:
   build-windows:
     name: Build Windows App
-    if: github.event_name != 'workflow_dispatch' || !inputs.build_steam
+    if: (github.event_name != 'workflow_dispatch' || !inputs.build_steam) && (github.ref != 'refs/heads/main' || github.event_name != 'push' || vars.KOKORO_CORE_READY == 'true')
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -28,6 +28,12 @@ jobs:
         with:
           node-version: 20.x
           cache: 'npm'
+      - name: Prepare licensed Cubism Core
+        env:
+          KOKORO_CUBISM_CORE_BR_1: ${{ secrets.KOKORO_CUBISM_CORE_BR_1 }}
+          KOKORO_CUBISM_CORE_BR_2: ${{ secrets.KOKORO_CUBISM_CORE_BR_2 }}
+          KOKORO_CUBISM_CORE_URL: ${{ secrets.KOKORO_CUBISM_CORE_URL }}
+        run: node scripts/prepare-cubism-core.mjs
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@1.95.0
@@ -107,6 +113,13 @@ jobs:
         with:
           node-version: 20.x
           cache: 'npm'
+      - name: Prepare licensed Cubism Core
+        if: vars.KOKORO_STEAM_NO_LIVE2D != '1'
+        env:
+          KOKORO_CUBISM_CORE_BR_1: ${{ secrets.KOKORO_CUBISM_CORE_BR_1 }}
+          KOKORO_CUBISM_CORE_BR_2: ${{ secrets.KOKORO_CUBISM_CORE_BR_2 }}
+          KOKORO_CUBISM_CORE_URL: ${{ secrets.KOKORO_CUBISM_CORE_URL }}
+        run: node scripts/prepare-cubism-core.mjs
       - uses: dtolnay/rust-toolchain@1.95.0
       - uses: Swatinem/rust-cache@v2
         with:
@@ -116,15 +129,31 @@ jobs:
         shell: bash
         run: bash .github/scripts/validate-sherpa-onnx-cache.sh
       - run: npm ci
-      - name: Check Steam settings, avatar slots and packaging
+      - name: Check Steam settings, avatars, moderation and packaging
         run: >-
           npm test -- --mode steam scripts/package-steam-windows.test.mjs
           src/ui/registry/ComponentRegistry.test.ts
           src/ui/widgets/SettingsPanel.steam.test.tsx src/features/avatar src/features/vrm
+          src/ui/widgets/settings/PrivacyTab.test.tsx src/ui/widgets/settings/settings-groups.test.ts
+          src/ui/widgets/settings/SpeechAlignment.test.tsx src/ui/widgets/settings/TtsTab.preview.test.tsx
+          src/lib/moderation.test.ts src/ui/widgets/chat/chat-send-error.test.tsx
+          src/features/pet/usePetChat.test.ts src/lib/chat/image-events.test.ts
       - name: Build Steam directory
         env:
+          KOKORO_STEAM_NO_LIVE2D: ${{ vars.KOKORO_STEAM_NO_LIVE2D }}
+          KOKORO_STEAM_NO_HIYORI: ${{ vars.KOKORO_STEAM_NO_HIYORI }}
+          KOKORO_STEAM_NO_DEFAULT_VRM: ${{ vars.KOKORO_STEAM_NO_DEFAULT_VRM }}
           CARGO_PROFILE_RELEASE_OPT_LEVEL: "0"
         run: npm run build:steam
+      - name: Test native Steam moderation
+        env:
+          ORT_DYLIB_PATH: ${{ github.workspace }}/src-tauri/onnxruntime.dll
+        run: >-
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --features steam --lib --
+          moderation:: content_review:: steam_ image_review_errors
+          distribution:: fixed_model_protocol mods::manager::tests::scan_mods legacy_import::
+          tts::alignment_install:: tts::speech_alignment:: tts::head_tts::
+          desktop_webhook_and_telegram_execute_the_same_bound_chat
       - uses: actions/upload-artifact@v4
         with:
           name: Kokoro-Engine-windows-steam

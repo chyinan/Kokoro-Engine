@@ -66,6 +66,8 @@ pub(crate) fn builder() -> Builder<Wry> {
             commands::tts::list_openai_tts_models,
             commands::tts::get_tts_provider_status,
             commands::tts::clear_tts_cache,
+            commands::tts::get_alignment_status,
+            commands::tts::download_alignment_model,
             commands::tts::get_tts_config,
             commands::tts::save_tts_config,
             commands::tts::list_gpt_sovits_models,

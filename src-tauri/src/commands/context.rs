@@ -315,6 +315,7 @@ pub async fn set_user_name(
     state: State<'_, AIOrchestrator>,
 ) -> Result<(), KokoroError> {
     let _admission = crate::ipc::admit_in(&state.lifecycle, "context", "set user name")?;
+    crate::moderation::check_text(&name)?;
     let _activation = state.acquire_activation_lock().await;
     update_user_profile_settings(&try_app_data_dir()?, |settings| {
         settings.user_name = name.clone();
@@ -326,6 +327,7 @@ pub async fn set_user_name(
 #[tauri::command]
 #[specta::specta]
 pub async fn set_user_persona(persona: String, _app: AppHandle) -> Result<(), KokoroError> {
+    crate::moderation::check_text(&persona)?;
     update_user_profile_settings(&try_app_data_dir()?, |settings| {
         settings.user_persona = persona;
     })?;
@@ -349,6 +351,7 @@ pub async fn set_user_language(
     state: State<'_, AIOrchestrator>,
 ) -> Result<(), KokoroError> {
     let _admission = crate::ipc::admit_in(&state.lifecycle, "context", "set user language")?;
+    crate::moderation::check_text(&language)?;
     let _activation = state.acquire_activation_lock().await;
     state.set_user_language(language).await;
     Ok(())
@@ -522,12 +525,9 @@ pub async fn end_session(
                 );
                 return;
             }
-            let transcript = history
-                .iter()
-                .filter(|m| crate::ai::context::is_summary_candidate_message(m))
-                .map(|m| format!("{}: {}", m.role, m.content))
-                .collect::<Vec<_>>()
-                .join("\n");
+            let Some(transcript) = crate::ai::context::memory_transcript(&history, Some(&summary_language)) else {
+                return;
+            };
             let language_rule = if summary_language.trim().is_empty() {
                 "Write the summary in the language the users were speaking.".to_string()
             } else {
@@ -559,20 +559,17 @@ pub async fn end_session(
                 Ok(summary) => {
                     let summary = summary.trim().to_string();
                     if !summary.is_empty() {
-                        let Some(_commit) = scope.admit().await else {
-                            return;
-                        };
                         if let Err(e) = memory_mgr
-                            .save_session_summary_unlocked(&char_id, &summary)
+                            .save_session_summary_with_scope(&char_id, &summary, Some(&scope))
                             .await
                         {
                             tracing::error!(target: "ai", "Failed to save summary: {}", e);
                         } else {
                             tracing::info!(
                                 target: "ai",
-                                "Saved summary for '{}': {}",
+                                "Saved summary for '{}' ({} characters)",
                                 char_id,
-                                summary.chars().take(80).collect::<String>()
+                                summary.chars().count()
                             );
                         }
                     }

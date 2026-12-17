@@ -50,6 +50,9 @@ pub enum KokoroError {
     #[error("聊天保存失败: {0}")]
     ChatPersistence(String),
 
+    #[error("{0}")]
+    ContentBlocked(String),
+
     #[error("校验错误: {0}")]
     Validation(String),
 }
@@ -172,6 +175,7 @@ impl From<KokoroError> for FailureEvent {
             KokoroError::Internal(_) => ("INTERNAL_ERROR", false),
             KokoroError::Chat(_) => ("CHAT_ERROR", true),
             KokoroError::ChatPersistence(_) => ("CHAT_PERSISTENCE_ERROR", false),
+            KokoroError::ContentBlocked(_) => (KokoroError::CONTENT_BLOCKED_CODE, false),
             KokoroError::Validation(_) => ("VALIDATION_ERROR", false),
         };
 
@@ -187,6 +191,7 @@ impl From<KokoroError> for FailureEvent {
 }
 
 impl KokoroError {
+    pub(crate) const CONTENT_BLOCKED_CODE: &'static str = "CONTENT_BLOCKED";
     pub(crate) const CHAT_PERSISTENCE_CODE: &'static str = "CHAT_PERSISTENCE_ERROR";
 
     pub(crate) fn chat_persistence(error: impl std::fmt::Display) -> Self {
@@ -322,7 +327,12 @@ impl From<crate::stt::interface::SttError> for KokoroError {
 /// 自动转换 ImageGenError
 impl From<crate::imagegen::interface::ImageGenError> for KokoroError {
     fn from(e: crate::imagegen::interface::ImageGenError) -> Self {
-        KokoroError::ExternalService(e.to_string())
+        match e {
+            crate::imagegen::interface::ImageGenError::ContentBlocked(code) => {
+                Self::ContentBlocked(code)
+            }
+            other => Self::ExternalService(other.to_string()),
+        }
     }
 }
 

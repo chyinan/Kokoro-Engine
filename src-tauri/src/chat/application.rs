@@ -1,5 +1,6 @@
 //! Application-owned chat turn execution.
 mod cancellation;
+mod content_review;
 mod failure_reporting;
 mod round_response;
 mod tool_approval;
@@ -1087,6 +1088,13 @@ impl ChatService {
         mut request: ChatRequest,
         policy: ChatPolicy,
     ) -> Result<StreamChatResponse, KokoroError> {
+        if crate::distribution::RESTRICT_EXPLICIT_CONTENT {
+            persistence::validate_user_input(&request.message)?;
+            crate::moderation::check_text(&request.message)?;
+            if let Some(text) = &request.external_input_text {
+                crate::moderation::check_text(text)?;
+            }
+        }
         // Own the gate through journal completion, including before the worker is
         // polled. Import must not invalidate a turn which can still write or finish.
         let database_operation_guard =
@@ -1111,12 +1119,20 @@ impl ChatService {
             result = resolve_request_scope(&self.dependencies.state, &mut request, policy) => result?,
         }
         let request_id = request.client_request_id.clone().unwrap();
+        let reviewed_images = tokio::select! {
+            biased;
+            _ = shutdown.cancelled() => return Err(chat_stopping()),
+            result = content_review::review_input(&request, policy, &self.dependencies) => result?,
+        };
         let runtime = &self.events.runtime;
         let (created, outcome, replay_only) = runtime
             .begin_with_policy(&request, policy)
             .map_err(KokoroError::Chat)?;
         request.require_saved_external_reply = replay_only;
         if created {
+            if let Some(images) = reviewed_images {
+                request.images = Some(images);
+            }
             run_chat_worker(self.clone(), request_id, request, policy, None).await;
         }
         drop(database_operation_guard);
@@ -1215,11 +1231,20 @@ async fn run_chat_worker(
             }
         }
     }
-    if let Err(KokoroError::ChatPersistence(message)) = &result {
+    let failure = match &result {
+        Err(KokoroError::ContentBlocked(message)) => {
+            Some((KokoroError::CONTENT_BLOCKED_CODE, "moderation", message))
+        }
+        Err(KokoroError::ChatPersistence(message)) => {
+            Some((KokoroError::CHAT_PERSISTENCE_CODE, "persistence", message))
+        }
+        _ => None,
+    };
+    if let Some((code, stage, message)) = failure {
         if let Some(scope) = runtime.turn_scope(&request_id) {
             let failure = ChatErrorEvent {
-                code: KokoroError::CHAT_PERSISTENCE_CODE.into(),
-                stage: "persistence".into(),
+                code: code.into(),
+                stage: stage.into(),
                 retryable: false,
                 trace_id: scope.turn_id.clone().unwrap_or_else(|| request_id.clone()),
                 message: message.clone(),
@@ -1241,8 +1266,8 @@ async fn run_chat_worker(
                     },
                     turn_id: scope.turn_id.clone(),
                     status: ChatFinishStatus::Error,
-                    stage: Some("persistence".to_owned()),
-                    code: Some(KokoroError::CHAT_PERSISTENCE_CODE.to_owned()),
+                    stage: Some(stage.to_owned()),
+                    code: Some(code.to_owned()),
                     assistant_message_id: None,
                     text: None,
                 }),
@@ -1732,6 +1757,9 @@ async fn execute_chat_with_pending(
             None
         };
 
+        let selected_vision_observation = selected_vision_observation
+            .filter(|observation| !crate::moderation::is_blocked(&observation.summary));
+
         // 2. Update History with User Message under conversation_switch_lock
         let (llm_config, chat_provider, system_provider) = llm_snapshot.clone();
         let fingerprint = request.fingerprint(policy).map_err(KokoroError::Chat)?;
@@ -1822,6 +1850,8 @@ async fn execute_chat_with_pending(
                 }
             }
         }
+        // The transport may have added speech transcription or reloaded an old input.
+        crate::moderation::review_text(&request.message).await?;
         let mut external_turn = None;
         let (
             conversation_id,
@@ -2429,7 +2459,9 @@ async fn execute_chat_with_pending(
 
     if let Some(turn) = external_turn.as_ref() {
         if let Some(reply) = &turn.previous_reply {
+            content_review::review_replay(&request.message, reply).await?;
             let displayed_text = strip_leaked_tags(&reply.text);
+            crate::moderation::review_reply(&request.message, &displayed_text).await?;
             if let Some(execution) = &reply.execution {
                 super::follow_up::schedule_external_memory_tasks(
                     policy.source(),
@@ -2541,6 +2573,7 @@ async fn execute_chat_with_pending(
         }
     }
 
+    content_review::review_hook(&before_llm_request_payload, &prompt_messages).await?;
     let (effective_request_message, mut client_messages) =
         apply_before_llm_request_payload(before_llm_request_payload, &prompt_messages)
             .map_err(KokoroError::Chat)?;
@@ -2638,7 +2671,7 @@ async fn execute_chat_with_pending(
             let text_content = extract_message_text(&last_user_msg.message);
             let mut processed_images = Vec::with_capacity(image_count);
 
-            if !desktop {
+            if !desktop || crate::distribution::RESTRICT_EXPLICIT_CONTENT {
                 processed_images.extend_from_slice(input_images);
             } else if !input_images.is_empty() {
                 let vision_server_guard = vision_server.lock().await;
@@ -2694,6 +2727,7 @@ async fn execute_chat_with_pending(
         tool_settings.max_tool_rounds.max(1)
     };
     let mut all_cleaned_text = String::new();
+    let mut reviewed_text = String::new();
     let mut executed_any_tool = false;
     let mut all_translations = Vec::new();
     let mut bg_generated_by_tool = false;
@@ -2742,7 +2776,14 @@ async fn execute_chat_with_pending(
                 &mut legacy_image_prompts,
                 &mut output_warnings,
             );
+        content_review::review_calls(&tool_calls).await?;
+        crate::moderation::check_text(&cleaned_text)?;
+        if let Some(translation) = &translation {
+            crate::moderation::check_text(translation)?;
+        }
         if let Some(failure) = failure {
+            // Includes errors returned before the provider opened the stream.
+            crate::moderation::review_text(&failure.message).await?;
             let retryable = !dispatched_tools;
             let failure_event = build_chat_error_event(failure.stage, &failure.message, &assistant_turn_id, retryable)
                 .into_failure_event(Some(identity.conversation_id.clone()), Some(assistant_turn_id.clone()), Some(char_id.clone()), None);
@@ -2776,6 +2817,28 @@ async fn execute_chat_with_pending(
             all_translations.push(translation);
         }
         merge_continuation_text(&mut all_cleaned_text, &cleaned_text);
+        if crate::distribution::RESTRICT_EXPLICIT_CONTENT {
+            let visible = strip_leaked_tags(&all_cleaned_text);
+            crate::moderation::check_text(&all_cleaned_text)?;
+            let review = content_review::review_output(
+                &effective_request_message, &visible, &all_cleaned_text, &all_translations,
+            );
+            tokio::select! {
+                biased;
+                _ = wait_for_cancel_event(&mut cancel_rx) => return Err(KokoroError::Chat(TURN_CANCELLED_BY_USER_MESSAGE.into())),
+                result = review => result?,
+            }
+            memory_scope.ensure_owner_current()?;
+            // Release complete, approved rounds. In particular, the user needs
+            // the explanation before deciding whether to approve a tool.
+            if let Some(delta) = visible.strip_prefix(&reviewed_text).filter(|d| !d.is_empty()) {
+                let payload = build_turn_delta_payload_if_not_cancelled(
+                    cancel_state.as_ref(), &assistant_turn_id, delta.to_owned(), request.client_request_id.as_deref(),
+                ).await.map_err(KokoroError::Chat)?;
+                policy.emit(chat, ChatEvent::Delta(payload));
+                reviewed_text = visible;
+            }
+        }
 
         // Checkpoint both completed rounds and partial replies. An empty failed
         // round retains the preceding checkpoint.
@@ -2880,6 +2943,9 @@ async fn execute_chat_with_pending(
 
         executed_any_tool |= execution_outcomes.iter().any(|outcome| action_result_is_success(&outcome.result));
         for (index, outcome) in execution_outcomes.into_iter().enumerate() {
+            if let Err(message) = &outcome.result {
+                content_review::review_tool_error(message)?;
+            }
             // Scope the trace to this turn. Providers can omit or reuse their call IDs.
             let tool_trace_id = format!("{round}:{index}");
             ensure_turn_not_cancelled(cancel_state.as_ref(), &assistant_turn_id)
@@ -2936,6 +3002,9 @@ async fn execute_chat_with_pending(
                         error,
                     )
                     .await?;
+                    if let Err(message) = &resolved_result {
+                        content_review::review_tool_error(message)?;
+                    }
                     match &resolved_result {
                         Ok(result) => {
                             tracing::info!(target: "tools", "[ToolCall] {} approved => {}", outcome.tool_name(), result.message);
@@ -3095,6 +3164,9 @@ async fn execute_chat_with_pending(
     let mut full_response = strip_leaked_tags(&all_cleaned_text);
     output_warnings.extend(media_delivery_failures.into_iter().map(str::to_owned));
     let mut canonical_response = strip_leaked_tool_results(&all_cleaned_text);
+    crate::moderation::check_text(&full_response)?;
+    crate::moderation::check_text(&canonical_response)?;
+    crate::moderation::check_text(&all_reasoning_content)?;
 
     if let Some(message) = stream_failure_message {
         let mut finish_draft_row_id = draft_row_id;
@@ -3278,7 +3350,7 @@ async fn execute_chat_with_pending(
             match res {
                 Ok(translation) => {
                     let t = translation.trim().to_string();
-                    if !t.is_empty() {
+                    if !t.is_empty() && crate::moderation::review_reply(&effective_request_message, &t).await.is_ok() {
                         tracing::info!(target: "chat", "[Chat] Fallback translation succeeded ({} chars)", t.len());
                         all_translations.push(t);
                     }
@@ -3377,6 +3449,7 @@ async fn execute_chat_with_pending(
     // Emit combined translation from all rounds
     if !all_translations.is_empty() {
         let combined_translation = all_translations.join(" ");
+        crate::moderation::check_text(&combined_translation)?;
         final_translation = Some(combined_translation.clone());
         policy.emit(chat,
             ChatEvent::Translation(ChatTurnTranslationEvent {
@@ -3391,11 +3464,14 @@ async fn execute_chat_with_pending(
         use base64::Engine as _;
         for image in &images {
             match tokio::fs::read(&image.path).await {
-                Ok(bytes) => external_media.images.push(persistence::ExternalReplyImage {
+                Ok(bytes) => {
+                    crate::moderation::check_image(&bytes).await?;
+                    external_media.images.push(persistence::ExternalReplyImage {
                     prompt:image.prompt.clone(), mime_type:crate::vision::server::detect_image_mime(&bytes).unwrap_or_else(|| "image/png".into()),
                     file_name:Path::new(&image.path).file_name().and_then(|name| name.to_str()).unwrap_or("image.png").into(),
                     data_base64:base64::engine::general_purpose::STANDARD.encode(bytes),
-                }),
+                    });
+                }
                 Err(_) => output_warnings.push("Kokoro Engine could not read the generated image.".into()),
             }
         }
@@ -3672,7 +3748,12 @@ async fn execute_chat_with_pending(
             // the turn's technical rows must not survive as orphan tool exchanges.
             if !matches!(error, KokoroError::ChatPersistence(_)) {
                 if let Some(ref cid) = conversation_id {
-                    cleanup_turn_artifacts(state, cid, &assistant_turn_id, None).await;
+                    let draft = if matches!(error, KokoroError::ContentBlocked(_)) {
+                        draft_row_id
+                    } else {
+                        None
+                    };
+                    cleanup_turn_artifacts(state, cid, &assistant_turn_id, draft).await;
                 }
             }
             Err(error)

@@ -1,4 +1,21 @@
 {
+    "connectionHelp": {
+        "address": "Enter an HTTP or HTTPS endpoint. Use the separate field for your key.",
+        "auth": "Authentication failed. Check that the key belongs to this provider or replace it.",
+        "denied": "Access denied. Check your account and model permissions.",
+        "quota": "Insufficient quota. Check your balance or usage limits.",
+        "rate": "Too many requests. Wait a moment and try again.",
+        "model": "Endpoint or model not found. Check the base URL and select an available model.",
+        "timeout": "Timed out. Check your network or wait for the local model to load.",
+        "offline": "Cannot connect. Check the address, port and whether the server is running.",
+        "server": "Service unavailable. Try again later or switch providers.",
+        "key": "Enter the API key for this provider.",
+        "empty": "No models found. Load a model or enter its name manually.",
+        "pick": "Select or enter a model name",
+        "memory": "Install semantic memory (optional, chat works without it)",
+        "local": "Start your local server and load a model first.",
+        "preset": "A preset fills in a base URL and sample model. Use a key for that provider."
+    },
   "characterCatalog": {
     "active": "Active character",
     "eyebrow": "Character deck",
@@ -111,7 +128,16 @@
     },
     "settings": {
         "title": "SETTINGS",
+        "privacy": {
+            "apply": "Save to apply automatic capture settings. Manual recording and attachment sharing remain separate.",
+            "feedback": "Inappropriate reply?",
+            "route": "Contact your AI provider about its output, or stop or replace a local model. Report suspected illegal content through Steam. For incorrect Kokoro moderation, report an app issue. Links open without chat data. Keep private details, keys and harmful material out of public reports.",
+            "issue": "Report an app issue (public)",
+            "mods": "Steam uses a separate mod folder and only loads themes and layouts without permissions, scripts or custom web pages.",
+            "importAvatar": "Import a VRM in Model settings."
+        },
         "tabs": {
+            "privacy": "Privacy & feedback",
             "bg": "BACKGROUND",
             "model": "MODEL",
             "imagegen": "IMAGE GEN",
@@ -144,9 +170,10 @@
             "telegram": "Telegram Community",
             "telegram_desc": "Join the official discussion group",
             "updates_title": "Updates",
-            "sample_notice": "This content uses sample data owned and copyrighted by Live2D Inc.",
+            "sample_notice": "This content uses sample data owned and copyrighted by Live2D Inc. The sample data are utilized in accordance with terms and conditions set by Live2D Inc. This content itself is created at the author’s sole discretion.",
             "updates_desc": "Check GitHub Releases to see whether a newer version is available.",
             "steam_updates": "Steam manages updates for this version.",
+            "steam_moderation": "Text is checked on this device using semantic matching. Streamed replies appear after the full response passes review. Checks can miss or misclassify content. Depending on the features you enable, model providers may receive conversations, screen or camera images you choose to share, and voice input.",
             "model_credits": "Illustration by Kani Biimu · Modeling by Live2D",
             "sample_terms": "Live2D sample data terms",
             "vrm_credits": "Original model by VRoid Project (pixiv Inc.) · Adapted by Kokoro",
@@ -310,6 +337,17 @@
             }
         },
         "tts": {
+            "alignment": {
+                "title": "Mandarin lip sync",
+                "checking": "Checking…",
+                "installed": "Installed",
+                "install": "Install",
+                "repair": "Repair",
+                "retry": "Retry",
+                "description": "Optional 14.3 MB download from GitHub. Align Mandarin WAV speech from GPT-SoVITS and local VITS on this device.",
+                "invalid": "Files are incomplete or invalid. Repair keeps a backup of the old folder.",
+                "failed": "Check your connection and folder permissions. Live lip sync remains available."
+            },
             "auto_speak": {
                 "label": "Auto-Speak Responses",
                 "desc": "Speak AI responses aloud using the selected TTS provider"
@@ -350,6 +388,7 @@
                 "api_key": "API Key",
                 "realtime_api_key_hint": "Leave blank to use OPENAI_API_KEY from the environment.",
                 "realtime_endpoint_hint": "This provider requires a Realtime WebSocket gateway; a Speech API-only gateway will fail and will not fall back.",
+                "headtts_hint": "Start a separate HeadTTS REST server for phoneme timing. Default voices use English. Check server support for other languages.",
                 "server_url": "Server URL",
                 "base_url": "Base URL (Optional)",
                 "ref_audio": {
@@ -1215,6 +1254,9 @@
         },
         "errors": {
             "history_turns_interleaved": "Messages from different turns are interleaved. Continuing here could remove part of a reply.",
+            "content_blocked": "Content blocked by the local safety check. Try rephrasing or choosing another image.",
+            "image_moderation_unavailable": "The image check is unavailable. Send text only or try again later.",
+            "text_moderation_unavailable": "The local text safety check failed to load. Restart the app and try again.",
             "image_too_large": "Image too large (max 5MB)",
             "only_images": "Only image files are supported",
             "upload_failed": "Failed to upload image",
@@ -1258,6 +1300,7 @@
             "newChat": "New Chat",
             "delete": "Delete conversation",
             "rename": "Rename",
+            "rename_failed": "Couldn't rename this conversation. Try saving again.",
             "loading": "Loading chat history…",
             "loadFailed": "Could not load chat history.",
             "empty": "No conversations yet",
@@ -1351,6 +1394,11 @@
     },
     "bot": {
         "title": "Bot Integrations",
+        "action_error": {
+            "start": "Could not start this bot.",
+            "stop": "Could not stop this bot. Try again.",
+            "shared_http_hint": "Check the shared LINE/Webhook listen address and port, then try again."
+        },
         "config_conflict": {
             "stale": "Bot settings changed while you were editing. Refresh and review your edits before saving again.",
             "overlap": "Some of the same fields changed in your draft and in the saved settings. You can keep the saved values for those fields and review the rest of your edits.",

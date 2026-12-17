@@ -383,7 +383,11 @@ async fn headless_webhook_and_telegram_share_persisted_turns() {
             prompt: "stored image".into(),
             mime_type: "image/png".into(),
             file_name: "stored.png".into(),
-            data_base64: "AQID".into(),
+            data_base64: crate::moderation::fixture_image()
+                .split_once(',')
+                .unwrap()
+                .1
+                .into(),
         }],
         ..Default::default()
     };

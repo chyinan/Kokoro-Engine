@@ -1,4 +1,21 @@
 {
+    "connectionHelp": {
+        "address": "請填寫 http:// 或 https:// 開頭的服務網址，金鑰請填在獨立欄位。",
+        "auth": "金鑰驗證失敗，請確認服務商或更換金鑰。",
+        "denied": "請檢查帳戶及模型的存取權限。",
+        "quota": "額度不足，請確認餘額與配額。",
+        "rate": "請求過於頻繁，請稍後再試。",
+        "model": "找不到端點或模型，請檢查基礎網址並選擇可用模型。",
+        "timeout": "連線逾時，請檢查網路或等待本機模型載入。",
+        "offline": "請確認服務網址、連接埠及服務是否啟動。",
+        "server": "服務暫時無法使用，請稍後重試或切換服務商。",
+        "key": "請輸入當前服務商的 API 金鑰。",
+        "empty": "找不到模型，請安裝或載入模型，也可手動輸入。",
+        "pick": "選擇或輸入模型名稱",
+        "memory": "安裝語意記憶模型（選用，可直接聊天）",
+        "local": "請先啟動本機服務並載入模型。",
+        "preset": "預設會填入網址和模型，請使用對應金鑰。"
+    },
   "characterCatalog": {
     "active": "目前角色",
     "eyebrow": "角色卡組",
@@ -111,7 +128,16 @@
     },
     "settings": {
         "title": "設定",
+        "privacy": {
+            "apply": "儲存後生效。這裡控制自動擷取，手動錄音與傳送附件由你另行操作。",
+            "feedback": "遇到不當回覆？",
+            "route": "第三方模型的回覆請向服務商反映。本機模型可停止使用或更換。疑似違法內容可透過 Steam 檢舉。若 Kokoro 誤擋或漏擋，請向專案回報。連結只開啟網頁，不附上對話。公開回報請勿貼上個資、金鑰或違規原文。",
+            "issue": "回報應用程式問題（公開）",
+            "mods": "Steam 版使用獨立模組目錄，只載入無需權限的主題和版面，不執行模組指令碼或自訂網頁。",
+            "importAvatar": "請至模型設定匯入 VRM。"
+        },
         "tabs": {
+            "privacy": "隱私與意見回饋",
             "bg": "背景",
             "model": "模型",
             "imagegen": "繪圖",
@@ -144,9 +170,9 @@
             "telegram": "Telegram 社群",
             "telegram_desc": "加入官方討論群",
             "updates_title": "版本更新",
-            "sample_notice": "This content uses sample data owned and copyrighted by Live2D Inc.",
             "updates_desc": "檢查 GitHub Releases，確認是否有新版本可用。",
             "steam_updates": "此版本由 Steam 管理更新。",
+            "steam_moderation": "本機透過語意比對審核文字，串流回覆整輪通過審核後才會顯示。審核可能誤判或漏判。視你啟用的功能而定，模型服務供應商可能收到對話、你選擇分享的螢幕或相機畫面，以及語音。",
             "model_credits": "原畫 Kani Biimu · 建模 Live2D",
             "sample_terms": "Live2D 範例資料使用條款",
             "vrm_credits": "原模型 VRoid Project（pixiv Inc.） · Kokoro 精修",
@@ -310,6 +336,17 @@
             }
         },
         "tts": {
+            "alignment": {
+                "title": "中文嘴型對齊",
+                "checking": "檢查中…",
+                "installed": "已安裝",
+                "install": "一鍵安裝",
+                "repair": "修復安裝",
+                "retry": "重試",
+                "description": "選用元件，約 14.3 MB。從 GitHub 下載模型與詞典，在本機對齊 GPT-SoVITS 和本機 VITS 的中文 WAV。",
+                "invalid": "檔案不完整或驗證失敗。修復會保留舊目錄。",
+                "failed": "檢查或安裝失敗，請檢查網路與目錄權限。仍可使用即時嘴型。"
+            },
             "auto_speak": {
                 "label": "自動語音播放",
                 "desc": "使用選定的 TTS 服務朗讀 AI 的回覆"
@@ -345,6 +382,7 @@
             },
             "fields": {
                 "api_key": "API 金鑰",
+                "headtts_hint": "需另行啟動 HeadTTS REST 服務。預設英文語音，使用逐音素時間戳。其他語言請確認服務支援。",
                 "server_url": "伺服器位址",
                 "base_url": "API 地址 (可選)",
                 "ref_audio": {
@@ -1206,6 +1244,9 @@
         },
         "errors": {
             "history_turns_interleaved": "不同輪次的訊息交錯，從這裡繼續可能會刪除部分回覆。",
+            "content_blocked": "此內容未通過本機審核。請調整措辭或更換圖片。",
+            "image_moderation_unavailable": "圖片審核暫時無法使用。請改傳純文字或稍後再試。",
+            "text_moderation_unavailable": "本機文字審核元件載入失敗。請重新啟動應用程式後再試。",
             "image_too_large": "圖片過大 (最大 5MB)",
             "only_images": "僅支援圖片檔案",
             "upload_failed": "圖片上傳失敗",
@@ -1249,6 +1290,7 @@
             "newChat": "新對話",
             "delete": "刪除對話",
             "rename": "重命名",
+            "rename_failed": "無法重新命名此對話，請再試一次儲存。",
             "loading": "正在載入對話記錄…",
             "loadFailed": "無法載入對話記錄。",
             "empty": "暫無對話記錄",
@@ -1342,6 +1384,11 @@
     },
     "bot": {
         "title": "Bot 接入",
+        "action_error": {
+            "start": "無法啟動此 Bot。",
+            "stop": "無法停止此 Bot，請重試。",
+            "shared_http_hint": "請檢查 LINE 和 Webhook 共用的監聽位址與連接埠，再重試。"
+        },
         "config_conflict": {
             "stale": "編輯期間 Bot 設定已變更。請重新整理並檢查你的修改，再重新儲存。",
             "overlap": "草稿與已儲存的設定修改了部分相同欄位。你可以保留這些欄位的已儲存值，再檢查其餘修改。",

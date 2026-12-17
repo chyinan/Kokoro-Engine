@@ -168,6 +168,17 @@ async fn buffer_webhook_body<B: Buf>(
 
 pub(super) fn bot_error_response(error: &KokoroError) -> warp::reply::Response {
     match error {
+        KokoroError::ContentBlocked(code) => json_response(
+            json!({ "error": code, "code": KokoroError::CONTENT_BLOCKED_CODE }),
+            if matches!(
+                code.as_str(),
+                crate::moderation::IMAGE_UNAVAILABLE | crate::moderation::TEXT_UNAVAILABLE
+            ) {
+                StatusCode::SERVICE_UNAVAILABLE
+            } else {
+                StatusCode::UNPROCESSABLE_ENTITY
+            },
+        ),
         KokoroError::ChatPersistence(message) => json_response(
             json!({ "error": message, "code": KokoroError::CHAT_PERSISTENCE_CODE }),
             StatusCode::INTERNAL_SERVER_ERROR,

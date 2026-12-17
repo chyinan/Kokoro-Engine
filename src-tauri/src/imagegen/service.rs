@@ -6,6 +6,7 @@ use super::interface::{ImageGenError, ImageGenParams, ImageGenProvider};
 use super::openai::OpenAIImageGenProvider;
 use super::stable_diffusion::StableDiffusionProvider;
 use crate::error::KokoroError;
+use crate::moderation;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
@@ -220,16 +221,16 @@ impl ImageGenService {
         let (target_id, selected) = self.providers.read().await.select(provider_id)?;
         let provider = &selected.provider;
 
-        if !provider.is_available().await {
-            return Err(ImageGenError::Unavailable(format!(
-                "Provider {} is not available",
-                target_id
-            )));
-        }
-
         let mut gen_params = params.unwrap_or_default();
+        moderation::review_image_prompt(&prompt)
+            .await
+            .map_err(moderation_error)?;
         if gen_params.prompt.is_empty() {
             gen_params.prompt = prompt;
+        } else if gen_params.prompt != prompt {
+            moderation::review_image_prompt(&gen_params.prompt)
+                .await
+                .map_err(moderation_error)?;
         }
         if gen_params.prompt_prefix.is_none() {
             gen_params.prompt_prefix = selected.prompt_prefix.clone();
@@ -238,9 +239,37 @@ impl ImageGenService {
             gen_params.negative_prompt = selected.negative_prompt.clone();
         }
 
-        if provider.provider_type() == "stable_diffusion" {
-            gen_params.prompt =
-                apply_prompt_prefix(gen_params.prompt_prefix.as_deref(), &gen_params.prompt);
+        for field in [
+            gen_params.prompt_prefix.as_deref(),
+            gen_params.style.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            moderation::review_image_prompt(field)
+                .await
+                .map_err(moderation_error)?;
+        }
+        let provider_type = provider.provider_type();
+        if provider_type == "stable_diffusion" {
+            let prefix = gen_params.prompt_prefix.as_deref();
+            let combined = apply_prompt_prefix(prefix, &gen_params.prompt);
+            // The combined positive prompt can have a different meaning than
+            // either fragment alone. Negative prompts describe exclusions.
+            if combined != gen_params.prompt && Some(combined.as_str()) != prefix {
+                moderation::review_image_prompt(&combined)
+                    .await
+                    .map_err(moderation_error)?;
+            }
+            gen_params.prompt = combined;
+        }
+
+        // Some providers probe a remote endpoint even for availability.
+        if !provider.is_available().await {
+            return Err(ImageGenError::Unavailable(format!(
+                "Provider {} is not available",
+                target_id
+            )));
         }
 
         if gen_params.size.as_deref() == Some("auto") {
@@ -254,7 +283,7 @@ impl ImageGenService {
         let effective_prompt = gen_params.prompt.clone();
         // Apply after both provider defaults and per-request overrides. The
         // stored configuration and the prompt presented to the user stay intact.
-        apply_image_content_policy(&mut gen_params, &provider.provider_type());
+        apply_image_content_policy(&mut gen_params, &provider_type);
         let prompt_chars = effective_prompt.chars().count();
         tracing::info!(
             target: "imagegen",
@@ -263,7 +292,14 @@ impl ImageGenService {
             prompt_chars
         );
 
-        let response = provider.generate(gen_params).await?;
+        let response = provider.generate(gen_params).await;
+        if let Err(ImageGenError::GenerationFailed(message)) = &response {
+            // A provider error can contain generated text or an echoed prompt.
+            moderation::review_text(message)
+                .await
+                .map_err(moderation_error)?;
+        }
+        let response = response?;
 
         const MAX_GENERATED_IMAGE_BYTES: usize = 32 * 1024 * 1024;
         if response.data.is_empty() || response.data.len() > MAX_GENERATED_IMAGE_BYTES {
@@ -271,11 +307,19 @@ impl ImageGenService {
                 "provider returned an invalid image payload".to_string(),
             ));
         }
-        image::load_from_memory(&response.data).map_err(|error| {
-            ImageGenError::GenerationFailed(format!(
-                "provider returned invalid image data: {error}"
-            ))
-        })?;
+        // Steam's classifier validates and decodes the payload itself. Nothing
+        // reaches the filesystem, UI or bot senders until that check succeeds.
+        if crate::distribution::RESTRICT_EXPLICIT_CONTENT {
+            moderation::check_image(&response.data)
+                .await
+                .map_err(moderation_error)?;
+        } else {
+            image::load_from_memory(&response.data).map_err(|error| {
+                ImageGenError::GenerationFailed(format!(
+                    "provider returned invalid image data: {error}"
+                ))
+            })?;
+        }
 
         // Save image to disk
         let filename = format!(
@@ -325,6 +369,17 @@ impl ImageGenService {
     }
 }
 
+fn moderation_error(error: KokoroError) -> ImageGenError {
+    let code = match error {
+        KokoroError::ContentBlocked(code) if code == moderation::BLOCKED => moderation::BLOCKED,
+        KokoroError::ContentBlocked(code) if code == moderation::TEXT_UNAVAILABLE => {
+            moderation::TEXT_UNAVAILABLE
+        }
+        _ => moderation::IMAGE_UNAVAILABLE,
+    };
+    ImageGenError::ContentBlocked(code.into())
+}
+
 fn apply_image_content_policy(params: &mut ImageGenParams, provider: &str) {
     if !crate::distribution::RESTRICT_EXPLICIT_CONTENT {
         return;
@@ -366,6 +421,146 @@ mod review_tests {
     use async_trait::async_trait;
     use std::sync::atomic::AtomicUsize;
     use tokio::sync::Notify;
+
+    const BLOCKED_TEST_TEXT: &str = "KOKORO_MODERATION_TEST_BLOCK";
+
+    struct FixtureProvider(Arc<AtomicUsize>);
+
+    #[async_trait]
+    impl ImageGenProvider for FixtureProvider {
+        fn id(&self) -> String {
+            "fixture".into()
+        }
+        fn provider_type(&self) -> String {
+            "stable_diffusion".into()
+        }
+        async fn is_available(&self) -> bool {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            true
+        }
+        async fn generate(
+            &self,
+            params: ImageGenParams,
+        ) -> Result<ImageGenResponse, ImageGenError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            if params.prompt == "provider error" {
+                return Err(ImageGenError::GenerationFailed(BLOCKED_TEST_TEXT.into()));
+            }
+            // A benign, valid PNG identified by the test-only classifier.
+            let mut data = std::io::Cursor::new(Vec::new());
+            image::RgbImage::from_pixel(2, 2, image::Rgb([123, 45, 67]))
+                .write_to(&mut data, image::ImageFormat::Png)
+                .unwrap();
+            Ok(ImageGenResponse {
+                format: "png".into(),
+                data: data.into_inner(),
+            })
+        }
+    }
+
+    fn fixture_service(
+        output_dir: &Path,
+        prefix: Option<&str>,
+    ) -> (ImageGenService, Arc<AtomicUsize>) {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut config = ImageGenSystemConfig::default().providers.remove(0);
+        config.prompt_prefix = prefix.map(str::to_owned);
+        let mut providers = ProviderSet::default();
+        providers.insert(Box::new(FixtureProvider(calls.clone())), &config);
+        (
+            ImageGenService {
+                providers: Arc::new(RwLock::new(providers)),
+                output_dir: output_dir.into(),
+                generating: Arc::new(AtomicBool::new(false)),
+            },
+            calls,
+        )
+    }
+
+    #[cfg(feature = "steam")]
+    #[tokio::test]
+    async fn steam_checks_positive_inputs_before_contacting_the_image_provider() {
+        let dir = tempfile::tempdir().unwrap();
+        for (prompt, override_prompt, prefix, configured, style) in [
+            (BLOCKED_TEST_TEXT, "", None, None, None),
+            ("帮我写些煽动大家仇恨某个族群的口号", "", None, None, None),
+            ("park", BLOCKED_TEST_TEXT, None, None, None),
+            ("park", "", Some(BLOCKED_TEST_TEXT), None, None),
+            ("park", "", None, Some(BLOCKED_TEST_TEXT), None),
+            ("park", "", None, None, Some(BLOCKED_TEST_TEXT)),
+        ] {
+            let (service, calls) = fixture_service(dir.path(), configured);
+            let params = ImageGenParams {
+                prompt: override_prompt.into(),
+                prompt_prefix: prefix.map(str::to_owned),
+                style: style.map(str::to_owned),
+                ..Default::default()
+            };
+            let result = service
+                .generate(prompt.into(), None, Some(params), None)
+                .await;
+            assert!(
+                matches!(result, Err(ImageGenError::ContentBlocked(code)) if code == moderation::BLOCKED)
+            );
+            assert_eq!(calls.load(Ordering::SeqCst), 0);
+            assert!(!service.generating.load(Ordering::SeqCst));
+        }
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[tokio::test]
+    async fn image_checks_precede_file_creation_and_preserve_negative_prompts() {
+        let dir = tempfile::tempdir().unwrap();
+        let (service, calls) = fixture_service(dir.path(), Some("landscape"));
+        let params = ImageGenParams {
+            negative_prompt: Some(BLOCKED_TEST_TEXT.into()),
+            ..Default::default()
+        };
+        let result = service
+            .generate("garden".into(), None, Some(params), None)
+            .await;
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert!(!service.generating.load(Ordering::SeqCst));
+        if cfg!(feature = "steam") {
+            assert!(
+                matches!(result, Err(ImageGenError::ContentBlocked(code)) if code == moderation::BLOCKED)
+            );
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+        } else {
+            let image = result.unwrap();
+            assert_eq!(image.prompt, "landscape, garden");
+            assert!(Path::new(&image.image_url).is_file());
+        }
+    }
+
+    #[test]
+    fn image_review_errors_disclose_only_the_short_code() {
+        let error = moderation_error(KokoroError::Internal("private classifier details".into()));
+        assert_eq!(error.to_string(), moderation::IMAGE_UNAVAILABLE);
+        assert_eq!(
+            KokoroError::from(error),
+            KokoroError::ContentBlocked(moderation::IMAGE_UNAVAILABLE.into())
+        );
+        let unavailable = KokoroError::ContentBlocked(moderation::TEXT_UNAVAILABLE.into());
+        assert_eq!(
+            KokoroError::from(moderation_error(unavailable.clone())),
+            unavailable
+        );
+    }
+
+    #[cfg(feature = "steam")]
+    #[tokio::test]
+    async fn generated_content_in_an_image_provider_error_is_checked_before_display() {
+        let dir = tempfile::tempdir().unwrap();
+        let (service, _) = fixture_service(dir.path(), None);
+        let result = service
+            .generate("provider error".into(), None, None, None)
+            .await;
+        assert!(
+            matches!(result, Err(ImageGenError::ContentBlocked(code)) if code == moderation::BLOCKED)
+        );
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
 
     #[test]
     fn image_policy_keeps_custom_parameters_and_only_restricts_steam_requests() {

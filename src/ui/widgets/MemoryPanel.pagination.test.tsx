@@ -5,6 +5,7 @@ import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { events } from "@/lib/generated/ipc";
 import MemoryPanel from "./MemoryPanel";
+import * as channel from "@/lib/distribution";
 
 vi.mock("react-i18next", () => ({
     useTranslation: () => ({ t: (key: string) => key }),
@@ -77,6 +78,17 @@ afterEach(async () => {
     clearMocks();
     vi.restoreAllMocks();
     vi.useRealTimers();
+});
+
+it("keeps a blocked Steam memory draft editable and shows the safety notice", async () => {
+    vi.spyOn(channel, "distribution", "get").mockReturnValue({
+        ...channel.distribution, channel: "steam", restrictExplicitContent: true,
+    });
+    update.mockRejectedValueOnce({ code: "ContentBlocked", message: "content_blocked" });
+    await act(async () => host.querySelector<HTMLButtonElement>('[title="common.actions.edit"]')!.click());
+    await act(async () => host.querySelector<HTMLButtonElement>('[title="common.actions.save"]')!.click());
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe("chat.errors.content_blocked");
+    expect(host.querySelector("textarea")?.value).toBe("row-1A");
 });
 
 it("keeps earlier rows searchable after Load more and refresh", async () => {

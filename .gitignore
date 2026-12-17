@@ -91,3 +91,4 @@ output/playwright/chat-lifecycle/
 
 # Local evidence for the backend state ownership validation
 output/state-ownership/
+/public/live2dcubismcore.min.js

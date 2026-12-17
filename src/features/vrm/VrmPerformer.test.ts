@@ -5,6 +5,7 @@ import {
 } from "@pixiv/three-vrm";
 import { afterEach, expect, it, vi } from "vitest";
 import { VrmPerformer } from "./VrmPerformer";
+import { stopBrowserSpeech, trackBrowserSpeech } from "@/core/services/browser-speech-timing";
 
 function joint(parent: Object3D, x: number, y: number) {
   const node = new Bone();
@@ -57,6 +58,80 @@ function setup(version: "0" | "1" = "1", presets?: string[]) {
 }
 
 afterEach(() => vi.unstubAllGlobals());
+
+it("prioritizes timed vowels and closes lips on bilabial stops despite a loud signal", () => {
+  const { performer, manager } = setup("1", ["aa", "ih", "ou", "ee", "oh"]);
+  const sample = { amplitude: 0.8, lowFreqEnergy: 1, highFreqEnergy: 0 };
+  performer.updateSpeech({ ...sample, viseme: "I" });
+  performer.update(0.08, null);
+  expect(manager.getValue("ih")).toBeGreaterThan(0.6);
+  expect(manager.getValue("oh")).toBe(0);
+  performer.updateSpeech({ ...sample, viseme: "PP" });
+  performer.update(0.04, null);
+  expect(manager.getValue("ih")).toBeLessThan(0.01);
+  performer.updateSpeech({ ...sample, viseme: "U" });
+  performer.update(0.06, null);
+  expect(manager.getValue("ou")).toBeGreaterThan(0.5);
+});
+
+it.each(["0", "1"] as const)("waves with the palm above the shoulder then lowers the arm on VRM %s", version => {
+  const { performer, right, manager } = setup(version);
+  performer.playCue(performer.resolveInteractionSemanticCue("long_press", "head"));
+  for (let i = 0; i < 45; i++) performer.update(1 / 60, null);
+  const wristHeight = () => right.hand.getWorldPosition(new Vector3()).y - right.upperArm.getWorldPosition(new Vector3()).y;
+  expect(wristHeight()).toBeGreaterThan(0.09);
+  expect(manager.getValue("happy")).toBeGreaterThan(0.6);
+  for (let i = 0; i < 48; i++) performer.update(1 / 30, null);
+  expect(wristHeight()).toBeLessThan(-0.4);
+});
+
+it("lets the eyes lead the head and resolves a mixed-case custom surprise", () => {
+  const { performer, vrm, manager } = setup("0", ["Surprised"]);
+  performer.playCue("emotion:surprised");
+  performer.update(0.06, { x: 1, y: 0 });
+  const firstYaw = vrm.lookAt!.yaw;
+  const head = vrm.humanoid.getNormalizedBoneNode("head")!;
+  expect(head.rotation.y).toBeLessThan(0.1);
+  performer.update(0.6, { x: 1, y: 0 });
+  expect(head.rotation.y).toBeGreaterThan(0.25);
+  expect(vrm.lookAt!.yaw).toBeLessThan(firstYaw);
+  expect(manager.getValue("Surprised")).toBeGreaterThan(0.7);
+});
+
+it("mixes five mouth shapes without overshooting and closes after a lost audio stream", () => {
+  const names = ["aa", "ih", "ou", "ee", "oh"];
+  const { performer, manager } = setup("1", names);
+  for (const balance of [1, 0, -1]) {
+    for (let i = 0; i < 10; i++) {
+      performer.updateSpeech({ amplitude: 0.32, lowFreqEnergy: 1 + balance, highFreqEnergy: 1 - balance, midFreqEnergy: 0.45 });
+      performer.update(1 / 30, null);
+      expect(names.reduce((sum, name) => sum + manager.getValue(name)!, 0)).toBeLessThanOrEqual(1);
+    }
+    for (const name of balance > 0 ? ["ou", "oh"] : balance < 0 ? ["ih", "ee"] : ["aa"]) {
+      expect(manager.getValue(name)).toBeGreaterThan(0.1);
+    }
+  }
+  for (let i = 0; i < 20; i++) performer.update(1 / 30, null);
+  for (const name of names) expect(manager.getValue(name)).toBe(0);
+});
+
+it("keeps a newer browser utterance active when the previous one ends late", () => {
+  vi.stubGlobal("window", { speechSynthesis: { speaking: true, paused: false } });
+  const { performer, manager } = setup("1", ["ee"]);
+  const first = { rate: 1 } as SpeechSynthesisUtterance;
+  const second = { rate: 1 } as SpeechSynthesisUtterance;
+  try {
+    trackBrowserSpeech(first);
+    trackBrowserSpeech(second);
+    stopBrowserSpeech(first);
+    performer.update(0.05, null);
+    expect(manager.getValue("ee")).toBeGreaterThan(0.05);
+  } finally {
+    stopBrowserSpeech();
+  }
+  performer.update(0.5, null);
+  expect(manager.getValue("ee")).toBe(0);
+});
 
 it.each(["0", "1"] as const)("relaxes arms and tracks screen gaze in VRM %s", version => {
   const { manager, performer, head, left, right } = setup(version);

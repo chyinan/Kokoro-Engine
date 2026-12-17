@@ -70,7 +70,7 @@ function VrmStage({ modelId, backgroundLight, onModelLoaded, ...view }: AvatarVi
   const onLoadError = useCallback((error: unknown) => {
     if (currentAttempt.current !== attempt) return;
     console.warn("[AvatarStage] VRM unavailable, trying the built-in fallback", error);
-    startAttempt(attempt.id === DEFAULT_VRM_MODEL_ID ? null : DEFAULT_VRM_MODEL_ID);
+    startAttempt(attempt.id === DEFAULT_VRM_MODEL_ID || !import.meta.env.KOKORO_HAS_DEFAULT_VRM ? null : DEFAULT_VRM_MODEL_ID);
   }, [attempt, startAttempt]);
   useEffect(() => {
     let disposed = false;
@@ -99,7 +99,7 @@ function VrmStage({ modelId, backgroundLight, onModelLoaded, ...view }: AvatarVi
 
   return <>
     {attempt.id === null
-      ? <AvatarStage {...view} model={builtinModel} onModelLoaded={onModelLoaded} />
+      ? (import.meta.env.KOKORO_HAS_HIYORI && <AvatarStage {...view} model={builtinModel} onModelLoaded={onModelLoaded} />)
       : Viewer && <Viewer key={attempt.revision} {...view} modelId={attempt.id}
           backgroundLight={backgroundLight} onModelLoaded={onVrmLoaded} onLoadError={onLoadError} />}
     {attempt.id !== modelId && <div role="status" className="pointer-events-none absolute top-4 inset-x-4 text-center text-xs">
@@ -115,6 +115,11 @@ export function AvatarStage({ model = builtinModel, ...view }: AvatarViewProps &
     case "live2d": {
       // A saved selection or a Mod can carry an external URL even if its
       // source and path both describe the built-in model.
+      if (!import.meta.env.KOKORO_HAS_HIYORI) {
+        return import.meta.env.KOKORO_HAS_DEFAULT_VRM
+          ? <VrmStage key={DEFAULT_VRM_MODEL_ID} {...view} modelId={DEFAULT_VRM_MODEL_ID} />
+          : <MissingAvatar />;
+      }
       const selected = distribution.allowCustomLive2d ? model : builtinModel;
       return (
         <Live2DViewerLoader
@@ -131,4 +136,9 @@ export function AvatarStage({ model = builtinModel, ...view }: AvatarViewProps &
 /** Preserve the original layout slot and its flat props for existing Mods. */
 export function Live2DStage({ modelUrl, modelPath, modelSource, ...view }: Live2DViewerProps) {
   return <AvatarStage {...view} model={{ kind: "live2d", url: modelUrl, path: modelPath, source: modelSource }} />;
+}
+
+function MissingAvatar() {
+  const { t } = useTranslation();
+  return <span role="status">{t("settings.privacy.importAvatar")}</span>;
 }

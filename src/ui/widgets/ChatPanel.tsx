@@ -4,6 +4,7 @@ import { clsx } from "clsx";
 import { Trash2, AlertCircle, MessageCircle, ChevronLeft, ImagePlus, History } from "lucide-react";
 import { setVisionTextInputFocused, type ChatViewSnapshot } from "@/lib/kokoro-bridge";
 import { chatApplication } from "@/lib/chat/application";
+import { moderationMessage } from "@/lib/moderation";
 import { getLatestCameraFrame } from "@/lib/camera-frame-cache";
 import { APP_SETTING_KEYS, readBooleanSetting, readJsonSetting } from "@/lib/app-settings";
 import { useTranslation } from "react-i18next";
@@ -28,6 +29,7 @@ interface ChatPanelProps extends Partial<ChatPanelResizeProps> {
 const DEFAULT_CHAT_PANEL_WIDTH = 350;
 
 function ErrorToast({ message, requestId, onDismiss }: { message: string; requestId?: string; onDismiss: () => void }) {
+    const { t } = useTranslation();
     const claimed = useFailureAnnouncement(requestId);
     useEffect(() => {
         const timer = setTimeout(onDismiss, 4000);
@@ -45,7 +47,7 @@ function ErrorToast({ message, requestId, onDismiss }: { message: string; reques
         >
             <AlertCircle size={14} strokeWidth={1.5} className="mt-0.5 shrink-0" />
             <span className="min-w-0 flex-1 break-words leading-relaxed [overflow-wrap:anywhere]">
-                {message}
+                {moderationMessage(message, t) ?? message}
             </span>
         </motion.div>
     );

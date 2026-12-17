@@ -2,6 +2,9 @@
 use serde::Serialize;
 
 const STEAM: bool = cfg!(feature = "steam");
+pub(crate) fn allows_avatar_request(window: &str, method: &tauri::http::Method) -> bool {
+    !STEAM || (matches!(window, "main" | "pet") && method == tauri::http::Method::GET)
+}
 pub(crate) const ALLOW_CUSTOM_LIVE2D: bool = !STEAM;
 pub(crate) const ALLOW_JAILBREAK: bool = !STEAM;
 pub(crate) const RESTRICT_EXPLICIT_CONTENT: bool = STEAM;
@@ -48,6 +51,16 @@ pub fn plugin<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn steam_limits_avatar_bytes_to_the_two_renderers() {
+        use tauri::http::Method;
+        for label in ["main", "pet"] {
+            assert!(allows_avatar_request(label, &Method::GET));
+        }
+        assert_eq!(allows_avatar_request("bubble", &Method::GET), !STEAM);
+        assert_eq!(allows_avatar_request("main", &Method::POST), !STEAM);
+    }
 
     #[test]
     fn engine_and_windows_agree_on_build_policy() {

@@ -3,11 +3,11 @@ import { clsx } from "clsx";
 import { Plus, Save, Trash2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Select } from "@/components/ui/select";
-import { createProvider, getProviderTypeLabel } from "@/features/onboarding/provider-setup";
+import { createProvider, getProviderTypeLabel, OPENAI_COMPATIBLE_PRESETS } from "@/features/onboarding/provider-setup";
 import { getKokoroErrorMessage, saveLlmConfig, type LlmConfig } from "@/lib/kokoro-bridge";
 import { labelClasses } from "../../styles/settings-primitives";
 import {
-  applyProviderPreset, matchingPreset, normalizeSelectedProviders, snapshotProviderPreset,
+  applyProviderPreset, availableProviders, matchingPreset, normalizeSelectedProviders, snapshotProviderPreset,
 } from "./llm-provider-config";
 
 function getProviderLocationLabel(providerType: string): "cloud" | "local" | "runtime" {
@@ -34,6 +34,24 @@ export function LlmProviderSelection({
   const currentPreset = selectedPresetId ? undefined : matchingPreset(config);
   const presets = config.presets ?? [];
   const selected = presets.find(preset => preset.id === selectedPresetId);
+
+  function chooseEndpoint(preset: typeof OPENAI_COMPATIBLE_PRESETS[number]) {
+    const providers = availableProviders(config);
+    const existing = providers.find(item => item.provider_type === preset.providerType
+      && item.base_url?.trim().replace(/\/+$/, "") === preset.baseUrl);
+    if (existing) {
+      onChange(normalizeSelectedProviders({ ...config, providers, active_provider: existing.id }));
+      return;
+    }
+    let id = preset.id;
+    for (let n = 2; providers.some(item => item.id === id); n++) id = preset.id + "-" + n;
+    const provider = {
+      ...createProvider(preset.providerType, providers), id,
+      base_url: preset.baseUrl, model: preset.model,
+      api_key_env: preset.id === "openai" ? "OPENAI_API_KEY" : undefined,
+    };
+    onChange({ ...config, providers: [...providers, provider], active_provider: id });
+  }
 
   function providerLabel(type: string) {
     if (type === "openai_responses") return t("settings.api.provider_types.openai_responses");
@@ -103,12 +121,23 @@ export function LlmProviderSelection({
         </div>
       </div>
 
+      <div>
+        <div className={labelClasses}>{t("onboarding.workflow.provider.preset")}</div>
+        <div className="flex flex-wrap gap-2">
+          {OPENAI_COMPATIBLE_PRESETS.map(preset =>
+            <button type="button" key={preset.id} onClick={() => chooseEndpoint(preset)}
+              className="rounded-md border border-[var(--color-border)] px-2.5 py-1.5 text-xs hover:border-[var(--color-accent)]">
+              {preset.label}
+            </button>)}
+        </div>
+      </div>
+
       {/* Provider Selector */}
       <div>
         <label className={labelClasses}>{t("settings.api.provider_label")}</label>
-        <div className="flex gap-2">
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
           {config.providers.map(provider => (
-            <div key={provider.id} className="relative flex-1 group/card">
+            <div key={provider.id} className="relative min-w-0 group/card">
               <button
                 onClick={() => onChange(normalizeSelectedProviders({ ...config, active_provider: provider.id }))}
                 className={clsx(
@@ -118,7 +147,7 @@ export function LlmProviderSelection({
                     : "border-[var(--color-border)] text-[var(--color-text-muted)] hover:border-[var(--color-text-muted)]"
                 )}
               >
-                <div className="font-medium capitalize">{provider.id}</div>
+                <div className="truncate font-medium capitalize">{provider.id}</div>
                 <div className="text-[8px] leading-tight whitespace-nowrap opacity-70 mt-0.5 overflow-hidden">
                   {t(`settings.api.provider_locations.${getProviderLocationLabel(provider.provider_type)}`, {
                     defaultValue: getProviderLocationLabel(provider.provider_type),

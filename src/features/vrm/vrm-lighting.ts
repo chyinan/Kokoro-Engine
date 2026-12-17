@@ -11,6 +11,26 @@ const faceDetail = /eye|lash|brow|mouth|teeth|tongue|睫|まつげ|眉|瞳|口/i
 const glint = /eye[ _.-]*(?:high ?light|shine|catch)|ハイライト|眼睛高光/i;
 
 /** Capture authored values once. All presets are absolute, including a return to eco. */
+/** The built-in body atlas paints lace threads at zero reflectance. Restore
+ * diffuse reflectance before the MToon lighting pass, including its shade ramp.
+ * This UV island is specific to AvatarSample_A · Kokoro. */
+export function tuneKokoroLace(vrm: Pick<VRM, "materials">) {
+  for (const material of vrm.materials ?? []) {
+    if (!(material instanceof MToonMaterial) || material.isOutline ||
+        !material.name.startsWith("F00_000_00_Body_00_SKIN")) continue;
+    const marker = "material.shadingShift = shadingShiftFactor;";
+    material.fragmentShader = material.fragmentShader.replace(marker, `
+      float fabric = (1.0 - smoothstep(0.08, 0.18, max(max(diffuseColor.r, diffuseColor.g), diffuseColor.b)))
+        * smoothstep(0.12, 0.15, uv.y) * (1.0 - smoothstep(0.39, 0.45, uv.y))
+        * (1.0 - smoothstep(0.18, 0.24, abs(uv.x - 0.5)));
+      float lace = 1.0 - smoothstep(0.002, 0.022, diffuseColor.g);
+      vec3 thread = vec3(0.024, 0.026, 0.034) * fabric * (1.0 + 0.62 * lace);
+      material.diffuseColor += thread;
+      material.shadeColor += thread * vec3(0.58, 0.54, 0.64);
+      ${marker}`);
+  }
+}
+
 function materialTuning(material: MToonMaterial) {
   const name = material.name;
   if (glint.test(name) && material.emissive.getHex() === 0) {

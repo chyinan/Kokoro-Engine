@@ -1,4 +1,5 @@
 use crate::error::KokoroError;
+use crate::moderation;
 use crate::vision::capture::{list_screens, CaptureOptions, ScreenInfo};
 use crate::vision::config::VisionConfig;
 use crate::vision::context::{VisionObservation, VisionObservationSource};
@@ -17,6 +18,7 @@ pub async fn upload_vision_image(
     filename: String,
 ) -> Result<String, KokoroError> {
     let _upload = crate::ipc::admit_operation(&app_handle, "vision", "local-upload")?;
+    moderation::check_image(&file_bytes).await?;
     let server = state.lock().await;
     server
         .upload(&file_bytes, &filename)
@@ -129,7 +131,9 @@ pub async fn capture_screen_now(
             &config,
             &captured.jpeg_bytes,
             Some(&llm_service),
-        ) => result.map_err(KokoroError::ExternalService)?,
+        ) => result.map_err(|message| {
+            moderation::from_code(&message).unwrap_or(KokoroError::ExternalService(message))
+        })?,
     };
     state
         .context

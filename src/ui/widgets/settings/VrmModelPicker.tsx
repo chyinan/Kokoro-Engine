@@ -8,29 +8,32 @@ import { getKokoroErrorMessage } from "@/lib/kokoro-bridge";
 import { deleteVrmModel, importVrmModel, listVrmModels, type VrmModelInfo } from "@/lib/vrm";
 import { labelClasses } from "../../styles/settings-primitives";
 
+export type VrmMutation = "import" | "delete";
+
 interface VrmModelPickerProps {
     selectedId: string;
     onSelect: (id: string | null) => void;
-    onBusyChange?: (busy: boolean) => void;
+    onMutationChange?: (operation: VrmMutation | null) => void;
+    deleteDisabled?: boolean;
 }
 
-export default function VrmModelPicker({ selectedId, onSelect, onBusyChange }: VrmModelPickerProps) {
+export default function VrmModelPicker({ selectedId, onSelect, onMutationChange, deleteDisabled }: VrmModelPickerProps) {
     const { t } = useTranslation();
     const [models, setModels] = useState<VrmModelInfo[]>([]);
     const [error, setError] = useState<string | null>(null);
-    const [pending, setPending] = useState<"list" | "import" | "delete" | null>(null);
+    const [pending, setPending] = useState<"list" | VrmMutation | null>(null);
     const inFlight = useRef(false);
     const revision = useRef(0);
 
     // An import may finish after Cancel, a switch to Live2D or a character
     // change. Its file stays in the library, but the new draft owns selection.
-    const run = async (operation: "list" | "import" | "delete", model?: VrmModelInfo) => {
+    const run = async (operation: "list" | VrmMutation, model?: VrmModelInfo) => {
         if (inFlight.current) return;
         const current = ++revision.current;
         inFlight.current = true;
         setPending(operation);
         setError(null);
-        if (operation !== "list") onBusyChange?.(true);
+        if (operation !== "list") onMutationChange?.(operation);
         try {
             if (operation === "import") {
                 const file = await open({
@@ -61,7 +64,7 @@ export default function VrmModelPicker({ selectedId, onSelect, onBusyChange }: V
             if (current === revision.current) {
                 inFlight.current = false;
                 setPending(null);
-                if (operation !== "list") onBusyChange?.(false);
+                if (operation !== "list") onMutationChange?.(null);
             }
         }
     };
@@ -71,7 +74,7 @@ export default function VrmModelPicker({ selectedId, onSelect, onBusyChange }: V
         return () => {
             revision.current++;
             inFlight.current = false;
-            onBusyChange?.(false);
+            onMutationChange?.(null);
         };
     }, []);
 
@@ -79,7 +82,7 @@ export default function VrmModelPicker({ selectedId, onSelect, onBusyChange }: V
     const builtin = models.find(model => model.id === DEFAULT_VRM_MODEL_ID) ?? {
         id: DEFAULT_VRM_MODEL_ID, name: t("settings.model.list.builtin"), version: "", built_in: true,
     };
-    const available = [builtin, ...models.filter(model => model.id !== builtin.id)];
+    const available = import.meta.env.KOKORO_HAS_DEFAULT_VRM ? [builtin, ...models.filter(model => model.id !== builtin.id)] : models;
     const missing = !available.some(model => model.id === selectedId);
     return (
         <div className="space-y-3">
@@ -128,7 +131,7 @@ export default function VrmModelPicker({ selectedId, onSelect, onBusyChange }: V
                                     VRM {model.version}
                                 </span>
                             </button>
-                            {!readOnly && <button type="button" disabled={pending !== null} onClick={() => void run("delete", model)}
+                            {!readOnly && <button type="button" disabled={deleteDisabled || pending !== null} onClick={() => void run("delete", model)}
                                 aria-label={t("settings.model.vrm.delete", { name: model.name })}
                                 className="rounded-md p-2 text-[var(--color-text-muted)] hover:text-[var(--color-error)]">
                                 <Trash2 size={14} />

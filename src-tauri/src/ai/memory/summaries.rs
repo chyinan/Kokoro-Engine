@@ -1,9 +1,10 @@
 //! Session summaries and conversation summary scheduling.
 
 use super::{
-    now_ts, ConversationSummaryRecord, ConversationSummaryStatus, ConversationSummaryTask,
-    MemoryManager,
+    memory_scope_guard, now_ts, review_memory_text, ConversationSummaryRecord,
+    ConversationSummaryStatus, ConversationSummaryTask, MemoryManager,
 };
+use crate::chat::ownership::MemoryWriteScope;
 use anyhow::Result;
 use sqlx::Row;
 
@@ -35,15 +36,18 @@ impl MemoryManager {
     }
     /// Save a session summary for a character.
     pub async fn save_session_summary(&self, character_id: &str, summary: &str) -> Result<()> {
-        self.save_session_summary_unlocked(character_id, summary)
+        self.save_session_summary_with_scope(character_id, summary, None)
             .await
     }
 
-    pub(crate) async fn save_session_summary_unlocked(
+    pub(crate) async fn save_session_summary_with_scope(
         &self,
         character_id: &str,
         summary: &str,
+        scope: Option<&MemoryWriteScope>,
     ) -> Result<()> {
+        review_memory_text(summary, scope).await?;
+        let _commit = memory_scope_guard(scope).await?;
         sqlx::query(
             "INSERT INTO session_summaries (character_id, summary, created_at) VALUES (?, ?, ?)",
         )
@@ -69,7 +73,11 @@ impl MemoryManager {
         .fetch_all(&self.db)
         .await?;
 
-        Ok(rows.iter().map(|r| r.get("summary")).collect())
+        Ok(rows
+            .iter()
+            .map(|r| r.get::<String, _>("summary"))
+            .filter(|text| !crate::moderation::is_blocked(text))
+            .collect())
     }
 
     pub async fn get_latest_conversation_summary(
@@ -87,16 +95,18 @@ impl MemoryManager {
         .fetch_optional(&self.db)
         .await?;
 
-        Ok(row.map(|r| ConversationSummaryRecord {
-            conversation_id: r.get("conversation_id"),
-            version: r.get("version"),
-            start_message_id: r.get("start_message_id"),
-            end_message_id: r.get("end_message_id"),
-            summary: r.get("summary"),
-            status: ConversationSummaryStatus::from_db(r.get::<String, _>("status").as_str()),
-            failure_count: r.get("failure_count"),
-            updated_at: r.get("updated_at"),
-        }))
+        Ok(row
+            .filter(|r| !crate::moderation::is_blocked(r.get::<&str, _>("summary")))
+            .map(|r| ConversationSummaryRecord {
+                conversation_id: r.get("conversation_id"),
+                version: r.get("version"),
+                start_message_id: r.get("start_message_id"),
+                end_message_id: r.get("end_message_id"),
+                summary: r.get("summary"),
+                status: ConversationSummaryStatus::from_db(r.get::<String, _>("status").as_str()),
+                failure_count: r.get("failure_count"),
+                updated_at: r.get("updated_at"),
+            }))
     }
 
     pub async fn get_conversation_summary_task(
@@ -188,7 +198,7 @@ impl MemoryManager {
         .fetch_all(&self.db)
         .await?;
 
-        let mut visible = Vec::new();
+        let mut visible = Vec::with_capacity(CONVERSATION_SUMMARY_MAX_MESSAGES);
         for row in message_rows {
             let metadata_raw: Option<String> = row.get("metadata");
             let metadata_json = metadata_raw
@@ -216,24 +226,26 @@ impl MemoryManager {
             ) {
                 continue;
             }
-            if row.get::<String, _>("role") == "context" {
+            let role: String = row.get("role");
+            if role == "context" || crate::moderation::is_blocked(&role) {
                 continue;
             }
 
-            visible.push((
-                row.get::<i64, _>("id"),
-                row.get::<String, _>("role"),
-                row.get::<String, _>("content"),
-            ));
+            let content: String = row.get("content");
+            if !crate::moderation::is_blocked(&content) {
+                visible.push((row.get::<i64, _>("id"), role, content));
+                if visible.len() == CONVERSATION_SUMMARY_MAX_MESSAGES {
+                    break;
+                }
+            }
         }
 
         if visible.len() < CONVERSATION_SUMMARY_MIN_MESSAGES {
             return Ok(None);
         }
 
-        let chunk = &visible[..visible.len().min(CONVERSATION_SUMMARY_MAX_MESSAGES)];
-        let start_message_id = chunk.first().map(|(id, _, _)| *id).unwrap_or(0);
-        let end_message_id = chunk.last().map(|(id, _, _)| *id).unwrap_or(0);
+        let start_message_id = visible.first().map(|(id, _, _)| *id).unwrap_or(0);
+        let end_message_id = visible.last().map(|(id, _, _)| *id).unwrap_or(0);
         if start_message_id == 0 || end_message_id == 0 {
             return Ok(None);
         }
@@ -262,7 +274,7 @@ impl MemoryManager {
         .await?
         .last_insert_rowid();
 
-        let transcript = chunk
+        let transcript = visible
             .iter()
             .map(|(_, role, content)| format!("{}: {}", role, content))
             .collect::<Vec<_>>()
@@ -293,6 +305,38 @@ impl MemoryManager {
     }
 
     pub async fn complete_conversation_summary(&self, record_id: i64, summary: &str) -> Result<()> {
+        self.finish_conversation_summary(record_id, Ok(summary), None)
+            .await
+    }
+
+    pub(crate) async fn finish_conversation_summary(
+        &self,
+        record_id: i64,
+        result: Result<&str, String>,
+        scope: Option<&MemoryWriteScope>,
+    ) -> Result<()> {
+        let review = match &result {
+            Ok(summary) => review_memory_text(summary, scope).await,
+            Err(_) => Ok(()),
+        };
+        let Ok(_commit) = memory_scope_guard(scope).await else {
+            // Revocation during generation or review must not stall later retries.
+            sqlx::query("DELETE FROM conversation_summaries WHERE id=? AND status='running'")
+                .bind(record_id)
+                .execute(&self.db)
+                .await?;
+            return Ok(());
+        };
+        let summary = match result {
+            Err(error) => return self.fail_conversation_summary(record_id, &error).await,
+            Ok(summary) => summary,
+        };
+        if let Err(error) = review {
+            // A rejected generation must release the running slot for later retries.
+            self.fail_conversation_summary(record_id, "summary rejected by content policy")
+                .await?;
+            return Err(error);
+        }
         let now = chrono::Utc::now().timestamp();
         sqlx::query(
             "UPDATE conversation_summaries

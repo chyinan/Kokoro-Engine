@@ -8,6 +8,7 @@ const fakes = vi.hoisted(() => ({
   read: vi.fn(), loadConversation: vi.fn(), cancelTts: vi.fn().mockResolvedValue(undefined),
   finishChatPlayback: vi.fn().mockResolvedValue(undefined),
   player: null as unknown as AudioStreamManager,
+  interrupt: null as (() => void) | null,
 }));
 vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn(async (name: string, callback: (event: { payload: unknown }) => unknown) => {
@@ -28,7 +29,14 @@ vi.mock("../../lib/kokoro-bridge", () => ({
   getLatestTtsRequestId: vi.fn(() => null), loadConversation: fakes.loadConversation,
 }));
 vi.mock("./voice-interrupt-service", () => ({
-  VoiceInterruptService: class { start = vi.fn().mockResolvedValue(undefined); stop = vi.fn(); onInterrupt() { return () => {}; } },
+  VoiceInterruptService: class {
+    start = vi.fn().mockResolvedValue(undefined);
+    stop = vi.fn();
+    onInterrupt(callback: () => void) {
+      fakes.interrupt = callback;
+      return () => { fakes.interrupt = null; };
+    }
+  },
 }));
 const scope = { client_request_id: "request-a", turn_id: "turn-a", character_id: "role-a", conversation_id: "conversation-a", selection_generation: 1 };
 const emitEvent = (name: string, payload: object) => fakes.handlers.get(name)!({ payload });
@@ -84,6 +92,22 @@ describe("automatic speech follows the selected view", () => {
     await start(); await browser();
     await emitEvent("tts:audio", { request_id: "chat_turn-a", data: [1, 2, 3], format: { codec: "wav" } }); await settle();
     expect(spoken).toEqual(["A reply"]); expect(sources).toHaveLength(1); expect(sources[0].start).toHaveBeenCalledOnce();
+  });
+  it.each(["before", "after"])("keeps speech interruptible when the browser starts %s synthesis ends", async order => {
+    vi.stubGlobal("localStorage", { getItem: (key: string) => key === "kokoro_voice_interrupt" ? "true" : "false" });
+    const speak = vi.spyOn(window.speechSynthesis, "speak");
+    await start(); await browser();
+    const utterance = speak.mock.calls[0][0];
+    const begin = () => utterance.onstart!.call(utterance, {} as SpeechSynthesisEvent);
+    if (order === "before") begin();
+    await emitEvent("tts:end", { request_id: "chat_turn-a", status: "completed" });
+    if (order === "after") begin();
+    expect(fakes.finishChatPlayback).not.toHaveBeenCalled();
+    browserCancel.mockClear();
+    fakes.interrupt?.();
+    expect(browserCancel).toHaveBeenCalledOnce();
+    expect(fakes.cancelTts).toHaveBeenCalledWith("chat_turn-a");
+    expect(fakes.interrupt).toBeNull();
   });
   it("revokes queued browser speech and late chunks after A to B to A", async () => {
     await start(); await browser(); const cancels = browserCancel.mock.calls.length;

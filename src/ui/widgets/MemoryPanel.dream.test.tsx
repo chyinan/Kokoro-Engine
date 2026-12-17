@@ -122,8 +122,10 @@ it("keeps Bob's pending decision disabled when Alice's previous decision fails",
     await act(async () => failAlice(new Error("Alice failed")));
     expect.soft(button(approve).disabled).toBe(true);
     expect.soft(host.textContent).not.toContain("Alice failed");
+    pendingProposals.mockResolvedValueOnce([]);
     await act(async () => complete());
-    expect(button(approve).disabled).toBe(false);
+    expect(button(approve)).toBeUndefined();
+    expect(host.textContent).not.toContain("proposal-B");
 });
 
 it("refreshes the current list if the user returns to Alice before her run completes", async () => {
@@ -148,6 +150,72 @@ it("does not let a delayed poll restore a proposal rejected in the meantime", as
     expect(host.textContent).not.toContain("proposal-A");
     await act(async () => finish());
     expect(host.textContent).not.toContain("proposal-A");
+});
+
+
+it.each(["approve", "reject"])("removes a committed %s decision while the new proposal read is pending", async action => {
+    const choice = "settings.memory.dream.actions." + action;
+    await click(choice);
+    expect(button(choice).disabled).toBe(true);
+    let finish!: () => void;
+    pendingProposals.mockImplementationOnce(() => new Promise(resolve => {
+        finish = () => resolve([]);
+    }));
+    await act(async () => complete());
+    expect.soft(host.textContent).not.toContain("proposal-A");
+    expect.soft(button(choice)).toBeUndefined();
+    await act(async () => finish());
+    expect(actions).toHaveLength(1);
+    expect(host.textContent).not.toContain("proposal-A");
+});
+
+it("keeps a committed decision removed when refreshing fails, then recovers by polling", async () => {
+    await click("settings.memory.dream.actions.reject");
+    pendingProposals.mockRejectedValueOnce(new Error("Refresh unavailable"));
+    await act(async () => complete());
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("Refresh unavailable");
+    expect.soft(host.textContent).not.toContain("proposal-A");
+    expect.soft(button("settings.memory.dream.actions.approve")).toBeUndefined();
+    pendingProposals.mockResolvedValueOnce([]);
+    await act(async () => vi.advanceTimersByTime(10000));
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+    expect(host.textContent).not.toContain("proposal-A");
+    expect(actions).toEqual(["reject_dream_proposal:1"]);
+});
+
+it("ignores a stale poll that settles in the same turn as a committed decision", async () => {
+    let finish!: () => void;
+    const stale = await pendingProposals("A");
+    pendingProposals.mockImplementationOnce(() => new Promise(resolve => {
+        finish = () => resolve(stale);
+    }));
+    await act(async () => vi.advanceTimersByTime(10000));
+    await click("settings.memory.dream.actions.reject");
+    let finishCurrent!: () => void;
+    pendingProposals.mockImplementationOnce(() => new Promise(resolve => {
+        finishCurrent = () => resolve([]);
+    }));
+    await act(async () => {
+        complete();
+        finish();
+    });
+    expect.soft(host.textContent).not.toContain("proposal-A");
+    await act(async () => finishCurrent());
+    expect(host.textContent).not.toContain("proposal-A");
+});
+
+it("keeps a failed proposal decision visible and retryable", async () => {
+    const approve = "settings.memory.dream.actions.approve";
+    await click(approve);
+    await act(async () => fail(new Error("Decision unavailable")));
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("Decision unavailable");
+    expect(host.textContent).toContain("proposal-A");
+    expect(button(approve).disabled).toBe(false);
+    await click(approve);
+    pendingProposals.mockResolvedValueOnce([]);
+    await act(async () => complete());
+    expect(host.textContent).not.toContain("proposal-A");
+    expect(actions).toEqual(["approve_dream_proposal:1", "approve_dream_proposal:1"]);
 });
 
 it("suspends polling while hidden and never overlaps slow polls", async () => {

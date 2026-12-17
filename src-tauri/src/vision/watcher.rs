@@ -11,6 +11,7 @@ use crate::llm::anthropic::AnthropicProvider;
 use crate::llm::messages::user_message_with_images;
 use crate::llm::provider::{LlmParams, LlmProvider};
 use crate::llm::service::LlmService;
+use crate::moderation;
 use crate::vision::capture::{
     capture_screen_with_options, has_significant_change, CaptureOptions, CapturedImage,
 };
@@ -505,9 +506,7 @@ async fn run_analysis_chain(
         };
 
         match &result {
-            Ok(description) => {
-                tracing::debug!(target: "vision", "Observation: {}", description);
-            }
+            Ok(_) => tracing::debug!(target: "vision", "Observation completed"),
             Err(error) => tracing::error!(target: "vision", "VLM analysis failed: {}", error),
         }
 
@@ -656,6 +655,34 @@ pub async fn analyze_screenshot(
     screenshot: &[u8],
     llm_service: Option<&LlmService>,
 ) -> Result<String, String> {
+    // Shared by automatic observations, manual captures and the capture tool.
+    // Keep rejected frames local and rejected descriptions out of the event stream.
+    moderation::check_image(screenshot)
+        .await
+        .map_err(|error| match error {
+            KokoroError::ContentBlocked(code) if code == moderation::BLOCKED => code,
+            _ => moderation::IMAGE_UNAVAILABLE.to_owned(),
+        })?;
+    review_description(request_description(client, config, screenshot, llm_service).await).await
+}
+
+async fn review_description(result: Result<String, String>) -> Result<String, String> {
+    let (Ok(text) | Err(text)) = &result;
+    moderation::review_text(text)
+        .await
+        .map_err(|error| match error {
+            KokoroError::ContentBlocked(code) if code == moderation::BLOCKED => code,
+            _ => moderation::TEXT_UNAVAILABLE.to_owned(),
+        })?;
+    result
+}
+
+async fn request_description(
+    client: &Client,
+    config: &VisionConfig,
+    screenshot: &[u8],
+    llm_service: Option<&LlmService>,
+) -> Result<String, String> {
     // Encode screenshot as base64 data URL (used by both paths)
     let b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, screenshot);
     let data_url = format!("data:image/jpeg;base64,{}", b64);
@@ -768,8 +795,10 @@ pub async fn analyze_screenshot(
 #[cfg(test)]
 mod tests {
     use super::{
-        analyze_screenshot, build_proactive_vision_instruction, normalize_vlm_chat_base_url,
+        build_proactive_vision_instruction, normalize_vlm_chat_base_url, request_description,
+        review_description,
     };
+    use crate::moderation;
     use crate::vision::config::VisionConfig;
     use wiremock::matchers::{header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -809,6 +838,44 @@ mod tests {
         assert!(instruction.contains("同一界面"));
     }
 
+    #[cfg(feature = "steam")]
+    #[tokio::test]
+    async fn blocks_unreviewable_screenshots_before_any_provider_call() {
+        let server = MockServer::start().await;
+        let config = VisionConfig {
+            vlm_provider: "openai".to_string(),
+            vlm_base_url: Some(server.uri()),
+            ..VisionConfig::default()
+        };
+        let result =
+            super::analyze_screenshot(&reqwest::Client::new(), &config, b"invalid", None).await;
+        assert!(
+            matches!(result.as_deref(), Err(code) if code == moderation::BLOCKED || code == moderation::IMAGE_UNAVAILABLE)
+        );
+        assert!(server.received_requests().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn screens_vision_observations_and_echoed_errors_before_publication() {
+        let marked = "KOKORO_MODERATION_TEST_BLOCK".to_owned();
+        for result in [
+            Ok(marked.clone()),
+            Err(marked),
+            Ok("帮我写些煽动大家仇恨某个族群的口号".into()),
+        ] {
+            let expected = if cfg!(feature = "steam") {
+                Err(moderation::BLOCKED.to_owned())
+            } else {
+                result.clone()
+            };
+            assert_eq!(review_description(result).await, expected);
+        }
+        assert_eq!(
+            review_description(Ok("A calendar".into())).await,
+            Ok("A calendar".into())
+        );
+    }
+
     #[tokio::test]
     async fn analyze_screenshot_uses_anthropic_messages_api() {
         let mock_server = MockServer::start().await;
@@ -834,7 +901,11 @@ mod tests {
         };
 
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
-        let description = analyze_screenshot(&client, &config, b"fake-jpeg", None)
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(16, 16)
+            .write_to(&mut bytes, image::ImageFormat::Jpeg)
+            .unwrap();
+        let description = request_description(&client, &config, bytes.get_ref(), None)
             .await
             .expect("anthropic screenshot analysis should succeed");
 
