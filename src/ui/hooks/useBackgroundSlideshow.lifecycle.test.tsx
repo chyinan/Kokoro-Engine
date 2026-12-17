@@ -94,6 +94,27 @@ describe("background image lifecycle", () => {
     return <BackgroundTab bgConfig={state.config} onBgConfigChange={state.setConfig} backgroundControls={state} />;
   }
 
+  it("does not infer an empty library from removing the only visible import after a read error", async () => {
+    localStorage.setItem("kokoro_bg_config", JSON.stringify({ mode: "slideshow" }));
+    vi.mocked(db.getAllImages).mockRejectedValueOnce(new Error("Library unavailable"));
+    vi.mocked(db.addImage).mockResolvedValueOnce(3);
+    vi.mocked(db.clearAll).mockResolvedValueOnce(undefined);
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await act(async () => root.render(<Library />));
+    } finally {
+      log.mockRestore();
+    }
+    await act(async () => { await state.importFiles([new File(["new"], "new.png")]); });
+    expect(container.querySelector('img[src="blob:image-1"]')).not.toBeNull();
+    await act(async () => state.removeImage(0));
+    expect(state.config.mode).toBe("slideshow");
+    expect(container.textContent).not.toContain("settings.background.library.empty");
+    await act(async () => state.clearImages());
+    expect(state.config.mode).toBe("static");
+    expect(container.textContent).toContain("settings.background.library.empty");
+  });
+
   it.each([[1, 2], [2, 1]])("keeps both removals when deletes finish in order %i, %i", async (first, second) => {
     localStorage.setItem("kokoro_bg_config", JSON.stringify({ mode: "slideshow" }));
     const complete = new Map<number, () => void>();

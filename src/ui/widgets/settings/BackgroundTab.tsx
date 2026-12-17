@@ -176,7 +176,7 @@ export default function BackgroundTab({
                         {t("settings.background.import.folder")}
                     </motion.button>
 
-                    {bg.imageCount > 0 && (
+                    {bg.imagesLoaded !== false && bg.imageCount > 0 && (
                         <div className="flex items-center gap-1.5 ml-auto">
                             <motion.button
                                 whileHover={{ scale: 1.02 }}
@@ -237,7 +237,7 @@ export default function BackgroundTab({
 
                 {/* Loaded image count indicator */}
                 <div className="text-xs text-[var(--color-text-muted)] pt-1 flex justify-between items-center">
-                    <span>{t("settings.background.import.count", { count: bg.imageCount })}</span>
+                    {bg.imagesLoaded !== false && <span>{t("settings.background.import.count", { count: bg.imageCount })}</span>}
                 </div>
 
                 {/* Image preview grid */}
@@ -261,7 +261,7 @@ export default function BackgroundTab({
                             </div>
                         ))}
                     </div>
-                ) : (
+                ) : bg.imagesLoaded !== false && (
                     <div className="text-center py-6 border border-dashed border-[var(--color-border)] rounded-lg text-xs text-[var(--color-text-muted)]">
                         {t("settings.background.library.empty")}
                     </div>

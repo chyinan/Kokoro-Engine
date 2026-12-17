@@ -12,7 +12,8 @@ import { APP_SETTING_KEYS } from "@/lib/app-settings";
 import { DEFAULT_VRM_MODEL_ID } from "@/lib/generated/ipc";
 import { readVrmQuality } from "@/features/vrm/vrm-quality";
 import { emptyCharacterDetails } from "@/features/characters/character-record";
-import { DEFAULT_BACKGROUND_CONFIG } from "../hooks/useBackgroundSlideshow";
+import { db } from "@/lib/db";
+import { DEFAULT_BACKGROUND_CONFIG, useBackgroundSlideshow } from "../hooks/useBackgroundSlideshow";
 import {
   saveVisionConfig,
   saveSttConfig,
@@ -43,6 +44,7 @@ vi.mock("react-i18next", () => ({
 }));
 
 vi.mock("@/lib/db", () => ({
+  db: { getAllImages: vi.fn() },
   characterDb: {
     getAll: vi.fn(async () => []),
     remove: vi.fn(async () => undefined),
@@ -2263,6 +2265,74 @@ describe("SettingsPanel persona lifecycle and isolation", () => {
       root.unmount();
     });
     container.remove();
+  });
+
+  describe("background settings with an unresolved image library", () => {
+    const key = "kokoro_bg_config";
+    const saved = () => JSON.parse(localStorage.getItem(key)!);
+    const close = () => act(async () => container.querySelector<HTMLButtonElement>('[data-onboarding-id="settings-close-button"]')!.click());
+    function BackgroundSettings({ open }: { open: boolean }) {
+      return createElement(SettingsPanel, {
+        isOpen: open, onClose: vi.fn(), activeTab: "bg",
+        backgroundControls: useBackgroundSlideshow(),
+        displayMode: "full", onDisplayModeChange: vi.fn(), customModelPath: null,
+        onCustomModelChange: vi.fn(), renderFps: 60, onRenderFpsChange: vi.fn(),
+        onActivateCharacter: vi.fn(), onCharacterRuntimeChange: vi.fn(),
+      });
+    }
+    const show = (open = true) => act(async () => root.render(createElement(BackgroundSettings, { open })));
+
+    beforeEach(() => {
+      localStorage.setItem(key, JSON.stringify({ mode: "slideshow", interval: 45 }));
+    });
+
+    it("saves blur without disabling slideshow after a failed read, but honors an explicit mode change", async () => {
+      const log = vi.spyOn(console, "error").mockImplementation(() => {});
+      vi.mocked(db.getAllImages).mockRejectedValueOnce(new Error("Image library unavailable"));
+      try {
+        await show();
+        expect(log).toHaveBeenCalledWith("Failed to load background images:", expect.any(Error));
+      } finally {
+        log.mockRestore();
+      }
+      const label = [...container.querySelectorAll("label")].find(el => el.textContent === "settings.background.blur.label");
+      await act(async () => (label!.nextElementSibling as HTMLButtonElement).click());
+      await saveSettings();
+      expect(saved()).toMatchObject({ mode: "slideshow", blur: true, interval: 45 });
+      await act(async () => botButton("settings.background.mode.static").click());
+      await saveSettings();
+      expect(saved()).toMatchObject({ mode: "static", blur: true });
+    });
+
+    it("does not persist a false empty baseline on cancel when images arrive after opening", async () => {
+      let finish!: (images: Awaited<ReturnType<typeof db.getAllImages>>) => void;
+      vi.mocked(db.getAllImages).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+      vi.stubGlobal("URL", class extends URL {
+        static createObjectURL = () => "blob:test";
+        static revokeObjectURL = vi.fn();
+      });
+      try {
+        await show();
+        await act(async () => finish([{ id: 1, blob: new Blob(["image"]), created: 1 }]));
+        expect(container.querySelector('img[src="blob:test"]')).not.toBeNull();
+        await close();
+        await show(false);
+        await show();
+        expect(saved().mode).toBe("slideshow");
+        expect(container.textContent).toContain("settings.background.slideshow.interval");
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+
+    it("still normalizes an explicit slideshow selection for a confirmed empty library", async () => {
+      vi.mocked(db.getAllImages).mockResolvedValueOnce([]);
+      await show();
+      await act(async () => botButton("settings.background.mode.slideshow").click());
+      await saveSettings();
+      expect(saved().mode).toBe("static");
+      expect(container.textContent).not.toContain("settings.background.slideshow.interval");
+    });
   });
 
   it("background image asset actions apply immediately while display preferences follow draft cancel isolation", async () => {
