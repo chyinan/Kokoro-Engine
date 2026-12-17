@@ -61,19 +61,24 @@ export class VoiceInterruptService {
         }
         this.starting = false;
         this.stream = stream;
-        this.audioCtx = new AudioContext();
-        this.analyser = this.audioCtx.createAnalyser();
-        this.analyser.fftSize = 512;
-        this.analyser.smoothingTimeConstant = 0.3;
+        try {
+            this.audioCtx = new AudioContext();
+            this.analyser = this.audioCtx.createAnalyser();
+            this.analyser.fftSize = 512;
+            this.analyser.smoothingTimeConstant = 0.3;
 
-        this.sourceNode = this.audioCtx.createMediaStreamSource(this.stream);
-        this.sourceNode.connect(this.analyser);
-        // Do NOT connect analyser to destination — we don't want to play mic audio
-        this.analysisBuffer = new Uint8Array(this.analyser.frequencyBinCount);
+            this.sourceNode = this.audioCtx.createMediaStreamSource(this.stream);
+            this.sourceNode.connect(this.analyser);
+            // Do NOT connect analyser to destination — we don't want to play mic audio
+            this.analysisBuffer = new Uint8Array(this.analyser.frequencyBinCount);
 
-        this.active = true;
-        this.aboveThresholdSince = null;
-        this.detectLoop();
+            this.active = true;
+            this.aboveThresholdSince = null;
+            this.detectLoop();
+        } catch (error) {
+            this.stop();
+            throw error;
+        }
 
         console.log("[VoiceInterrupt] Started listening");
     }
