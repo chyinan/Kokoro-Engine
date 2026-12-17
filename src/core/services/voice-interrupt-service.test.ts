@@ -21,11 +21,13 @@ describe("VoiceInterruptService microphone lifecycle", () => {
   let service: VoiceInterruptService;
   let getUserMedia: ReturnType<typeof vi.fn>;
   let createContext: ReturnType<typeof vi.fn<() => void>>;
+  let createSource: ReturnType<typeof vi.fn<() => void>>;
   let close: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
     getUserMedia = vi.fn();
     createContext = vi.fn();
+    createSource = vi.fn();
     close = vi.fn().mockResolvedValue(undefined);
     vi.stubGlobal("navigator", { mediaDevices: { getUserMedia } });
     vi.stubGlobal("AudioContext", class {
@@ -36,7 +38,10 @@ describe("VoiceInterruptService microphone lifecycle", () => {
           getByteTimeDomainData: (data: Uint8Array) => data.fill(128),
         };
       }
-      createMediaStreamSource() { return { connect: vi.fn(), disconnect: vi.fn() }; }
+      createMediaStreamSource() {
+        createSource();
+        return { connect: vi.fn(), disconnect: vi.fn() };
+      }
       close = close;
     });
     vi.stubGlobal("requestAnimationFrame", vi.fn(() => 1));
@@ -118,6 +123,30 @@ describe("VoiceInterruptService microphone lifecycle", () => {
     expect(getUserMedia).toHaveBeenCalledTimes(2);
     expect(createContext).toHaveBeenCalledOnce();
     expect(service.isActive).toBe(true);
+  });
+
+  it.each(["context", "source"] as const)("releases the microphone when %s setup fails and supports retry", async failure => {
+    const first = microphone();
+    const retry = microphone();
+    const setupError = new Error("Audio graph unavailable");
+    getUserMedia.mockResolvedValueOnce(first.stream).mockResolvedValueOnce(retry.stream);
+    const setup = failure === "context" ? createContext : createSource;
+    setup.mockImplementationOnce(() => { throw setupError; });
+
+    await expect(service.start()).rejects.toBe(setupError);
+    expect(first.stop).toHaveBeenCalledOnce();
+    expect(service.isActive).toBe(false);
+    expect(requestAnimationFrame).not.toHaveBeenCalled();
+    expect(close).toHaveBeenCalledTimes(failure === "source" ? 1 : 0);
+
+    await service.start();
+    expect(service.isActive).toBe(true);
+    expect(getUserMedia).toHaveBeenCalledTimes(2);
+    expect(first.stop).toHaveBeenCalledOnce();
+    expect(retry.stop).not.toHaveBeenCalled();
+
+    service.stop();
+    expect(retry.stop).toHaveBeenCalledOnce();
   });
 
   it("allows retry after microphone permission is denied", async () => {
