@@ -2,13 +2,30 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <link rel="icon" type="image/svg+xml" href="/vite.svg" />
+    <style>
+      body { margin: 0; background: #101321 }
+      #startup { position: fixed; inset: 0; display: grid; place-content: center; justify-items: center;
+        background: radial-gradient(ellipse at center, #292844, #101321 70%); color: #faf5ff;
+        font: 500 24px system-ui, sans-serif; letter-spacing: .14em }
+      #startup svg { width: 52px; margin-bottom: 18px; color: #f4b8dc }
+      @media (prefers-reduced-motion: no-preference) {
+        #startup svg { animation: heartbeat 1.45s ease-in-out infinite }
+        @keyframes heartbeat { 50% { transform: scale(1.13); filter: drop-shadow(0 0 12px #f192ce88) } }
+      }
+    </style>
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Tauri + React + Typescript</title>
+    <title>Kokoro Engine</title>
   </head>
 
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <div id="startup" role="status" aria-busy="true">
+        <svg viewBox="0 0 48 44" fill="currentColor" aria-hidden="true">
+          <path d="M24 42C15 34 2 25 2 14C2 2 16 -2 24 9C32 -2 46 2 46 14C46 25 33 34 24 42Z"/>
+        </svg>
+        Kokoro
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

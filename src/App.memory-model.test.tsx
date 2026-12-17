@@ -69,6 +69,7 @@ it("shows provider settings even when another startup request fails and others a
   const root = createRoot(host);
   try {
     await act(async () => root.render(<App />));
+    await act(async () => vi.dynamicImportSettled());
     expect(host.querySelector<HTMLInputElement>("#onboarding-provider-model")?.value).toBe("saved-model");
     expect(vi.mocked(invoke).mock.calls.map(([name]) => name)).not.toContain("get_memory_embedding_model_status");
   } finally {
@@ -107,6 +108,7 @@ it.each(["downloading", "verifying"])("keeps the failed %s attempt retryable eve
   const root = createRoot(host);
   try {
     await act(async () => root.render(<App />));
+    await act(async () => vi.dynamicImportSettled());
     expect(download).not.toHaveBeenCalled();
     expect(host.querySelector("[data-onboarding-chat-input]")).not.toBeNull();
     const startupCommands = vi.mocked(invoke).mock.calls.map(([command]) => command);

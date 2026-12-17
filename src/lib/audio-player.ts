@@ -64,7 +64,8 @@ export class AudioStreamManager {
     private objectUrl: string | null = null;
     private streamEnded = false;
     private playbackStarted = false;
-    private currentSource: AudioBufferSourceNode | null = null;
+    private wavSources = new Map<AudioBufferSourceNode, { start: number; cues: ReturnType<typeof readVisemes> }>();
+    private nextWavStartTime = 0;
     private pcmSources = new Set<AudioBufferSourceNode>();
     private pcmRemainder = new Uint8Array(0);
     private nextPcmStartTime = 0;
@@ -165,7 +166,7 @@ export class AudioStreamManager {
         }
 
         if (this.streamMode === "wav") {
-            if (!this.currentSource && this.wavQueue.size === 0) {
+            if (!this.wavSources.size && this.wavQueue.size === 0) {
                 this._isPlaying = false;
                 this.stopAnalysis();
                 this.broadcastAnalysis({ amplitude: 0, lowFreqEnergy: 0, highFreqEnergy: 0 });
@@ -251,17 +252,7 @@ export class AudioStreamManager {
             }
         }
 
-        if (this.currentSource) {
-            try {
-                this.currentSource.stop();
-                this.currentSource.disconnect();
-            } catch {
-                // Ignore source teardown errors.
-            }
-            this.currentSource = null;
-        }
-
-        for (const source of this.pcmSources) {
+        for (const source of [...this.wavSources.keys(), ...this.pcmSources]) {
             try {
                 source.stop();
                 source.disconnect();
@@ -269,6 +260,8 @@ export class AudioStreamManager {
                 // Sources may already have ended while the queue is cleared.
             }
         }
+        this.wavSources.clear();
+        this.nextWavStartTime = 0;
         this.pcmSources.clear();
         this.pcmRemainder = new Uint8Array(0);
         this.nextPcmStartTime = this.audioContext.currentTime;
@@ -340,7 +333,7 @@ export class AudioStreamManager {
         }
         if (generation !== this.playbackGeneration) return;
         this.wavQueue.set(sequence, { buffer: decoded, cues: readVisemes(chunk) });
-        this.playNextWav();
+        this.scheduleWav();
     }
 
     private async queuePcmChunk(
@@ -427,50 +420,48 @@ export class AudioStreamManager {
         }
     }
 
-    private playNextWav() {
-        if (this.currentSource) {
-            return;
-        }
-
-        const item = this.wavQueue.get(this.nextWavPlaybackSequence);
-        if (!item) {
-            return;
-        }
-        const { buffer, cues } = item;
-        this.wavQueue.delete(this.nextWavPlaybackSequence);
-        this.nextWavPlaybackSequence++;
-
-        const source = this.audioContext.createBufferSource();
-        source.buffer = buffer;
-        source.connect(this.analyser);
-
-        this.currentSource = source;
-        this.timedSource = cues ? { start: this.audioContext.currentTime, cues } : undefined;
-        this.syncDetector();
-        this._isPlaying = true;
-        this.broadcastPlayState(true);
-        this.startAnalysis();
-
-        source.onended = () => {
-            if (this.currentSource !== source) return;
-            this.currentSource = null;
-            this.timedSource = undefined;
-            if (this.wavQueue.has(this.nextWavPlaybackSequence)) {
-                this.playNextWav();
+    private scheduleWav() {
+        // Schedule consecutive decoded chunks on the audio clock, independent of UI callback latency.
+        while (this.wavQueue.has(this.nextWavPlaybackSequence)) {
+            const { buffer, cues } = this.wavQueue.get(this.nextWavPlaybackSequence)!;
+            this.wavQueue.delete(this.nextWavPlaybackSequence++);
+            const source = this.audioContext.createBufferSource();
+            source.buffer = buffer;
+            source.connect(this.analyser);
+            const start = Math.max(this.audioContext.currentTime, this.nextWavStartTime);
+            this.wavSources.set(source, { start, cues });
+            this.nextWavStartTime = start + buffer.duration;
+            source.onended = () => {
+                if (!this.wavSources.delete(source)) return;
+                source.disconnect();
+                if (!this.wavSources.size) {
+                    this.timedSource = undefined;
+                    this.finishPlaybackState();
+                }
+            };
+            try {
+                source.start(start);
+            } catch (error) {
+                this.failPlayback(error instanceof Error ? error.message : String(error));
                 return;
             }
-
-            this._isPlaying = false;
-            this.broadcastPlayState(false);
-            this.stopAnalysis();
-            this.broadcastAnalysis({ amplitude: 0, lowFreqEnergy: 0, highFreqEnergy: 0 });
-        };
-
-        try {
-            source.start();
-        } catch (error) {
-            this.failPlayback(error instanceof Error ? error.message : String(error));
+            if (!this._isPlaying) {
+                this._isPlaying = true;
+                this.broadcastPlayState(true);
+                this.startAnalysis();
+            }
         }
+    }
+
+    private syncWavTiming() {
+        let current;
+        for (const item of this.wavSources.values()) {
+            if (item.start > this.audioContext.currentTime) break;
+            current = item;
+        }
+        if (current?.cues === this.timedSource?.cues && (!current?.cues || current.start === this.timedSource?.start)) return;
+        this.timedSource = current?.cues ? { start: current.start, cues: current.cues } : undefined;
+        this.syncDetector();
     }
 
     private flushAppendQueue() {
@@ -594,6 +585,7 @@ export class AudioStreamManager {
             let midSum = 0;
             for (let i = lowEnd + 1; i < highStart; i++) midSum += freqDomain[i];
             const midFreqEnergy = Math.min(midSum / (180 * Math.max(1, highStart - lowEnd - 1)), 1);
+            if (this.wavSources.size) this.syncWavTiming();
             const timing = this.timedSource;
             const viseme = timing
                 ? visemeAt(timing.cues, (this.audioContext.currentTime - timing.start) * 1000)

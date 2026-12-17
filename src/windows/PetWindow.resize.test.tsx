@@ -30,7 +30,7 @@ vi.mock("../features/vrm/VrmViewer", () => ({
         <button data-vrm={modelId} onClick={() => onLoadError(new Error("missing"))} />,
 }));
 vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
-vi.mock("../core/services", () => ({ ttsService: { init: vi.fn(), cleanup: vi.fn() } }));
+vi.mock("../core/services", () => ({ audioPlayer: { isPlaying: false, onPlayStateChange: () => () => {} }, ttsService: { init: vi.fn(), cleanup: vi.fn() } }));
 vi.mock("../features/pet/usePetChat", () => ({ usePetChat: () => ({ isStreaming: false, sendMessage: vi.fn() }) }));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -67,6 +67,14 @@ async function toggleResize() {
     expect(button.textContent).toMatch(/调整窗口大小|退出调整大小模式/);
     await act(async () => button.click());
 }
+
+it("limits idle frames and restores configured FPS while resizing", async () => {
+    config.render_fps = 60;
+    await act(async () => root.render(<PetWindow />));
+    expect(viewer?.maxFps).toBe(30);
+    await toggleResize();
+    expect(viewer?.maxFps).toBe(60);
+});
 
 async function openResize() {
     await act(async () => root.render(<PetWindow />));

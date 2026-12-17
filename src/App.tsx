@@ -11,12 +11,11 @@ import { createImageEventHandlers } from "./lib/chat/image-events";
 import { moderationCode, moderationMessage, type ModerationCode } from "./lib/moderation";
 import { createEventSubscriptions } from "./lib/event-subscriptions";
 import { pickBackgroundImages } from "./lib/background-images";
-import { parseCharacterCard } from "./lib/character-card-parser";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { readTextFile, writeTextFile } from "@tauri-apps/plugin-fs";
 // pattern: Imperative Shell
 
-import { useState, useEffect, useMemo, useSyncExternalStore, useCallback, useRef } from "react";
+import { lazy, Suspense, useState, useEffect, useMemo, useSyncExternalStore, useCallback, useRef } from "react";
 import { motion } from "framer-motion";
 import { Settings } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -31,7 +30,7 @@ import { normalizeSettingsTabId, type SettingsTabId } from "./ui/widgets/setting
 import BackgroundLayer from "./ui/widgets/BackgroundLayer";
 import { mapBackgroundAssetUrl } from "./ui/widgets/background-asset-url";
 import WindowTitleBar from "./ui/widgets/WindowTitleBar";
-import OnboardingOverlay, {
+import {
   type OnboardingCharacter,
   type OnboardingLanguageCode,
 } from "./ui/widgets/OnboardingOverlay";
@@ -197,6 +196,8 @@ import {
 } from "./lib/kokoro-bridge";
 import { CameraWatcher } from "./features/camera/CameraWatcher";
 import { mapCharacterAvatarUrl } from "./ui/widgets/character-avatar-url";
+
+const OnboardingOverlay = lazy(() => import("./ui/widgets/OnboardingOverlay"));
 
 // Register the default slots before the first render. Mods may replace them later.
 registerCoreComponents();
@@ -883,6 +884,7 @@ function App() {
         }
         void (async () => {
           try {
+            const { parseCharacterCard } = await import("./lib/character-card-parser");
             const profile = await parseCharacterCard(file);
             const id = crypto.randomUUID();
             const now = Date.now();
@@ -1771,18 +1773,20 @@ function App() {
         </button>
       )}
       {onboarding.open && (
-        <OnboardingOverlay
-          {...onboarding.overlay}
-          onInstallMemoryModel={memoryModelDialog.installOptional}
-          characters={characters.map<OnboardingCharacter>((character) => ({
-            id: character.id,
-            name: character.name,
-            description: character.description?.trim() || character.persona,
-            avatarPath: character.avatar_path
-              ? mapCharacterAvatarUrl(character.avatar_path, convertFileSrc)
-              : null,
-          }))}
-        />
+        <Suspense fallback={null}>
+          <OnboardingOverlay
+            {...onboarding.overlay}
+            onInstallMemoryModel={memoryModelDialog.installOptional}
+            characters={characters.map<OnboardingCharacter>((character) => ({
+              id: character.id,
+              name: character.name,
+              description: character.description?.trim() || character.persona,
+              avatarPath: character.avatar_path
+                ? mapCharacterAvatarUrl(character.avatar_path, convertFileSrc)
+                : null,
+            }))}
+          />
+        </Suspense>
       )}
 
       <MemoryModelDownloadDialog {...memoryModelDialog} />

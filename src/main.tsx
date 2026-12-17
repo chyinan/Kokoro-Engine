@@ -1,7 +1,7 @@
+import { translationsReady } from "./ui/i18n";
 import React from "react";
 import ReactDOM from "react-dom/client";
 import App from "./App";
-import { translationsReady } from "./ui/i18n";
 import "./index.css";
 
 void translationsReady.then(() => {

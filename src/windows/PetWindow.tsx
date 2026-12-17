@@ -1,5 +1,5 @@
 import { commands, events } from "@/lib/generated/ipc";
-import { ttsService } from "../core/services";
+import { audioPlayer, ttsService } from "../core/services";
 // pattern: Imperative Shell
 
 import { useState, useEffect, useRef, useCallback, useMemo } from "react";
@@ -124,6 +124,12 @@ export default function PetWindow() {
     const [scaleMultiplier, setScaleMultiplier] = useState(1);
     const [renderFps, setRenderFps] = useState(60);
     const { isStreaming, sendMessage } = usePetChat();
+
+    const [speaking, setSpeaking] = useState(audioPlayer.isPlaying);
+    const [hovered, setHovered] = useState(false);
+    useEffect(() => audioPlayer.onPlayStateChange(setSpeaking), []);
+    const active = speaking || hovered || isStreaming || isDragMode || isResizeMode || chatInputVisible || contextMenu.visible;
+    const frameLimit = active || renderFps <= 0 ? renderFps : Math.min(renderFps, 30);
 
     // On mount: restore saved window size from config
     useEffect(() => {
@@ -523,24 +529,15 @@ export default function PetWindow() {
                 overflow: hidden;
             }
             canvas {
+                pointer-events: none;
                 background: transparent !important;
                 display: block;
             }
         `;
         document.head.appendChild(style);
 
-        // Disable pointer events on canvas after it's created
-        const checkCanvas = setInterval(() => {
-            const canvas = document.querySelector("canvas");
-                if (canvas) {
-                    (canvas as HTMLCanvasElement).style.pointerEvents = "none";
-                    clearInterval(checkCanvas);
-                }
-        }, 100);
-
         return () => {
             document.head.removeChild(style);
-            clearInterval(checkCanvas);
         };
     }, []);
 
@@ -652,7 +649,11 @@ export default function PetWindow() {
             )}
 
             {/* Wait for the saved scale before mounting the avatar. */}
-            <div style={{ position: "absolute", inset: 0, pointerEvents: isDragMode ? "none" : "auto" }}>
+            <div
+                onPointerEnter={() => setHovered(true)}
+                onPointerLeave={() => setHovered(false)}
+                style={{ position: "absolute", inset: 0, pointerEvents: isDragMode ? "none" : "auto" }}
+            >
                 {configLoaded && selectionReady && <AvatarStage
                     model={model}
                     backgroundAlpha={0}
@@ -660,7 +661,7 @@ export default function PetWindow() {
                     gazeTracking={true}
                     fixedSize={canvasSize || undefined}
                     scaleMultiplier={scaleMultiplier}
-                    maxFps={renderFps}
+                    maxFps={frameLimit}
                     onModelLoaded={handleModelLoaded}
                 />}
             </div>

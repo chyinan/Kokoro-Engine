@@ -1,4 +1,5 @@
-import { useState, useRef, useEffect, useLayoutEffect, useCallback, useSyncExternalStore, type SyntheticEvent } from "react";
+import { useChatView } from "@/ui/hooks/useChatView";
+import { useState, useRef, useEffect, useLayoutEffect, useCallback, type SyntheticEvent } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { clsx } from "clsx";
 import { Trash2, AlertCircle, MessageCircle, ChevronLeft, ImagePlus, History } from "lucide-react";
@@ -70,7 +71,7 @@ export default function ChatPanel({
             event.target.blur();
         }
     }, [interactionDisabled]);
-    const view = useSyncExternalStore(chatApplication.subscribe, chatApplication.getSnapshot);
+    const view = useChatView();
     const { character_id: activeCharacterId, conversation_id: activeConversationId } = view;
     const history = useChatHistory(view);
     const { scroll, isStreaming, messageCount } = history;

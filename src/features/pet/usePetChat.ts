@@ -1,5 +1,6 @@
+import { useChatView } from "@/ui/hooks/useChatView";
 import { commands } from "@/lib/generated/ipc";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { moderationMessage } from "@/lib/moderation";
 import { chatApplication } from "../../lib/chat/application";
@@ -17,7 +18,7 @@ const replyRevision = (turn: ChatTurnSnapshot) => turn.completion_revision ?? tu
 /** The hook owns bubble presentation only. Admission/execution live in Rust. */
 export function usePetChat(): PetChatState {
     const { t } = useTranslation();
-    const view = useSyncExternalStore(chatApplication.subscribe, chatApplication.getSnapshot);
+    const view = useChatView();
     const sending = useRef(false);
     const [request, setRequest] = useState<{ id: string; characterId: string }>();
     const requestId = request?.characterId === view.character_id ? request.id : undefined;

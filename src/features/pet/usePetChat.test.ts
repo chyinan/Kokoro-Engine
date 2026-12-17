@@ -54,6 +54,26 @@ describe("pet chat display adapter", () => {
   let first!: Promise<void>; await act(async () => { first = state.sendMessage("one"); void state.sendMessage("one"); });
   expect(chat.send).toHaveBeenCalledOnce(); done({ status: "completed" }); await first;
  });
+ it("paints one bubble per frame and refreshes without resending on reconnect", async () => {
+  const refresh = vi.spyOn(chat, "refresh");
+  const frame = vi.spyOn(window, "requestAnimationFrame").mockReturnValue(21);
+  try {
+   await act(async () => chat.set({ turns: [snapshot()], busy: true }));
+   vi.mocked(invoke).mockClear();
+   await act(async () => chat.set({ turns: [{ ...snapshot("streaming", 3), text: snapshot().text + "3" }] }));
+   await act(async () => chat.set({ turns: [{ ...snapshot("streaming", 4), text: snapshot().text + "34" }] }));
+   expect(frame).toHaveBeenCalledOnce();
+   expect(invoke).not.toHaveBeenCalled();
+   await act(async () => frame.mock.calls[0][0](16));
+   expect(invoke).toHaveBeenCalledExactlyOnceWith("update_bubble_text", { text: snapshot().text + "34" }, undefined);
+   window.dispatchEvent(new Event("online"));
+   expect(refresh).toHaveBeenCalledOnce();
+   expect(chat.send).not.toHaveBeenCalled();
+  } finally {
+   refresh.mockRestore();
+   frame.mockRestore();
+  }
+ });
  it("shows the recovered reply on remount and updates the same bubble on later snapshots", async () => {
   await act(async () => chat.set({ turns: [snapshot()], busy: true }));
   act(() => root.unmount());

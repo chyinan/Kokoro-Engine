@@ -44,11 +44,15 @@ function isTurnAwaitingHistory(view: ChatViewSnapshot, turn: ChatTurnSnapshot): 
     && turn.conversation_id !== null && turn.conversation_id === view.conversation_id;
 }
 
-export function projectSavedMessages(view: ChatViewSnapshot): ChatPanelMessage[] {
-  // The journal holds temporary attachments. Even after completion, associate
-  // them with the saved user row without restoring deleted rows or old text.
-  const imagesByMessage = new Map<number, string[]>();
-  const speechErrorsByMessage = new Map<number, string>();
+// Snapshots replace the rows array on edits. Stream deltas retain its identity.
+const historyCache = new WeakMap<ChatViewSnapshot["messages"], {
+  rows: ReturnType<typeof buildChatMessagesFromConversation>;
+  savedRequests: Map<number, string>;
+}>();
+
+function parsedHistory(view: ChatViewSnapshot) {
+  const cached = historyCache.get(view.messages);
+  if (cached) return cached;
   const savedRequests = new Map<number, string>();
   for (const message of view.messages) {
     if (message.role !== "user" || message.id === undefined || !message.metadata) continue;
@@ -57,6 +61,17 @@ export function projectSavedMessages(view: ChatViewSnapshot): ChatPanelMessage[]
       if (typeof requestId === "string" && requestId.trim()) savedRequests.set(message.id, requestId);
     } catch { /* Legacy or malformed metadata cannot prove attachment ownership. */ }
   }
+  const history = { rows: buildChatMessagesFromConversation(view.messages), savedRequests };
+  historyCache.set(view.messages, history);
+  return history;
+}
+
+export function projectSavedMessages(view: ChatViewSnapshot): ChatPanelMessage[] {
+  // The journal holds temporary attachments. Even after completion, associate
+  // them with the saved user row without restoring deleted rows or old text.
+  const imagesByMessage = new Map<number, string[]>();
+  const speechErrorsByMessage = new Map<number, string>();
+  const { rows, savedRequests } = parsedHistory(view);
   for (const turn of view.turns) {
     if (turn.character_id !== view.character_id || turn.conversation_id !== view.conversation_id) continue;
     if (!turn.hidden && turn.user_message_id !== null && turn.images.length
@@ -67,7 +82,7 @@ export function projectSavedMessages(view: ChatViewSnapshot): ChatPanelMessage[]
       speechErrorsByMessage.set(turn.assistant_message_id, turn.speech_error);
     }
   }
-  return buildChatMessagesFromConversation(view.messages).map(message => {
+  return rows.map(message => {
     if (message.id === undefined) return message;
     const images = message.role === "user" ? imagesByMessage.get(message.id) : undefined;
     const speechError = message.role === "kokoro" ? speechErrorsByMessage.get(message.id) : undefined;
