@@ -179,10 +179,11 @@ impl AIOrchestrator {
         let mut committed_users = messages
             .iter()
             .zip(&saved)
-            .filter(|(message, row)| message.role == "user" && row.changed)
-            .map(|(_, row)| row.id);
-        if let Some(first) = committed_users.next() {
-            let count = 1 + committed_users.count() as u64;
+            .filter(|(message, row)| message.role == "user" && row.changed);
+        if let Some((first_message, first_row)) = committed_users.next() {
+            let first = first_row.id;
+            let (count, latest) =
+                committed_users.fold((1_u64, first_message), |(n, _), (msg, _)| (n + 1, msg));
             if matches!(origin, ChatMessageOrigin::Desktop) {
                 let progress = self
                     .owners
@@ -202,6 +203,9 @@ impl AIOrchestrator {
             }
             let owner = self.owners.character(&target.character_id);
             let mut behavior = owner.lock().await;
+            if matches!(origin, ChatMessageOrigin::Desktop) {
+                behavior.initiative.user_spoke(&latest.content);
+            }
             behavior.conversation_count += count;
             behavior.last_activity = Instant::now();
         }

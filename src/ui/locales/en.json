@@ -304,7 +304,7 @@
             },
             "proactive": {
                 "label": "Idle Auto-Talk",
-                "desc": "When enabled, the character will proactively start conversations after a period of idle. This consumes extra tokens."
+                "desc": "Starts conversations at varied intervals, less often late at night. After two unanswered attempts or “good night”, pauses until you message again this session. Uses extra tokens."
             },
             "list": {
                 "label": "Character List",

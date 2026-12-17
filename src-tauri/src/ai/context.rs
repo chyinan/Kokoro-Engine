@@ -3,6 +3,7 @@ mod admission;
 pub(crate) mod history;
 mod message_store;
 mod prompt;
+pub(crate) use prompt::recall_query;
 
 use crate::ai::database_migrations;
 use crate::ai::memory::MemoryManager;
@@ -1820,6 +1821,47 @@ mod tests {
 
         assert!(prompt.contains("Write the summary in 中文"));
         assert!(prompt.contains("translate or summarize it into 中文"));
+    }
+
+    #[tokio::test]
+    async fn companion_tone_tracks_only_the_selected_dialogue_and_fades_after_a_break() {
+        let state = setup_test_orchestrator().await;
+        state.set_character_id("test_char".into()).await;
+        state.set_memory_enabled(false).await;
+        insert_test_conversation(&state, "older").await;
+        insert_test_conversation(&state, "newer").await;
+        let old =
+            insert_conversation_row(&state, "older", "assistant", "Take your time.", None).await;
+        sqlx::query(
+            "UPDATE conversation_messages SET created_at = '2020-01-01T00:00:00Z' WHERE id = ?",
+        )
+        .bind(old)
+        .execute(&state.db)
+        .await
+        .unwrap();
+        insert_conversation_row(&state, "newer", "assistant", "Here we are!", None).await;
+        let snapshot = state.prompt_snapshot("test_char").await.unwrap();
+        for (id, expected) in [
+            ("older", "past context"),
+            ("newer", "Continue the emotional tone"),
+        ] {
+            let (messages, _) = state
+                .compose_chat_prompt(
+                    "hello",
+                    false,
+                    None,
+                    false,
+                    "test_char",
+                    Some(id),
+                    None,
+                    true,
+                    &snapshot,
+                )
+                .await
+                .unwrap();
+            assert!(messages.iter().any(|m| m.content.contains(expected)));
+            assert!(!messages[0].content.contains("<continuity>"));
+        }
     }
 
     #[tokio::test]

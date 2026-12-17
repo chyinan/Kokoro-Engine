@@ -52,7 +52,6 @@ fn time_of_day_context() -> &'static str {
 /// Main heartbeat loop. Spawned once at app startup.
 pub(crate) async fn heartbeat_loop(app_handle: AppHandle, chat: ChatService, scope: TaskScope) {
     let config = HeartbeatConfig::default();
-    let _last_time_period = current_time_period();
     let stop = scope.token();
 
     loop {
@@ -75,13 +74,7 @@ pub(crate) async fn heartbeat_loop(app_handle: AppHandle, chat: ChatService, sco
         let behavior = orchestrator.owners.character(&character);
 
         // Gather metrics
-        let (idle_secs, conversation_count) = {
-            let state = behavior.lock().await;
-            (
-                state.last_activity.elapsed().as_secs(),
-                state.conversation_count,
-            )
-        };
+        let idle_secs = behavior.lock().await.last_activity.elapsed().as_secs();
 
         // ── Autonomous Systems Updates ──
 
@@ -202,137 +195,69 @@ pub(crate) async fn heartbeat_loop(app_handle: AppHandle, chat: ChatService, sco
             }
         }
 
-        // 6. Initiative System
-        if idle_secs < config.idle_threshold_secs {
+        // Housekeeping can yield for a long time. Recheck the owner and activity
+        // before consuming a scheduled opportunity.
+        if idle_secs >= config.idle_threshold_secs
+            && orchestrator.desktop_admission_scope().await.ok().as_ref() != Some(&character_scope)
+        {
             continue;
         }
-        if !orchestrator.is_proactive_enabled() {
+        let mut state = behavior.lock().await;
+        let idle_secs = state.last_activity.elapsed().as_secs();
+        if idle_secs < config.idle_threshold_secs || !orchestrator.is_proactive_enabled() {
+            state.initiative.cancel_wait();
             continue;
         }
-        if behavior.lock().await.last_proactive.elapsed().as_secs() >= config.cooldown_secs {
-            let decision = {
-                let mut state = behavior.lock().await;
-                let crate::chat::ownership::CharacterBehavior {
-                    initiative,
-                    curiosity,
-                    ..
-                } = &mut *state;
-                initiative.decide(curiosity, conversation_count, idle_secs)
-            };
+        if orchestrator.is_chat_busy()
+            || state.last_proactive.elapsed().as_secs() < config.cooldown_secs
+        {
+            continue;
+        }
 
-            match decision {
-                InitiativeDecision::StayQuiet => {
-                    // Do nothing
-                }
-                InitiativeDecision::AskQuestion { topic } => {
-                    trigger_proactive_message(
-                        &app_handle,
-                        &chat,
-                        &orchestrator,
-                        &character_scope,
-                        idle_secs,
-                        "curiosity",
-                        &format!("Ask the user about: {}", topic),
-                    )
-                    .await;
-                    behavior.lock().await.last_proactive = std::time::Instant::now();
-                }
-                InitiativeDecision::ShareThought { topic } => {
-                    let instruction = if topic == "random" {
-                        "Share a random thought or observation relevant to the current context/time."
-                    } else {
-                        &format!("Share a thought about: {}", topic)
-                    };
-                    trigger_proactive_message(
-                        &app_handle,
-                        &chat,
-                        &orchestrator,
-                        &character_scope,
-                        idle_secs,
-                        "initiative",
-                        instruction,
-                    )
-                    .await;
-                    behavior.lock().await.last_proactive = std::time::Instant::now();
-                }
-                InitiativeDecision::VideoShare { .. } => {
-                    // Not implemented
-                }
+        let count = state.conversation_count;
+        let crate::chat::ownership::CharacterBehavior {
+            initiative,
+            curiosity,
+            ..
+        } = &mut *state;
+        let (trigger, opener) = match initiative.decide(curiosity, count, idle_secs) {
+            InitiativeDecision::AskQuestion { topic } => {
+                ("curiosity", format!("Gently ask about: {topic}"))
             }
+            InitiativeDecision::ShareThought { topic } => ("initiative", topic),
+            _ => continue,
+        };
+        let instruction = format!(
+            "{IDLE_PROMPT} {} {opener} Use the current conversation and relevant memories only. \
+             Respect requests for space. If the topic is closed, you would repeat yourself, or nothing fits, \
+             reply with exactly PASS. Otherwise send one brief message. Never mention idle time, demand a reply, \
+             imply you were watching the user, or use tools.",
+            time_of_day_context()
+        );
+        if crate::moderation::is_blocked(&instruction) {
+            continue;
         }
+        let Some(request_id) =
+            chat.submit_proactive_bound(instruction.clone(), character_scope.clone())
+        else {
+            continue;
+        };
+        state.initiative.submitted();
+        state.last_proactive = std::time::Instant::now();
+        state.last_activity = state.last_proactive;
+        drop(state);
+        let _ = emit(
+            &app_handle,
+            ProactiveTrigger {
+                trigger: trigger.into(),
+                character_id: character_scope.0,
+                conversation_id: character_scope.1,
+                client_request_id: request_id,
+                idle_seconds: Some(idle_secs),
+                instruction,
+            },
+        );
     }
 }
 
-async fn trigger_proactive_message(
-    app_handle: &AppHandle,
-    chat: &ChatService,
-    orchestrator: &AIOrchestrator,
-    scope: &(String, Option<String>, u64),
-    idle_secs: u64,
-    trigger_type: &str,
-    instruction: &str,
-) {
-    let time_ctx = time_of_day_context();
-
-    let full_instruction = format!(
-        "User has been idle for {:.0} minutes. {} {}",
-        idle_secs as f64 / 60.0,
-        time_ctx,
-        instruction
-    );
-
-    // Topics can come from earlier conversations. Check before notifying any window.
-    if crate::moderation::is_blocked(&full_instruction) {
-        return;
-    }
-    tracing::info!(
-        target: "chat",
-        "[Heartbeat] Trigger '{}' fired",
-        trigger_type
-    );
-
-    let Some(request_id) = chat.submit_proactive_bound(full_instruction.clone(), scope.clone())
-    else {
-        return;
-    };
-
-    let _ = emit(
-        app_handle,
-        ProactiveTrigger {
-            trigger: trigger_type.into(),
-            character_id: scope.0.clone(),
-            conversation_id: scope.1.clone(),
-            client_request_id: request_id,
-            idle_seconds: Some(idle_secs),
-            instruction: full_instruction,
-        },
-    );
-
-    // Reset idle timer so we don't re-trigger immediately
-    orchestrator.touch_character_activity(&scope.0).await;
-}
-
-/// Time period enum for detecting transitions.
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum TimePeriod {
-    EarlyMorning,
-    Morning,
-    Noon,
-    Afternoon,
-    Evening,
-    Night,
-    LateNight,
-}
-
-fn current_time_period() -> TimePeriod {
-    let hour = chrono::Local::now().hour();
-    match hour {
-        5..=8 => TimePeriod::EarlyMorning,
-        9..=11 => TimePeriod::Morning,
-        12..=13 => TimePeriod::Noon,
-        14..=17 => TimePeriod::Afternoon,
-        18..=20 => TimePeriod::Evening,
-        21..=23 => TimePeriod::Night,
-        _ => TimePeriod::LateNight,
-    }
-}
+pub(crate) const IDLE_PROMPT: &str = "Optional in-character check-in.";

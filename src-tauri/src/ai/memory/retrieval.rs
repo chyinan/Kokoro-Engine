@@ -9,7 +9,10 @@ use crate::ai::context::MemorySnippet;
 use anyhow::Result;
 use futures::TryStreamExt;
 use sqlx::{sqlite::SqliteRow, Row};
-use std::{cmp::Ordering, collections::HashMap};
+use std::{
+    cmp::Ordering,
+    collections::{HashMap, HashSet},
+};
 
 /// Minimum RRF score to be included in search results.
 /// Prevents injecting completely irrelevant memories into the prompt.
@@ -76,8 +79,17 @@ fn fuse_candidates(
         *score >= MIN_RRF_SCORE && !crate::moderation::is_blocked(&memory.content)
     });
     fused.sort_by(|a, b| compare_scored_memory(a.0, &a.1, b.0, &b.1));
+    let mut seen = HashSet::new();
     let snippets: Vec<_> = fused
         .into_iter()
+        .filter(|(_, snippet)| {
+            let text = snippet
+                .content
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            !text.is_empty() && seen.insert(text)
+        })
         .take(limit)
         .map(|(_, snippet)| snippet)
         .collect();
@@ -102,6 +114,42 @@ fn fuse_candidates(
             eval_metrics,
         },
     )
+}
+
+// SQLite's default tokenizer treats an uninterrupted Chinese sentence as one
+// word. Use distinct adjacent Han pairs only when the FTS index has no hit.
+fn han_pairs(text: &str) -> HashSet<(char, char)> {
+    let mut pairs = HashSet::new();
+    let mut previous = None;
+    for c in text.chars().take(512) {
+        if !matches!(c, '㐀'..='䶿' | '一'..='鿿') {
+            previous = None;
+            continue;
+        }
+        if let Some(p) = previous {
+            if !matches!(
+                (p, c),
+                ('记', '得')
+                    | ('記', '得')
+                    | ('还', '记')
+                    | ('還', '記')
+                    | ('什', '么')
+                    | ('什', '麼')
+                    | ('我', '的')
+                    | ('你', '的')
+                    | ('我', '们')
+                    | ('我', '們')
+                    | ('那', '个')
+                    | ('这', '个')
+                    | ('上', '次')
+                    | ('之', '前')
+            ) {
+                pairs.insert((p, c));
+            }
+        }
+        previous = Some(c);
+    }
+    pairs
 }
 
 impl MemoryManager {
@@ -209,7 +257,7 @@ impl MemoryManager {
             return Ok(Vec::new());
         }
 
-        Ok(sqlx::query(
+        let exact = sqlx::query(
             "SELECT m.id, m.content, m.embedding, m.created_at, m.importance, m.tier
              FROM memories_fts f JOIN memories m ON m.id = f.rowid
              WHERE memories_fts MATCH ? AND m.character_id = ?
@@ -222,6 +270,90 @@ impl MemoryManager {
         .bind(i64::try_from(limit).unwrap_or(i64::MAX))
         .try_map(read_snippet)
         .fetch_all(&self.db)
-        .await?)
+        .await?;
+        if !exact.is_empty() || limit == 0 {
+            return Ok(exact);
+        }
+        let terms = han_pairs(query);
+        if terms.is_empty() {
+            return Ok(exact);
+        }
+        let mut matches = Vec::new();
+        let mut rows = sqlx::query(
+            "SELECT id, content, embedding, created_at, importance, tier FROM memories
+             WHERE character_id = ? AND tier != 'invalidated' AND status = 'active'
+             ORDER BY (tier = 'core') DESC, created_at DESC, id DESC LIMIT 256",
+        )
+        .bind(character_id)
+        .fetch(&self.db);
+        while let Some(row) = rows.try_next().await? {
+            let text: &str = row.try_get("content")?;
+            let pairs = han_pairs(text);
+            let overlap = terms.intersection(&pairs).count();
+            if overlap >= terms.len().min(2) {
+                matches.push((overlap as f32, read_snippet(row)?));
+            }
+        }
+        matches.sort_by(|a, b| compare_scored_memory(a.0, &a.1, b.0, &b.1));
+        Ok(matches.into_iter().take(limit).map(|(_, m)| m).collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn chinese_fallback_preserves_owner_and_filters_duplicate_or_retired_facts() {
+        let db = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
+        sqlx::query("CREATE TABLE memories(id INTEGER PRIMARY KEY, content TEXT, character_id TEXT,
+            status TEXT, tier TEXT, embedding BLOB DEFAULT X'', created_at INTEGER DEFAULT 1, importance REAL DEFAULT 1.0)")
+            .execute(&db).await.unwrap();
+        sqlx::query("CREATE VIRTUAL TABLE memories_fts USING fts5(content)")
+            .execute(&db)
+            .await
+            .unwrap();
+        for (owner, status, tier, text) in [
+            ("a", "active", "core", "他在准备钢琴比赛"),
+            ("a", "active", "core", " 他在准备钢琴比赛 "),
+            ("a", "active", "core", "他喜欢钢琴比赛的氛围"),
+            ("a", "active", "core", "上次我们散步"),
+            ("a", "retired", "core", "钢琴比赛时间已取消"),
+            ("a", "active", "invalidated", "钢琴比赛旧地址"),
+            ("b", "active", "core", "别人的钢琴比赛"),
+        ] {
+            let id = sqlx::query(
+                "INSERT INTO memories(character_id,status,tier,content) VALUES (?,?,?,?)",
+            )
+            .bind(owner)
+            .bind(status)
+            .bind(tier)
+            .bind(text)
+            .execute(&db)
+            .await
+            .unwrap()
+            .last_insert_rowid();
+            sqlx::query("INSERT INTO memories_fts(rowid, content) VALUES (?,?)")
+                .bind(id)
+                .bind(text)
+                .execute(&db)
+                .await
+                .unwrap();
+        }
+        let manager = MemoryManager::new(db);
+        let rows = manager
+            .bm25_search("还记得上次的钢琴比赛吗？", "a", 10)
+            .await
+            .unwrap();
+        let (selected, _) = fuse_candidates(Vec::new(), rows, 5, false);
+        assert_eq!(
+            selected.iter().map(|m| m.id).collect::<Vec<_>>(),
+            vec![1, 3]
+        );
+        assert!(manager
+            .bm25_search("你还记得什么？", "a", 10)
+            .await
+            .unwrap()
+            .is_empty());
     }
 }

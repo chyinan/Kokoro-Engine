@@ -2290,9 +2290,25 @@ async fn execute_chat_with_pending(
         {
             (Vec::new(), Vec::new())
         } else {
+            let recall = if desktop
+                && (!request.hidden
+                    || (client_request_id.starts_with("proactive_")
+                        && request
+                            .message
+                            .starts_with(crate::desktop_heartbeat::IDLE_PROMPT)))
+            {
+                crate::ai::context::recall_query(
+                    &request.message,
+                    &history_snapshot,
+                    request.hidden,
+                )
+                .to_owned()
+            } else {
+                request.message.clone()
+            };
             state
                 .compose_chat_prompt(
-                    &request.message,
+                    &recall,
                     request.allow_image_gen.unwrap_or(false),
                     tool_prompt,
                     native_tools_enabled,

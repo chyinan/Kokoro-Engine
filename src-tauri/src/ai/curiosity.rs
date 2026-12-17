@@ -88,7 +88,8 @@ impl CuriosityModule {
             .as_secs();
 
         // Remove old items (> 24 hours)
-        self.queue.retain(|i| now - i.created_at < 86400);
+        self.queue
+            .retain(|i| now.saturating_sub(i.created_at) < 86400);
 
         // Decay relevance
         for item in &mut self.queue {
