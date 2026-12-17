@@ -26,8 +26,8 @@ vi.mock("@tauri-apps/api/core", async original => ({ ...await original<typeof im
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}), emit: vi.fn(async () => {}) }));
 vi.mock("../features/live2d/Live2DViewerLoader", () => ({ default: (props: Live2DViewerProps) => { viewer = props; return null; } }));
 vi.mock("../features/vrm/VrmViewer", () => ({
-    default: ({ modelId, onLoadError }: { modelId: string; onLoadError: (error: Error) => void }) =>
-        <button data-vrm={modelId} onClick={() => onLoadError(new Error("missing"))} />,
+    default: ({ modelId, gazeTracking, onLoadError }: { modelId: string; gazeTracking?: boolean; onLoadError: (error: Error) => void }) =>
+        <button data-vrm={modelId} data-gaze={gazeTracking} onClick={() => onLoadError(new Error("missing"))} />,
 }));
 vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock("../core/services", () => ({ ttsService: { init: vi.fn(), cleanup: vi.fn() } }));
@@ -147,6 +147,42 @@ function useCommunityModels() {
     });
     onTestFinished(() => policy.mockRestore());
 }
+
+it("honors the saved gaze setting across pet model changes and live updates", async () => {
+    useCommunityModels();
+    const key = APP_SETTING_KEYS.gazeTracking;
+    const id = "c".repeat(64);
+    const mock = vi.mocked(invoke).getMockImplementation()!;
+    vi.mocked(invoke).mockImplementation((command, ...rest) => command === "get_committed_character_runtime"
+        ? Promise.resolve({ revision: 1, runtime: { vrm_model: id } }) : mock(command, ...rest));
+    localStorage.setItem(key, "false");
+    onTestFinished(() => localStorage.removeItem(key));
+    await act(async () => root.render(<PetWindow />));
+    const vrm = () => container.querySelector<HTMLButtonElement>("[data-vrm]");
+    expect(vrm()?.dataset.gaze).toBe("false");
+
+    await act(async () => root.render(null));
+    vi.mocked(listen).mockClear();
+    await act(async () => root.render(<PetWindow />));
+    expect(vrm()?.dataset.gaze).toBe("false");
+
+    const change = (value: boolean) => {
+        localStorage.setItem(key, String(value));
+        act(() => { window.dispatchEvent(new StorageEvent("storage", { key })); });
+    };
+    change(true);
+    expect(vrm()?.dataset.gaze).toBe("true");
+    change(false);
+    expect(vrm()?.dataset.gaze).toBe("false");
+
+    const event = "character-runtime-committed";
+    const listener = vi.mocked(listen).mock.calls.find(([name]) => name === event)![1];
+    await act(async () => listener({ event, payload: savedModel("custom/face.model3.json", 2), id: 2 }));
+    expect(viewer.gazeTracking).toBe(false);
+    localStorage.removeItem(key);
+    act(() => { window.dispatchEvent(new StorageEvent("storage", { key: null })); });
+    expect(viewer.gazeTracking).toBe(true);
+});
 
 it.each(["live2d-model-selection-updated", "character-runtime-committed"] as const)(
     "does not overwrite %s with an older startup model snapshot",
