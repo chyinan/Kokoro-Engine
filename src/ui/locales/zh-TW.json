@@ -354,6 +354,7 @@
             },
             "fields": {
                 "api_key": "API 金鑰",
+                "headtts_hint": "需另行啟動 HeadTTS REST 服務。預設英文語音，使用逐音素時間戳。其他語言請確認服務支援。",
                 "server_url": "伺服器位址",
                 "base_url": "API 地址 (可選)",
                 "ref_audio": {

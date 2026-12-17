@@ -16,6 +16,7 @@ import { getTtsVoiceOptions, isOpenAITtsModelVoiceSupported, isReferenceClonePro
 import { TtsProviderCard } from "./TtsProviderCard";
 
 const providerTypeLabel = (providerType: string) =>
+    providerType === "headtts" ? "HeadTTS" :
     providerType === "omnivoice" ? "OmniVoice" :
         providerType === "openai_realtime" ? "OpenAI Realtime TTS" : providerType.replace("_", " ");
 
@@ -132,6 +133,7 @@ export default function TtsTab({
             api_key: "",
             ...(type === "openai_realtime" && { api_key_env: "OPENAI_API_KEY" }),
             extra: {},
+            ...(type === "headtts" && { base_url: "http://127.0.0.1:8882", default_voice: "af_bella" }),
             // Seed a sensible default voice so normalizeTtsVoice never has to
             // fall back to the first alphabetical entry in the voice list.
             ...(type === "edge_tts" && { default_voice: "zh-CN-XiaoyiNeural" }),
@@ -404,7 +406,7 @@ export default function TtsTab({
                 {/* Add Provider Dropdown */}
                 <div className="pt-2">
                     <div className="grid grid-cols-2 gap-2">
-                        {["openai", "openai_realtime", "edge_tts", "local_vits", "gpt_sovits", "omnivoice", "azure", "elevenlabs"].map(type => (
+                        {["openai", "openai_realtime", "edge_tts", "headtts", "local_vits", "gpt_sovits", "omnivoice", "azure", "elevenlabs"].map(type => (
                             <button
                                 key={type}
                                 onClick={() => addProvider(type)}

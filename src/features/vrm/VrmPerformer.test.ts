@@ -59,6 +59,21 @@ function setup(version: "0" | "1" = "1", presets?: string[]) {
 
 afterEach(() => vi.unstubAllGlobals());
 
+it("prioritizes timed vowels and closes lips on bilabial stops despite a loud signal", () => {
+  const { performer, manager } = setup("1", ["aa", "ih", "ou", "ee", "oh"]);
+  const sample = { amplitude: 0.8, lowFreqEnergy: 1, highFreqEnergy: 0 };
+  performer.updateSpeech({ ...sample, viseme: "I" });
+  performer.update(0.08, null);
+  expect(manager.getValue("ih")).toBeGreaterThan(0.6);
+  expect(manager.getValue("oh")).toBe(0);
+  performer.updateSpeech({ ...sample, viseme: "PP" });
+  performer.update(0.04, null);
+  expect(manager.getValue("ih")).toBeLessThan(0.01);
+  performer.updateSpeech({ ...sample, viseme: "U" });
+  performer.update(0.06, null);
+  expect(manager.getValue("ou")).toBeGreaterThan(0.5);
+});
+
 it.each(["0", "1"] as const)("waves with the palm above the shoulder then lowers the arm on VRM %s", version => {
   const { performer, right, manager } = setup(version);
   performer.playCue(performer.resolveInteractionSemanticCue("long_press", "head"));

@@ -354,6 +354,7 @@
             },
             "fields": {
                 "api_key": "API キー",
+                "headtts_hint": "音素ごとの時刻を使うには別途 HeadTTS REST サーバーを起動してください。標準音声は英語です。他言語の対応はサーバーでご確認ください。",
                 "server_url": "サーバー URL",
                 "base_url": "API URL (オプション)",
                 "ref_audio": {

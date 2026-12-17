@@ -358,6 +358,7 @@
             "fields": {
                 "api_key": "API 密钥",
                 "realtime_api_key_hint": "留空时使用环境变量 OPENAI_API_KEY。",
+                "headtts_hint": "需单独启动 HeadTTS REST 服务。默认英语音色，使用服务端提供的逐音素时间戳。其他语言请确认服务支持。",
                 "realtime_endpoint_hint": "此服务需要支持 Realtime WebSocket 的网关；仅支持 Speech API 的网关会报错且不会回退。",
                 "server_url": "服务器地址",
                 "base_url": "API 地址 (可选)",

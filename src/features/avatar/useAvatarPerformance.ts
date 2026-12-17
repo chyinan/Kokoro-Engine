@@ -14,7 +14,7 @@ export interface AvatarPerformer {
 }
 
 /** Bind inputs for the lifetime of the mounted renderer in either window. */
-export function useAvatarPerformance(current: () => AvatarPerformer | null) {
+export function useAvatarPerformance(current: () => AvatarPerformer | null, visemes = false) {
   useEffect(() => {
     const subscriptions = createEventSubscriptions();
     subscriptions.listen(onChatCue, data => {
@@ -28,10 +28,12 @@ export function useAvatarPerformance(current: () => AvatarPerformer | null) {
     });
     const onSpeech = (analysis: AudioAnalysis) => current()?.updateSpeech(analysis);
     audioPlayer.addAmplitudeListener(onSpeech);
+        const releaseVisemes = visemes ? audioPlayer.useSpeechVisemes?.() : undefined;
 
     return () => {
       subscriptions.dispose();
+            releaseVisemes?.();
       audioPlayer.removeAmplitudeListener(onSpeech);
     };
-  }, [current]);
+    }, [current, visemes]);
 }

@@ -173,9 +173,23 @@ npm run tauri dev
 
 ### 音频交互
 
-- TTS（文本转语音）：GPT-SoVITS、VITS、OmniVoice、OpenAI、Azure、ElevenLabs、Edge TTS、Browser TTS
+- TTS（文本转语音）：GPT-SoVITS、VITS、OmniVoice、OpenAI、Azure、ElevenLabs、Edge TTS、HeadTTS、Browser TTS
 - STT（语音转文本）：Whisper / faster-whisper / whisper.cpp / SenseVoice
 - 支持 VAD 自动停录与唤醒词链路
+
+#### VRM 口型同步
+
+两版的主界面和桌宠使用相同的播放时钟。普通音频自动使用随包的 [HeadAudio](https://github.com/met4citizen/HeadAudio) 英语模型在本机估计口型，效果受语种和音色影响。音频工作线程不可用时回退到音量和频谱估计，浏览器系统朗读沿用朗读事件。分析只使用播放中的音频，无需麦克风。
+
+要使用服务端提供的逐音素时间戳，请另行启动 [HeadTTS REST 服务](https://github.com/met4citizen/HeadTTS#restful-api)，在“设置 → 语音合成”添加 HeadTTS，填写服务根地址（默认 `http://127.0.0.1:8882`），保存并选为当前提供商。先用英语音色 `af_bella` 试听英文短句。服务需支持 POST `/v1/hello` 和 `/v1/synthesize`，返回 WAV 及等长的 `visemes`、`vtimes`、`vdurations`（毫秒）。遵循服务端的单次长度和语言限制。应用只向选定的合成服务发送待朗读内容，时间表随音频缓存，切换语音或中断播放时重置。
+
+#### 中文强制对齐（实验性）
+
+社区版和 Steam 版的 GPT-SoVITS、Local VITS 可对完整的中文 WAV 做本地强制对齐。程序使用实际朗读原文和音频估算声母、韵母边界，再将结果交给主界面或桌宠的 VRM 播放器。原始音频样本保持不变。仅分析本次合成，程序不会把语音或原文传给额外的对齐服务。
+
+按需安装 [Tiny Aligner 的模型和词典](https://github.com/krmanik/tiny-aligner/tree/1f07ad6d186c70baac4fae26c605cc84660d65f7/browser/public)。在源码目录运行 `npm run install:alignment`，或者用 `npm run install:alignment -- "模型目录"` 从本机导入 `model.onnx` 和 `lexicon.json`。安装器校验 SHA-256，两个渠道共用应用数据目录中的 `models/tiny-aligner`。重启应用生效。退出后移走该子目录即可停用。模型和词典独立于记忆备份，发行包不包含这两份文件。上游 README 列出了代码和训练数据的许可，商业分发权重前需另行核实。
+
+模型每 20 毫秒输出一帧，复合韵母的口型过渡由程序估算。多音字、数字、方言、背景音乐或合成器改写文本会影响效果。当前处理含汉字、时长 0.1 至 20 秒且不超过 12 MiB 的单句 WAV。缺少词条、匹配质量偏低、加载超时或格式不支持时沿用原来的实时口型。首次合成会在等待语音服务时预加载，若第一句提前返回，后续新句仍可使用对齐。
 
 ### 可拓展性
 

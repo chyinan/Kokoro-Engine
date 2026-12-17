@@ -5,6 +5,8 @@ pub mod cloud_base;
 pub mod config;
 pub(crate) mod desktop;
 pub mod edge;
+mod head_tts;
+mod speech_alignment;
 pub mod interface;
 pub mod local_gpt_sovits;
 pub mod local_vits;

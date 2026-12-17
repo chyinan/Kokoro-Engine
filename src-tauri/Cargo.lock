@@ -7510,6 +7510,7 @@ dependencies = [
  "rmcp",
  "rquickjs",
  "rubato",
+ "rustfft",
  "screenshots",
  "semver",
  "serde",

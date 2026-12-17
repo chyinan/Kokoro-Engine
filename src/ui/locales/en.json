@@ -360,6 +360,7 @@
                 "api_key": "API Key",
                 "realtime_api_key_hint": "Leave blank to use OPENAI_API_KEY from the environment.",
                 "realtime_endpoint_hint": "This provider requires a Realtime WebSocket gateway; a Speech API-only gateway will fail and will not fall back.",
+                "headtts_hint": "Start a separate HeadTTS REST server for phoneme timing. Default voices use English. Check server support for other languages.",
                 "server_url": "Server URL",
                 "base_url": "Base URL (Optional)",
                 "ref_audio": {

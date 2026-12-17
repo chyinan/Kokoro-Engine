@@ -23,7 +23,7 @@ export default function VrmViewer(props: VrmViewerProps) {
   const lighting = useRef<ReturnType<typeof createVrmLighting> | null>(null);
   const resize = useRef<(() => void) | null>(null);
   const current = useCallback(() => performer.current, []);
-  useAvatarPerformance(current);
+  useAvatarPerformance(current, true);
 
   // A change to the viewport, frame rate or callback must not reload the GLB.
   useLayoutEffect(() => { view.current = { ...props, quality }; });

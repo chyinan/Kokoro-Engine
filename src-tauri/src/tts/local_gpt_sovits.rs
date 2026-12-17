@@ -262,6 +262,7 @@ impl TtsProvider for LocalGPTSoVITSProvider {
     }
 
     async fn synthesize(&self, text: &str, params: TtsParams) -> Result<Vec<u8>, TtsError> {
+        super::speech_alignment::prepare(text);
         // Switch models if configured (server handles idempotent load).
         // Switch models if configured (server handles idempotent load).
         let base = self.base_url.trim_end_matches('/');
@@ -400,7 +401,7 @@ impl TtsProvider for LocalGPTSoVITSProvider {
             .bytes()
             .await
             .map_err(|e| TtsError::SynthesisFailed(format!("GPT-SoVITS bytes error: {}", e)))?;
-        Ok(bytes.to_vec())
+        Ok(super::speech_alignment::align(text, bytes.to_vec()).await)
     }
 }
 

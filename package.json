@@ -7,6 +7,7 @@
     "postinstall": "node scripts/prune-target.mjs --setup-hooks --safe",
     "predev": "node scripts/prune-target.mjs --auto && node scripts/prepare-cubism-core.mjs",
     "prepare:core": "node scripts/prepare-cubism-core.mjs",
+    "install:alignment": "node scripts/install-speech-alignment.mjs",
     "dev": "vite",
     "pretauri": "node scripts/prune-target.mjs --auto",
     "tauri:dev": "node scripts/prune-target.mjs --auto && node scripts/tauri.mjs dev",
@@ -24,6 +25,7 @@
     "tauri": "node scripts/tauri.mjs"
   },
   "dependencies": {
+    "@met4citizen/headaudio": "1.1.0",
     "@pixi/app": "6.5.10",
     "@pixi/core": "6.5.10",
     "@pixi/interaction": "6.5.10",

@@ -354,6 +354,7 @@
             },
             "fields": {
                 "api_key": "API 키",
+                "headtts_hint": "음소별 동기화를 위해 HeadTTS REST 서버를 별도로 시작하세요. 기본 음성은 영어입니다. 다른 언어 지원은 서버에서 확인하세요.",
                 "server_url": "서버 URL",
                 "base_url": "기본 URL (선택사항)",
                 "ref_audio": {

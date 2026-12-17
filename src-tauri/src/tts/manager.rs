@@ -346,6 +346,7 @@ impl TtsService {
     /// Build a provider from config.
     async fn build_provider(&self, config: &ProviderConfig) -> Option<Arc<dyn TtsProvider>> {
         match config.provider_type.as_str() {
+            "headtts" => Some(Arc::new(super::head_tts::HeadTts::new(config))),
             "openai" => {
                 OpenAITtsProvider::from_config(config).map(|p| Arc::new(p) as Arc<dyn TtsProvider>)
             }
