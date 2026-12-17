@@ -1,7 +1,8 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { connectionHint } from "@/features/onboarding/connection-feedback";
 import { useTranslation } from "react-i18next";
 import { APP_SETTING_KEYS, readStringSetting } from "@/lib/app-settings";
-import type { LlmConfig, LlmConnectionTestResult } from "@/lib/kokoro-bridge";
+import { getLlmConfig, type LlmConfig, type LlmConnectionTestResult } from "@/lib/kokoro-bridge";
 import { chatApplication } from "@/lib/chat/application";
 import { OnboardingChat } from "@/features/onboarding/onboarding-chat";
 import {
@@ -53,6 +54,8 @@ export function useOnboarding({ llmConfig, setLlmConfig, activateCharacter, appl
   const [onboardingCharacterError, setOnboardingCharacterError] = useState<string | null>(null);
   const [onboardingSubmittingChat, setOnboardingSubmittingChat] = useState(false);
   const [chat] = useState(() => new OnboardingChat(chatApplication));
+  const edited = useRef(false);
+  const testRevision = useRef(0);
 
   function dispatchOnboardingEvent(event: OnboardingFlowEvent): void {
     setOnboardingDraft((previous) => {
@@ -82,11 +85,10 @@ export function useOnboarding({ llmConfig, setLlmConfig, activateCharacter, appl
   };
 
   const handleOnboardingProviderSave = async (): Promise<void> => {
-    if (!llmConfig) throw new Error("provider configuration is still loading");
     // A pending save outlives the setup overlay if the user closes it.
     setOnboardingSavingProvider(true);
     try {
-      const saved = await saveProviderSetup(llmConfig, onboardingProviderSetup);
+      const saved = await saveProviderSetup(llmConfig ?? await getLlmConfig(), onboardingProviderSetup);
       setLlmConfig(saved);
       dispatchOnboardingEvent({ type: "configure-provider", providerId: saved.active_provider });
     } finally {
@@ -95,23 +97,26 @@ export function useOnboarding({ llmConfig, setLlmConfig, activateCharacter, appl
   };
 
   const handleOnboardingConnectionTest = async (): Promise<void> => {
+    const revision = ++testRevision.current;
     dispatchOnboardingEvent({ type: "connection-test-started" });
     setOnboardingTestingConnection(true);
     setOnboardingConnectionResult(null);
     try {
-      if (!llmConfig) throw new Error("provider configuration is still loading");
-      const result = await testProviderSetup(llmConfig, onboardingProviderSetup);
+      const result = await testProviderSetup(llmConfig ?? await getLlmConfig(), onboardingProviderSetup);
+      if (revision !== testRevision.current) return;
       setOnboardingConnectionResult(result);
       dispatchOnboardingEvent({ type: "connection-test-succeeded" });
-    } catch {
+    } catch (error) {
+      if (revision !== testRevision.current) return;
+      const hint = connectionHint(error);
       dispatchOnboardingEvent({
         type: "connection-test-failed",
-        error: t("onboarding.workflow.errors.connection_failed", {
+        error: hint ? t(`connectionHelp.${hint}`) : t("onboarding.workflow.errors.connection_failed", {
           defaultValue: "We couldn't reach this provider. Check the endpoint, model, and key, then retry.",
         }),
       });
     } finally {
-      setOnboardingTestingConnection(false);
+      if (revision === testRevision.current) setOnboardingTestingConnection(false);
     }
   };
 
@@ -140,13 +145,21 @@ export function useOnboarding({ llmConfig, setLlmConfig, activateCharacter, appl
     onEvent: dispatchOnboardingEvent,
     onLanguageSelect: previewOnboardingLanguage,
     onCharacterSelect: handleOnboardingCharacterSelect,
-    onProviderChange: setOnboardingProviderSetup,
+    onProviderChange(setup: ProviderSetup) {
+      edited.current = true;
+      testRevision.current++;
+      setOnboardingTestingConnection(false);
+      setOnboardingConnectionResult(null);
+      setOnboardingProviderSetup(setup);
+    },
     onDiscoverModels: () => discoverProviderModels(onboardingProviderSetup),
     onProviderSave: handleOnboardingProviderSave,
     onTestConnection: handleOnboardingConnectionTest,
     onChatSubmit: handleOnboardingChatSubmit,
     onFirstReplySucceeded: handleOnboardingFirstReplySucceeded,
     onDismiss() {
+      testRevision.current++;
+      setOnboardingTestingConnection(false);
       chat.dismiss();
       setOnboardingSubmittingChat(false);
       dispatchOnboardingEvent({ type: "dismiss" });
@@ -155,5 +168,7 @@ export function useOnboarding({ llmConfig, setLlmConfig, activateCharacter, appl
     onResume: show,
   } satisfies Omit<OnboardingOverlayProps, "characters">;
 
-  return { open: onboardingOpen, show, overlay, setProviderSetup: setOnboardingProviderSetup };
+  return { open: onboardingOpen, show, overlay, setProviderSetup(setup: ProviderSetup) {
+    if (!edited.current) setOnboardingProviderSetup(setup);
+  } };
 }

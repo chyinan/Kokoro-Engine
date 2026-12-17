@@ -6,7 +6,7 @@ import {
   onMemoryEmbeddingModelProgress, type MemoryEmbeddingModelDownloadProgress, type MemoryEmbeddingModelStatus,
 } from "@/lib/kokoro-bridge";
 
-export function useMemoryModelDownload(promptDuringOnboarding: boolean) {
+export function useMemoryModelDownload(showInstallOption: boolean) {
   const [memoryModelStatus, setMemoryModelStatus] = useState<MemoryEmbeddingModelStatus | null>(null);
   const [memoryModelProgress, setMemoryModelProgress] = useState<MemoryEmbeddingModelDownloadProgress | null>(null);
   const [memoryModelDialogOpen, setMemoryModelDialogOpen] = useState(false);
@@ -69,11 +69,12 @@ export function useMemoryModelDownload(promptDuringOnboarding: boolean) {
   }, [memoryModelError, memoryModelStatus, refreshMemoryModelStatus, startMemoryModelDownload]);
 
   useEffect(() => {
+    if (!showInstallOption || memoryModelStatus || memoryModelError) return;
     refreshMemoryModelStatus().catch((err) => {
       console.error("[App] Failed to load memory model status:", err);
       setMemoryModelError(getKokoroErrorMessage(err));
     });
-  }, [refreshMemoryModelStatus]);
+  }, [showInstallOption, memoryModelStatus, memoryModelError, refreshMemoryModelStatus]);
 
   useEffect(() => {
     const subscriptions = createEventSubscriptions();
@@ -82,12 +83,6 @@ export function useMemoryModelDownload(promptDuringOnboarding: boolean) {
     });
     return subscriptions.dispose;
   }, []);
-
-  useEffect(() => {
-    if (promptDuringOnboarding && memoryModelStatus && !memoryModelStatus.installed) {
-      void openMemoryModelDialog();
-    }
-  }, [memoryModelStatus, promptDuringOnboarding, openMemoryModelDialog]);
 
   useEffect(() => {
     const handleRequireDialog = () => {
@@ -99,6 +94,7 @@ export function useMemoryModelDownload(promptDuringOnboarding: boolean) {
   }, [openMemoryModelDialog]);
 
   return {
+    installOptional: memoryModelStatus?.installed ? undefined : openMemoryModelDialog,
     open: memoryModelDialogOpen,
     status: memoryModelStatus,
     progress: memoryModelProgress,

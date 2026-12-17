@@ -1,5 +1,6 @@
 // pattern: Imperative Shell
 import { useCallback, useEffect, useRef, useState } from "react";
+import { connectionHint, validEndpoint } from "@/features/onboarding/connection-feedback";
 import { clsx } from "clsx";
 import { AlertCircle, Check, RefreshCw } from "lucide-react";
 import { motion } from "framer-motion";
@@ -83,9 +84,11 @@ export default function ApiTab({
   onConfigChangeRef.current = onConfigChange;
   const setConfig = useCallback((next: LlmConfig) => {
     draft.current = next;
+    setSaved(false);
     setDraft(next);
     onConfigChangeRef.current?.(next);
   }, []);
+  const [loadRevision, setLoadRevision] = useState(0);
   const [loading, setLoading] = useState(initialConfig === null);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
@@ -104,17 +107,19 @@ export default function ApiTab({
       return;
     }
     let active = true;
+    setLoading(true);
     getLlmConfig()
       .then(loaded => { if (active) setConfig(normalizeSelectedProviders(loaded)); })
       .catch(error => { if (active) setError(getKokoroErrorMessage(error)); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [initialConfig, setConfig]);
+  }, [initialConfig, setConfig, loadRevision]);
 
   useEffect(() => () => clearTimeout(savedTimer.current), []);
 
   useEffect(() => {
     setConnectionTestSummary(null);
+    setError(null);
   }, [config, selectedPresetId]);
 
   const activeProvider = config && activeProviderFor(config);
@@ -145,8 +150,15 @@ export default function ApiTab({
     return `${t("settings.api.connection_test.success")}: ${targets.join(", ")}`;
   };
 
+  const addressOk = () => {
+    if (!activeProvider?.base_url?.trim() || activeProvider.provider_type === "codex_runtime"
+        || validEndpoint(activeProvider.base_url)) return true;
+    setError(t("connectionHelp.address"));
+    return false;
+  };
+
   const handleSave = async () => {
-    if (!config) return;
+    if (!config || !addressOk()) return;
     setSaving(true);
     setError(null);
     try {
@@ -168,15 +180,15 @@ export default function ApiTab({
       clearTimeout(savedTimer.current);
       savedTimer.current = setTimeout(() => setSaved(false), 2000);
     } catch (e) {
-      console.error("Failed to save LLM config:", e);
-      setError(getKokoroErrorMessage(e));
+      if (draft.current === config) setError(t("onboarding.workflow.errors.provider_save"));
     } finally {
       setSaving(false);
     }
   };
 
   const handleTestConnection = async () => {
-    if (!config) return;
+    if (!config || !addressOk()) return;
+    setConnectionTestSummary(null);
     setTestingConnection(true);
     setError(null);
     try {
@@ -188,9 +200,9 @@ export default function ApiTab({
       if (draft.current === config) setConnectionTestSummary(formatConnectionTestSummary(result));
     } catch (e) {
       if (draft.current !== config) return;
-      console.error("Failed to test LLM connection:", e);
+      const hint = connectionHint(e);
       setConnectionTestSummary(null);
-      setError(getKokoroErrorMessage(e));
+      setError(hint ? t(`connectionHelp.${hint}`) : t("onboarding.workflow.errors.connection_failed"));
     } finally {
       setTestingConnection(false);
     }
@@ -205,13 +217,19 @@ export default function ApiTab({
     );
   }
 
-  if (!config || !activeProvider) {
+  if (!config) {
     return (
       <div className="text-center py-8 text-red-400">
+        <button type="button" className="block mx-auto mb-2 underline" onClick={() => setLoadRevision(value => value + 1)}>{t("onboarding.workflow.retry")}</button>
         <AlertCircle size={20} className="mx-auto mb-2" />
         {t("settings.api.load_failed", { defaultValue: "Failed to load LLM configuration" })}
       </div>
     );
+  }
+
+  if (!activeProvider) {
+    return <LlmProviderSelection config={config} onChange={setConfig} selectedPresetId={selectedPresetId}
+      onSelectPreset={setSelectedPresetId} onError={setError} />;
   }
 
   return (
@@ -338,7 +356,7 @@ export default function ApiTab({
 
       {/* Error display */}
       {error && (
-        <div className="text-[10px] text-red-400 bg-red-400/10 px-3 py-2 rounded-lg">
+        <div role="alert" className="text-xs leading-relaxed text-red-400 bg-red-400/10 px-3 py-2 rounded-lg">
           {error}
         </div>
       )}

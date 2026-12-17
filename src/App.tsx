@@ -95,6 +95,8 @@ import {
   installMod,
   listLive2dModels,
   getTtsConfig,
+  listTtsProviders,
+  listTtsVoices,
   prepareCharacterActivation,
   commitCharacterActivation,
   getCommittedCharacterRuntime,
@@ -126,8 +128,6 @@ import {
   getSttConfig,
   listMcpServers,
   listMods,
-  listTtsProviders,
-  listTtsVoices,
   // Actions
   fetchModels,
   listAnthropicModels,
@@ -183,8 +183,6 @@ import {
   type ModManifest,
   type McpServerConfig,
   type McpServerStatus,
-  type ProviderStatus,
-  type VoiceProfile,
   type GptSovitsModels,
   type MemoryRecord,
   type TelegramStatus,
@@ -287,8 +285,6 @@ function App() {
   // Lists
   const [mcpServers, setMcpServers] = useState<McpServerStatus[]>([]);
   const [modList, setModList] = useState<ModManifest[]>([]);
-  const [ttsProviders, setTtsProviders] = useState<ProviderStatus[]>([]);
-  const [ttsVoices, setTtsVoices] = useState<VoiceProfile[]>([]);
 
   // Character list for mod settings
   const [characters, setCharacters] = useState<CharacterRecord[]>([]);
@@ -664,7 +660,24 @@ function App() {
   const layout = useHomeLayout({
     displayMode, customModelPath, vrmModel, backgroundLight, runtimeReady, gazeTracking, renderFps, onboardingOpen: onboarding.open,
   });
-  const memoryModelDialog = useMemoryModelDownload(onboarding.open && onboarding.overlay.draft.step === "chat");
+  const memoryModelDialog = useMemoryModelDownload(
+    (onboarding.open && onboarding.overlay.draft.step === "chat") || (settingsOpen && activeSettingsTab === "memory"),
+  );
+  // The built-in settings editor owns its speech lists. Only a replacement
+  // settings component needs the host to supply them.
+  const [modSpeech, setModSpeech] = useState<{
+    ttsProviders: Awaited<ReturnType<typeof listTtsProviders>>;
+    ttsVoices: Awaited<ReturnType<typeof listTtsVoices>>;
+  }>({ ttsProviders: [], ttsVoices: [] });
+  const modSettingsOpen = settingsOpen && registry.isModComponent("SettingsPanel");
+  useEffect(() => {
+    if (!modSettingsOpen) return;
+    let current = true;
+    void Promise.all([listTtsProviders(), listTtsVoices()])
+      .then(([ttsProviders, ttsVoices]) => { if (current) setModSpeech({ ttsProviders, ttsVoices }); })
+      .catch(() => console.warn("[App] Could not load Mod speech settings"));
+    return () => { current = false; };
+  }, [modSettingsOpen, ttsConfig]);
   const authorizationDialog = useQQAuthorization(applyBotConfig);
 
   useEffect(() => {
@@ -695,40 +708,31 @@ function App() {
       .then(cfg => setRenderFps(current => current ?? cfg.render_fps))
       .catch(err => console.error("[App] Failed to load pet config:", err));
 
-    // Fetch initial data for settings
-    // Fetch initial data — split into fast (configs) and slow (scans) batches
-    // so core settings reach the mod iframe faster.
-    Promise.all([
-      getTtsConfig(),
-      getLlmConfig(),
-      getSttConfig(),
-      getVisionConfig(),
-      getImageGenConfig(),
-      listMcpServers(),
-      listMods(),
-      getProactiveEnabled(),
-      getTelegramStatus(),
-      getBotConfig(),
-      getBotStatus(),
-      getAutoBackupConfig(),
-    ]).then(([tts, llm, stt, vision, imageGen, mcp, mods, proactive, telegramStatus, botConfig, botStatus, autoBackup]) => {
-      setTtsConfig(tts);
+    // Deliver each domain independently. A slow integration must not hold up first chat.
+    let active = true;
+    function load<T>(domain: string, read: () => Promise<T>, apply: (value: T) => void) {
+      void read().then(value => { if (active) apply(value); })
+        .catch(() => console.warn("[App] Could not load", domain));
+    }
+    load("llm", getLlmConfig, llm => {
       setLlmConfig(llm);
-      const activeProvider = llm.providers.find((provider) => provider.id === llm.active_provider) ?? llm.providers[0];
-      if (activeProvider) onboarding.setProviderSetup(providerToSetup(activeProvider));
-      setSttConfig(stt);
-      setVisionConfig(vision);
-      // A duplicate startup read must not replace a config already in use.
-      setImageGenConfig(current => current ?? imageGen);
-      setMcpServers(mcp);
-      setModList(mods);
-      setProactiveEnabledState(proactive);
-      writeBooleanSetting(APP_SETTING_KEYS.proactiveEnabled, proactive);
-      setTelegramStatus(telegramStatus);
-      applyBotConfig(botConfig);
-      setBotStatus(botStatus);
-      backup.setAutoBackupConfig(autoBackup);
-    }).catch(err => console.error("[App] Failed to fetch initial configs:", err));
+      const provider = llm.providers.find(item => item.id === llm.active_provider) ?? llm.providers[0];
+      if (provider) onboarding.setProviderSetup(providerToSetup(provider));
+    });
+    load("tts", getTtsConfig, setTtsConfig);
+    load("stt", getSttConfig, setSttConfig);
+    load("vision", getVisionConfig, setVisionConfig);
+    load("images", getImageGenConfig, config => setImageGenConfig(current => current ?? config));
+    load("mcp", listMcpServers, setMcpServers);
+    load("mods", listMods, setModList);
+    load("proactive", getProactiveEnabled, value => {
+      setProactiveEnabledState(value);
+      writeBooleanSetting(APP_SETTING_KEYS.proactiveEnabled, value);
+    });
+    load("telegram", getTelegramStatus, setTelegramStatus);
+    load("bot config", getBotConfig, applyBotConfig);
+    load("bot status", getBotStatus, setBotStatus);
+    load("backup", getAutoBackupConfig, backup.setAutoBackupConfig);
 
     // User language is application-wide. Character response language is
     // restored by the committed activation runtime below.
@@ -749,13 +753,6 @@ function App() {
         .then(models => setAvailableModels(models))
         .catch(err => console.error("[App] Failed to list Live2D models:", err));
     }
-    listTtsProviders()
-      .then(prov => setTtsProviders(prov))
-      .catch(err => console.error("[App] Failed to list TTS providers:", err));
-    listTtsVoices()
-      .then(voices => setTtsVoices(voices))
-      .catch(err => console.error("[App] Failed to list TTS voices:", err));
-
     // Backend committed runtime is authoritative for startup and window recreation.
     userProfileHydration.finally(async () => {
       try {
@@ -781,7 +778,7 @@ function App() {
       }
     });
 
-    return () => ttsService.cleanup();
+    return () => { active = false; ttsService.cleanup(); };
   }, []);
 
   const [contentNotice, setContentNotice] = useState<ModerationCode | null>(null);
@@ -982,11 +979,6 @@ function App() {
       const config = detail.data.config as TtsSystemConfig;
       setTtsConfig(config);
       saveTtsConfig(config).then(() => {
-        // Refresh providers & voices after save
-        Promise.all([listTtsProviders(), listTtsVoices()]).then(([p, v]) => {
-          setTtsProviders(p);
-          setTtsVoices(v);
-        }).catch(err => console.error("[App] Failed to refresh TTS lists:", err));
         const provider = config.providers.find((candidate) => candidate.id === config.default_provider) ?? null;
         return updateActiveCharacterRuntime({
           tts: {
@@ -1680,6 +1672,7 @@ function App() {
         const isMod = registry.isModComponent("SettingsPanel");
         const component = (
             <SettingsComponent
+            {...(isMod ? modSpeech : { onInstallMemoryModel: memoryModelDialog.installOptional })}
             isOpen={settingsOpen}
             onClose={closeSettings}
             activeTab={activeSettingsTab}
@@ -1719,8 +1712,6 @@ function App() {
             backupStatus={backup.backupStatus}
             mcpServers={mcpServers}
             modList={modList}
-            ttsProviders={ttsProviders}
-            ttsVoices={ttsVoices}
             // Dynamic State
             fetchedLlmModels={fetchedLlmModels}
             scannedTtsModels={scannedTtsModels}
@@ -1782,6 +1773,7 @@ function App() {
       {onboarding.open && (
         <OnboardingOverlay
           {...onboarding.overlay}
+          onInstallMemoryModel={memoryModelDialog.installOptional}
           characters={characters.map<OnboardingCharacter>((character) => ({
             id: character.id,
             name: character.name,

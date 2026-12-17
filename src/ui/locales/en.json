@@ -1,4 +1,21 @@
 {
+    "connectionHelp": {
+        "address": "Enter an HTTP or HTTPS endpoint. Use the separate field for your key.",
+        "auth": "Authentication failed. Check that the key belongs to this provider or replace it.",
+        "denied": "Access denied. Check your account and model permissions.",
+        "quota": "Insufficient quota. Check your balance or usage limits.",
+        "rate": "Too many requests. Wait a moment and try again.",
+        "model": "Endpoint or model not found. Check the base URL and select an available model.",
+        "timeout": "Timed out. Check your network or wait for the local model to load.",
+        "offline": "Cannot connect. Check the address, port and whether the server is running.",
+        "server": "Service unavailable. Try again later or switch providers.",
+        "key": "Enter the API key for this provider.",
+        "empty": "No models found. Load a model or enter its name manually.",
+        "pick": "Select or enter a model name",
+        "memory": "Install semantic memory (optional, chat works without it)",
+        "local": "Start your local server and load a model first.",
+        "preset": "A preset fills in a base URL and sample model. Use a key for that provider."
+    },
   "characterCatalog": {
     "active": "Active character",
     "eyebrow": "Character deck",

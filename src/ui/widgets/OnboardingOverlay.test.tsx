@@ -163,7 +163,6 @@ describe("OnboardingOverlay workflow", () => {
 
     expect(container.textContent).toContain("provider unavailable");
     click(container, '[data-onboarding-action="retry"]');
-    click(container, '[data-onboarding-action="test-connection"]');
 
     expect(onEvent).toHaveBeenCalledWith({ type: "retry" });
     expect(onTestConnection).toHaveBeenCalledTimes(1);
@@ -377,7 +376,7 @@ describe("OnboardingOverlay workflow", () => {
       await Promise.resolve();
     });
 
-    expect(container.querySelector('[role="alert"]')?.textContent).toContain("couldn't send");
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain("connectionHelp.timeout");
     expect(container.textContent).not.toContain("raw backend timeout");
     click(container, '[data-onboarding-action="retry-chat"]');
     await act(async () => {

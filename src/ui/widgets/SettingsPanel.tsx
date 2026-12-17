@@ -44,8 +44,6 @@ import {
     isRuntimeDirty,
 } from "./settings-dirty-check";
 import type {
-    ProviderStatus,
-    VoiceProfile,
     TtsSystemConfig,
     SttConfig,
     BotConfig,
@@ -108,14 +106,13 @@ interface SettingsPanelProps extends ProviderSettingsProps {
     backupStatus?: unknown;
     mcpServers?: McpServerStatus[];
     modList?: ModManifest[];
-    ttsProviders?: ProviderStatus[];
-    ttsVoices?: VoiceProfile[];
     // Dynamic State
     voiceInterrupt?: boolean;
     onVoiceInterruptChange?: (v: boolean) => void;
     fetchedLlmModels?: string[];
     scannedTtsModels?: Record<string, GptSovitsModels>;
     // New: Full Parity Props
+    onInstallMemoryModel?: () => void;
     memoryList?: MemoryRecord[];
     memoryTotal?: number;
     sdModels?: string[];
@@ -699,9 +696,13 @@ export default function SettingsPanel(props: SettingsPanelProps) {
                     />
                 ))}
                 {renderTab("memory", () => (
+                    <>
+                    {props.onInstallMemoryModel && <button type="button" onClick={props.onInstallMemoryModel}
+                        className="mb-3 text-xs text-[var(--color-accent)] hover:underline">{t("connectionHelp.memory")}</button>}
                     <MemoryPanel
                         characterId={readStringSetting(APP_SETTING_KEYS.activeCharacterId, "default") || "default"}
                     />
+                    </>
                 ))}
                 {renderTab("tts", () => <TtsTab {...speech.ttsProps} />)}
                 {renderTab("stt", () => speech.sttProps && <SttTab {...speech.sttProps} />)}
