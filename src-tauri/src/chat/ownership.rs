@@ -44,6 +44,7 @@ impl TurnIdentity {
 pub(crate) struct PromptSnapshot {
     /// The implicit webhook default can carry history without owning memory.
     pub skip_memory: bool,
+    pub idle_check_in: bool,
     pub cue_map: Option<std::collections::HashMap<String, crate::live2d::Live2dCueBinding>>,
     pub system_prompt: String,
     pub character_name: String,
@@ -64,7 +65,6 @@ pub(crate) struct ConversationProgress {
 
 pub(crate) struct CharacterBehavior {
     pub last_activity: Instant,
-    pub conversation_count: u64,
     pub last_proactive: Instant,
     pub last_prune: Instant,
     pub last_dream_day: Option<chrono::NaiveDate>,
@@ -77,7 +77,6 @@ impl Default for CharacterBehavior {
     fn default() -> Self {
         Self {
             last_activity: Instant::now(),
-            conversation_count: 0,
             last_proactive: Instant::now(),
             last_prune: Instant::now(),
             last_dream_day: None,

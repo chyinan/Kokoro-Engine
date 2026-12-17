@@ -602,13 +602,23 @@ impl AIOrchestrator {
             .as_secs()
     }
 
-    /// Get total conversation message count (approximate relationship depth).
+    /// Use committed user turns so restarts, imports and history deletion all
+    /// produce the same familiarity as reopening the same database.
     pub async fn get_conversation_count(&self) -> u64 {
-        self.owners
-            .character(&self.get_character_id().await)
-            .lock()
+        self.character_message_count(&self.get_character_id().await)
             .await
-            .conversation_count
+    }
+
+    pub(crate) async fn character_message_count(&self, character: &str) -> u64 {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM conversations c
+             JOIN conversation_messages m ON m.conversation_id = c.id
+             WHERE c.character_id = ? AND m.role = 'user'",
+        )
+        .bind(character)
+        .fetch_one(&self.db)
+        .await
+        .unwrap_or_default() as u64
     }
 
     pub async fn set_character_id(&self, id: String) {
@@ -1821,6 +1831,138 @@ mod tests {
 
         assert!(prompt.contains("Write the summary in 中文"));
         assert!(prompt.contains("translate or summarize it into 中文"));
+    }
+
+    #[tokio::test]
+    async fn familiarity_survives_reopening_and_tracks_replaced_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("companion.sqlite");
+        let url = format!("sqlite://{}", path.to_string_lossy().replace('\\', "/"));
+        let state = AIOrchestrator::new(&url).await.unwrap();
+        sqlx::query(
+            "INSERT INTO characters(id,name) VALUES ('test_char','Test'), ('other','Other')",
+        )
+        .execute(&state.db)
+        .await
+        .unwrap();
+        state.set_character_id("test_char".into()).await;
+        for id in ["old", "new"] {
+            insert_test_conversation(&state, id).await;
+            for _ in 0..6 {
+                insert_conversation_row(&state, id, "user", "hello", None).await;
+            }
+            insert_conversation_row(&state, id, "assistant", "welcome", None).await;
+        }
+        assert_eq!(state.get_conversation_count().await, 12);
+        state.db.close().await;
+        drop(state);
+        let reopened = AIOrchestrator::new(&url).await.unwrap();
+        reopened.set_character_id("test_char".into()).await;
+        assert_eq!(reopened.get_conversation_count().await, 12);
+        assert_eq!(reopened.character_message_count("other").await, 0);
+        sqlx::query("DELETE FROM conversation_messages WHERE conversation_id='old'")
+            .execute(&reopened.db)
+            .await
+            .unwrap();
+        assert_eq!(reopened.get_conversation_count().await, 6);
+        reopened.db.close().await;
+    }
+
+    #[tokio::test]
+    async fn idle_topics_obey_scope_memory_switch_and_edits_without_repeating() {
+        let state = setup_test_orchestrator().await;
+        state.set_character_id("test_char".into()).await;
+        sqlx::query(
+            "INSERT INTO characters(id,name) VALUES ('test_char','Test'), ('other','Other')",
+        )
+        .execute(&state.db)
+        .await
+        .unwrap();
+        insert_test_conversation(&state, "dialogue").await;
+        sqlx::query("INSERT INTO memories (character_id, content, embedding, created_at, memory_type, status)
+            VALUES ('test_char','[type:plan] 学吉他',X'',unixepoch(),'plan','active'),
+            ('test_char','一起看过流星',X'',unixepoch(),'legacy_fact','active'),
+            ('test_char','已取消的旅行',X'',unixepoch(),'plan','active'),
+            ('test_char','过期的打算',X'',unixepoch()-86400*60,'plan','active'),
+            ('test_char','失效的约定',X'',unixepoch(),'plan','superseded'),
+            ('other','另外一个角色的秘密',X'',unixepoch(),'plan','active')")
+            .execute(&state.db).await.unwrap();
+        let mut snapshot = state.prompt_snapshot("test_char").await.unwrap();
+        snapshot.idle_check_in = true;
+        async fn hint(
+            state: &AIOrchestrator,
+            snapshot: &crate::chat::ownership::PromptSnapshot,
+            desktop: bool,
+        ) -> String {
+            let (messages, _) = state
+                .compose_chat_prompt(
+                    "",
+                    false,
+                    None,
+                    false,
+                    "test_char",
+                    Some("dialogue"),
+                    Some(vec![]),
+                    desktop,
+                    snapshot,
+                )
+                .await
+                .unwrap();
+            messages
+                .into_iter()
+                .find_map(|m| {
+                    m.content
+                        .split_once("<optional_follow_up>")
+                        .map(|(_, s)| s.split("</optional_follow_up>").next().unwrap().to_owned())
+                })
+                .unwrap_or_default()
+        }
+        state.set_memory_enabled(false).await;
+        assert!(hint(&state, &snapshot, true).await.is_empty());
+        state.set_memory_enabled(true).await;
+        assert!(hint(&state, &snapshot, false).await.is_empty());
+        let mut normal = snapshot.clone();
+        normal.idle_check_in = false;
+        assert!(hint(&state, &normal, true).await.is_empty());
+        let (messages, _) = state
+            .compose_chat_prompt(
+                "学吉他",
+                false,
+                None,
+                false,
+                "test_char",
+                Some("dialogue"),
+                Some(vec![]),
+                true,
+                &normal,
+            )
+            .await
+            .unwrap();
+        let memory = messages
+            .iter()
+            .find(|m| m.content.contains("<long_term_memory>"))
+            .unwrap();
+        assert!(memory.content.contains("学吉他"));
+        assert_eq!(
+            memory.content.contains("sensitive"),
+            cfg!(feature = "steam")
+        );
+        let first = hint(&state, &snapshot, true).await;
+        assert_eq!(first.contains("sensitive"), cfg!(feature = "steam"));
+        assert!(first.contains("recently mentioned"));
+        assert!(first.contains("学吉他") && !first.contains("[type:"));
+        assert!(hint(&state, &snapshot, true).await.contains("一起看过流星"));
+        assert!(hint(&state, &snapshot, true).await.is_empty());
+        sqlx::query("UPDATE memories SET content='准备钢琴比赛' WHERE content LIKE '%学吉他'")
+            .execute(&state.db)
+            .await
+            .unwrap();
+        assert!(hint(&state, &snapshot, true).await.contains("准备钢琴比赛"));
+        sqlx::query("INSERT INTO conversation_summaries(conversation_id,character_id,version,start_message_id,end_message_id,summary,status,created_at,updated_at)
+            VALUES('dialogue','test_char',1,1,2,'还没选好曲目','ready',unixepoch(),unixepoch())")
+            .execute(&state.db).await.unwrap();
+        assert!(hint(&state, &snapshot, true).await.contains("还没选好曲目"));
+        assert!(hint(&state, &snapshot, true).await.is_empty());
     }
 
     #[tokio::test]

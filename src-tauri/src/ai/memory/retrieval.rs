@@ -6,6 +6,7 @@ use super::{
     RetrievalCandidateStats, RetrievalEvalMetrics,
 };
 use crate::ai::context::MemorySnippet;
+use crate::ai::curiosity::{topic_kind, CuriosityItem};
 use anyhow::Result;
 use futures::TryStreamExt;
 use sqlx::{sqlite::SqliteRow, Row};
@@ -153,6 +154,49 @@ fn han_pairs(text: &str) -> HashSet<(char, char)> {
 }
 
 impl MemoryManager {
+    pub(crate) async fn follow_up_topics(
+        &self,
+        character: &str,
+    ) -> sqlx::Result<Vec<CuriosityItem>> {
+        let rows = sqlx::query_as::<_, (String, String, f64, i64)>(
+            "SELECT content, memory_type, coalesce(importance, 0.5), max(last_seen_at, updated_at, created_at) AS seen_at
+             FROM memories WHERE character_id = ? AND status = 'active' AND tier != 'invalidated'
+             AND memory_type IN ('plan','commitment','promise','experience','episode','event','fact','legacy_fact')
+             ORDER BY seen_at DESC, id DESC LIMIT 48"
+        ).bind(character).fetch_all(&self.db).await?;
+        let now = chrono::Utc::now().timestamp();
+        let mut candidates = Vec::new();
+        for (raw, kind, importance, timestamp) in rows {
+            let text = super::strip_structured_memory_prefix(&raw);
+            if text.is_empty() || text.chars().count() > 240 || crate::moderation::is_blocked(&raw)
+            {
+                continue;
+            }
+            let Some(source) = topic_kind(&kind, text) else {
+                continue;
+            };
+            let days = now.saturating_sub(timestamp).max(0) / 86400;
+            // A stale relative date like "tomorrow" must not become a new reminder.
+            if source == "plan" && timestamp > 0 && days > 45 {
+                continue;
+            }
+            let base = if source == "plan" { 0.65 } else { 0.5 };
+            let recent = if timestamp > 0 && days <= 7 {
+                0.12
+            } else {
+                0.0
+            };
+            candidates.push(CuriosityItem {
+                topic: text.split_whitespace().collect::<Vec<_>>().join(" "),
+                relevance: base + recent + 0.2 * importance.clamp(0.0, 1.0) as f32,
+                source: source.into(),
+                created_at: timestamp.max(0) as u64,
+            });
+        }
+        candidates.sort_by(|a, b| b.relevance.total_cmp(&a.relevance));
+        Ok(candidates)
+    }
+
     pub async fn search_memories(
         &self,
         query: &str,

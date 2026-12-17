@@ -1672,6 +1672,12 @@ async fn execute_chat_with_pending(
                 .await
                 .map_err(|error| KokoroError::Chat(error.to_string()))?;
             prompt.skip_memory = !target.require_character;
+            prompt.idle_check_in = desktop
+                && request.hidden
+                && client_request_id.starts_with("proactive_")
+                && request
+                    .message
+                    .starts_with(crate::desktop_heartbeat::IDLE_PROMPT);
             prompt.vision_context_history_mode = vision_watcher
                 .config
                 .read()
@@ -2290,13 +2296,7 @@ async fn execute_chat_with_pending(
         {
             (Vec::new(), Vec::new())
         } else {
-            let recall = if desktop
-                && (!request.hidden
-                    || (client_request_id.starts_with("proactive_")
-                        && request
-                            .message
-                            .starts_with(crate::desktop_heartbeat::IDLE_PROMPT)))
-            {
+            let recall = if desktop && (!request.hidden || prompt_snapshot.idle_check_in) {
                 crate::ai::context::recall_query(
                     &request.message,
                     &history_snapshot,

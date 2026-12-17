@@ -206,7 +206,6 @@ impl AIOrchestrator {
             if matches!(origin, ChatMessageOrigin::Desktop) {
                 behavior.initiative.user_spoke(&latest.content);
             }
-            behavior.conversation_count += count;
             behavior.last_activity = Instant::now();
         }
         if select_on_commit {

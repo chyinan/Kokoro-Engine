@@ -72,6 +72,14 @@ impl InitiativeSystem {
         self.unanswered = self.unanswered.saturating_add(1);
     }
 
+    pub(crate) fn needs_familiarity(&self) -> bool {
+        !self.paused
+            && self.unanswered < 2
+            && self
+                .due
+                .is_none_or(|due| due.elapsed() >= Duration::from_secs(120))
+    }
+
     pub(crate) fn cancel_wait(&mut self) {
         self.due = None;
     }

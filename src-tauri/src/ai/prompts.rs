@@ -1,4 +1,10 @@
 // pattern: Functional Core
+pub(super) const MEMORY_TOPIC_GUIDANCE: &str = if crate::distribution::RESTRICT_EXPLICIT_CONTENT {
+    " Avoid bringing up sensitive details unprompted."
+} else {
+    ""
+};
+
 pub const BG_IMAGE_ANALYZER_PROMPT: &str = r#"You are a background scene analyzer for a virtual character chat application.
 Given a character's reply, decide if generating a background image would enhance the atmosphere.
 Return JSON only. No explanation.

@@ -214,7 +214,24 @@ pub(crate) async fn heartbeat_loop(app_handle: AppHandle, chat: ChatService, sco
             continue;
         }
 
-        let count = state.conversation_count;
+        // Only read the history when arming a new wait. Never hold the
+        // per-character lock across SQLite I/O.
+        let count = if state.initiative.needs_familiarity() {
+            let activity = state.last_activity;
+            drop(state);
+            let count = orchestrator.character_message_count(&character).await;
+            state = behavior.lock().await;
+            if state.last_activity != activity
+                || orchestrator.is_chat_busy()
+                || !orchestrator.is_proactive_enabled()
+                || orchestrator.current_conversation_generation() != character_scope.2
+            {
+                continue;
+            }
+            count
+        } else {
+            0 // No new interval to choose.
+        };
         let crate::chat::ownership::CharacterBehavior {
             initiative,
             curiosity,
@@ -228,7 +245,7 @@ pub(crate) async fn heartbeat_loop(app_handle: AppHandle, chat: ChatService, sco
             _ => continue,
         };
         let instruction = format!(
-            "{IDLE_PROMPT} {} {opener} Use the current conversation and relevant memories only. \
+            "{IDLE_PROMPT} {} If an optional follow-up is supplied, consider it first. Otherwise: {opener} Use the current conversation and relevant memories only. \
              Respect requests for space. If the topic is closed, you would repeat yourself, or nothing fits, \
              reply with exactly PASS. Otherwise send one brief message. Never mention idle time, demand a reply, \
              imply you were watching the user, or use tools.",

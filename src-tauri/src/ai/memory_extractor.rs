@@ -82,6 +82,7 @@ fn extraction_prompt(options: &MemoryExtractionOptions) -> String {
             "{}{}",
             concat!(
             "You are a memory extraction assistant. Analyze the following conversation and extract noteworthy facts worth remembering.\n\n",
+            "Use plan for open commitments or unfinished goals. Record who promised what. For shared experiences, preserve who actually took part. Never invent a promise or turn a completed task into a new plan.\n",
             "Respond with ONLY a JSON array of objects in this schema:\n",
             "[{\"fact\":\"...\",\"importance\":0.8,\"memory_type\":\"profile|preference|plan|fact|constraint\",\"entity_key\":\"optional.entity.key\"}]\n",
             "If nothing noteworthy was said, respond with [].\n",
