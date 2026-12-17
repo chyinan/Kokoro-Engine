@@ -319,6 +319,17 @@
             }
         },
         "tts": {
+            "alignment": {
+                "title": "中文嘴型對齊",
+                "checking": "檢查中…",
+                "installed": "已安裝",
+                "install": "一鍵安裝",
+                "repair": "修復安裝",
+                "retry": "重試",
+                "description": "選用元件，約 14.3 MB。從 GitHub 下載模型與詞典，在本機對齊 GPT-SoVITS 和本機 VITS 的中文 WAV。",
+                "invalid": "檔案不完整或驗證失敗。修復會保留舊目錄。",
+                "failed": "檢查或安裝失敗，請檢查網路與目錄權限。仍可使用即時嘴型。"
+            },
             "auto_speak": {
                 "label": "自動語音播放",
                 "desc": "使用選定的 TTS 服務朗讀 AI 的回覆"

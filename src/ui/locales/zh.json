@@ -319,6 +319,17 @@
             }
         },
         "tts": {
+            "alignment": {
+                "title": "中文口型对齐",
+                "checking": "检查中…",
+                "installed": "已安装",
+                "install": "一键安装",
+                "repair": "修复安装",
+                "retry": "重试",
+                "description": "可选组件，约 14.3 MB。直接从 GitHub 下载模型与词典，GPT-SoVITS 和本地 VITS 的中文 WAV 在本机对齐。",
+                "invalid": "文件不完整或校验失败。修复会保留旧目录。",
+                "failed": "检查或安装失败，请检查网络和目录权限。仍可使用实时口型。"
+            },
             "auto_speak": {
                 "label": "自动语音播放",
                 "desc": "使用选定的 TTS 服务朗读 AI 的回复"

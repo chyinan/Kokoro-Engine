@@ -319,6 +319,17 @@
             }
         },
         "tts": {
+            "alignment": {
+                "title": "중국어 입 모양 동기화",
+                "checking": "확인 중…",
+                "installed": "설치됨",
+                "install": "설치",
+                "repair": "복구",
+                "retry": "다시 시도",
+                "description": "선택 사항으로 GitHub에서 약 14.3 MB를 다운로드합니다. GPT-SoVITS 및 로컬 VITS의 중국어 WAV를 기기에서 처리합니다.",
+                "invalid": "파일이 잘못되었거나 불완전합니다. 복구 시 기존 폴더는 보존됩니다.",
+                "failed": "네트워크 및 폴더 권한을 확인하세요. 실시간 동기화는 계속 사용할 수 있습니다."
+            },
             "auto_speak": {
                 "label": "자동 음성 재생",
                 "desc": "선택한 TTS 제공자를 사용하여 AI 응답을 소리내어 읽습니다"

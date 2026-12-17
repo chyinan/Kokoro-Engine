@@ -68,6 +68,8 @@ export const commands = {
 	listOpenaiTtsModels: (config: ProviderConfig_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<string[]>("list_openai_tts_models", { config }, options),
 	getTtsProviderStatus: (providerId: string, options?: InvokeOptions) => __TAURI_INVOKE<ProviderStatus | null>("get_tts_provider_status", { providerId }, options),
 	clearTtsCache: (options?: InvokeOptions) => __TAURI_INVOKE<null>("clear_tts_cache", undefined, options),
+	getAlignmentStatus: (options?: InvokeOptions) => __TAURI_INVOKE<AlignmentStatus>("get_alignment_status", undefined, options),
+	downloadAlignmentModel: (options?: InvokeOptions) => __TAURI_INVOKE<null>("download_alignment_model", undefined, options),
 	/**  Return the current TTS config from disk. */
 	getTtsConfig: (options?: InvokeOptions) => __TAURI_INVOKE<Response<TtsSystemConfig_Serialize>>("get_tts_config", undefined, options),
 	/**  Save TTS config to disk and hot-reload providers. */
@@ -355,6 +357,8 @@ export type ActionResult_Serialize = {
 export type ActionRiskTag = "read" | "write" | "external" | "sensitive";
 
 export type ActionSource = "builtin" | "mcp";
+
+export type AlignmentStatus = "missing" | "invalid" | "installed" | { downloading: number };
 
 export type AnthropicModelInfo = {
 	id: string,

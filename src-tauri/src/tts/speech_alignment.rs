@@ -2,8 +2,7 @@
 use ort::{session::Session, value::Tensor};
 use rustfft::{num_complex::Complex32, FftPlanner};
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
-use std::{collections::HashMap, io::Read, path::Path, sync::OnceLock, time::Duration};
+use std::{collections::HashMap, path::Path, sync::OnceLock, time::Duration};
 use tokio::sync::Mutex;
 
 type Cue = (&'static str, f64, f64);
@@ -85,28 +84,13 @@ struct Aligner {
     dict: Dictionary,
 }
 
-fn verified(path: &Path, size: usize, hash: &str) -> Option<Vec<u8>> {
-    let mut bytes = Vec::with_capacity(size);
-    std::fs::File::open(path)
-        .ok()?
-        .take(size as u64 + 1)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    (bytes.len() == size && format!("{:x}", Sha256::digest(&bytes)) == hash).then_some(bytes)
+pub(crate) async fn reset_engine() {
+    ENGINE.lock().await.take();
 }
 
 impl Aligner {
     fn load(dir: &Path) -> Option<Self> {
-        let model = verified(
-            &dir.join("model.onnx"),
-            3723241,
-            "7be7a4491c1e4678d9433be0cc47766e9288172430b594fbfa9991095c6c04d3",
-        )?;
-        let dictionary = verified(
-            &dir.join("lexicon.json"),
-            10570636,
-            "5c31d6c21a149bfc22f7af2b970d16816c01029c091b22afeb866785c69f7409",
-        )?;
+        let [model, dictionary] = super::alignment_install::read_verified(dir)?;
         let dict = serde_json::from_slice(&dictionary).ok()?;
         let session = Session::builder()
             .ok()?

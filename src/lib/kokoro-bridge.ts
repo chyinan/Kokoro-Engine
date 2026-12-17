@@ -877,6 +877,16 @@ export type MemoryDreamRunResult = IpcResponse<"runDreamNow">;
 
 export type MemoryEmbeddingModelStatus = IpcResponse<"getMemoryEmbeddingModelStatus">;
 
+export type AlignmentStatus = IpcResponse<"getAlignmentStatus">;
+
+export async function getAlignmentStatus(): Promise<AlignmentStatus> {
+    return withKokoroError(commands.getAlignmentStatus());
+}
+
+export async function downloadAlignmentModel() {
+    await withKokoroError(commands.downloadAlignmentModel());
+}
+
 export type MemoryEmbeddingModelDownloadProgress = IpcEventPayload<typeof events.memoryEmbeddingModelProgress>;
 
 export async function getMemoryEmbeddingModelStatus(): Promise<MemoryEmbeddingModelStatus> {

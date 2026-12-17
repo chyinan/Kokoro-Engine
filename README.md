@@ -187,7 +187,9 @@ npm run tauri dev
 
 社区版和 Steam 版的 GPT-SoVITS、Local VITS 可对完整的中文 WAV 做本地强制对齐。程序使用实际朗读原文和音频估算声母、韵母边界，再将结果交给主界面或桌宠的 VRM 播放器。原始音频样本保持不变。仅分析本次合成，程序不会把语音或原文传给额外的对齐服务。
 
-按需安装 [Tiny Aligner 的模型和词典](https://github.com/krmanik/tiny-aligner/tree/1f07ad6d186c70baac4fae26c605cc84660d65f7/browser/public)。在源码目录运行 `npm run install:alignment`，或者用 `npm run install:alignment -- "模型目录"` 从本机导入 `model.onnx` 和 `lexicon.json`。安装器校验 SHA-256，两个渠道共用应用数据目录中的 `models/tiny-aligner`。重启应用生效。退出后移走该子目录即可停用。模型和词典独立于记忆备份，发行包不包含这两份文件。上游 README 列出了代码和训练数据的许可，商业分发权重前需另行核实。
+打开“设置 → 语音合成 → 中文口型对齐”，点击“一键安装”。应用从 [Tiny Aligner 上游](https://github.com/krmanik/tiny-aligner/tree/1f07ad6d186c70baac4fae26c605cc84660d65f7/browser/public)下载约 14.3 MB，校验通过后，新合成的语音即可使用。已有安装会自动识别。文件损坏时可点“修复安装”，旧目录会保存在同级的 `.tiny-aligner-backup-*` 中。网络受限时，可在源码目录用 `npm run install:alignment -- "模型目录"` 离线导入上述版本的 `model.onnx` 和 `lexicon.json`，随后重启应用。
+
+两版共用应用数据目录中的 `models/tiny-aligner`。退出后移走该子目录即可停用。组件独立于记忆备份，发行包不包含权重或词典。详见 [Tiny Aligner 商业授权核对记录](docs/release-reviews/tiny-aligner.md)。
 
 模型每 20 毫秒输出一帧，复合韵母的口型过渡由程序估算。多音字、数字、方言、背景音乐或合成器改写文本会影响效果。当前处理含汉字、时长 0.1 至 20 秒且不超过 12 MiB 的单句 WAV。缺少词条、匹配质量偏低、加载超时或格式不支持时沿用原来的实时口型。首次合成会在等待语音服务时预加载，若第一句提前返回，后续新句仍可使用对齐。
 

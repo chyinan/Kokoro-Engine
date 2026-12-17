@@ -320,6 +320,17 @@
             }
         },
         "tts": {
+            "alignment": {
+                "title": "Mandarin lip sync",
+                "checking": "Checking…",
+                "installed": "Installed",
+                "install": "Install",
+                "repair": "Repair",
+                "retry": "Retry",
+                "description": "Optional 14.3 MB download from GitHub. Align Mandarin WAV speech from GPT-SoVITS and local VITS on this device.",
+                "invalid": "Files are incomplete or invalid. Repair keeps a backup of the old folder.",
+                "failed": "Check your connection and folder permissions. Live lip sync remains available."
+            },
             "auto_speak": {
                 "label": "Auto-Speak Responses",
                 "desc": "Speak AI responses aloud using the selected TTS provider"

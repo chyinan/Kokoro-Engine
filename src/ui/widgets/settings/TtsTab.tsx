@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo, useRef } from "react";
+import SpeechAlignment from "./SpeechAlignment";
 import { useTranslation } from "react-i18next";
 import { clsx } from "clsx";
 import { RefreshCw } from "lucide-react";
@@ -208,6 +209,7 @@ export default function TtsTab({
             </div>
 
             {/* Section: Playback Settings */}
+            <SpeechAlignment />
             <div className="space-y-4">
                 <h3 className={clsx(sectionHeadingClasses, "mb-3")}>{t("settings.tts.active_settings.title")}</h3>
 
