@@ -70,3 +70,30 @@ it("follows a download already started in another view", async () => {
     expect(host.textContent).toContain("alignment.installed");
     expect(download).not.toHaveBeenCalled();
 });
+
+it.each([
+    ["missing", "install"],
+    ["invalid", "repair"],
+] as const)("rechecks %s after a status failure without starting a download", async (next, action) => {
+    status.mockRejectedValueOnce(new Error("status")).mockResolvedValue(next);
+    await render();
+    expect(button().textContent).toContain("alignment.retry");
+    await act(async () => button().click());
+    expect(download).not.toHaveBeenCalled();
+    expect(button().textContent).toContain("alignment." + action);
+    await act(async () => button().click());
+    expect(download).toHaveBeenCalledTimes(1);
+});
+
+it("shows a retry when a download observed after reopening ends without a model", async () => {
+    status.mockResolvedValueOnce({ downloading: 34 }).mockResolvedValue("missing");
+    await render();
+    expect(host.querySelector("progress")?.value).toBe(34);
+    await act(async () => { await vi.advanceTimersByTimeAsync(550); });
+    expect(host.querySelector("[role=alert]")?.textContent).toContain("alignment.failed");
+    expect(button().textContent).toContain("alignment.retry");
+    expect(download).not.toHaveBeenCalled();
+    await act(async () => button().click());
+    expect(download).toHaveBeenCalledTimes(1);
+    expect(host.textContent).toContain("alignment.installed");
+});
