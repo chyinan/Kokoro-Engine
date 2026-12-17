@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { AnimatePresence, motion } from "framer-motion";
 import {
@@ -60,6 +60,8 @@ export function SettingsDialog({
     const { t } = useTranslation();
     const search = useRef<HTMLInputElement>(null);
     const nav = useRef<HTMLElement>(null);
+    const pageHeading = useRef<HTMLHeadingElement>(null);
+    const focusPageAfterSearch = useRef(false);
     const [query, setQuery] = useState("");
     const term = query.trim().toLowerCase();
     const group = getSettingsGroupForTab(activeTab);
@@ -78,9 +80,21 @@ export function SettingsDialog({
             .join(" ").toLowerCase().includes(term);
     };
     const navigate = (id: SettingsTabId) => {
+        if (term) focusPageAfterSearch.current = true;
         setQuery("");
         onTabChange(id);
     };
+
+    // Selected search results can disappear when the paired sidebar entry returns.
+    // Move focus after the new heading has rendered, rather than blurring to the page.
+    useLayoutEffect(() => {
+        if (!isOpen) {
+            focusPageAfterSearch.current = false;
+        } else if (!term && focusPageAfterSearch.current) {
+            focusPageAfterSearch.current = false;
+            pageHeading.current?.focus();
+        }
+    }, [isOpen, term, activeTab]);
 
     useEffect(() => {
         if (!isOpen) { setQuery(""); return; }
@@ -95,7 +109,10 @@ export function SettingsDialog({
                 if (query || document.activeElement === search.current) {
                     event.preventDefault();
                     setQuery("");
-                    search.current?.blur();
+                    const focused = document.activeElement;
+                    if (focused === search.current || nav.current?.contains(focused)) {
+                        pageHeading.current?.focus();
+                    }
                 } else onCancel();
             }
         };
@@ -147,7 +164,7 @@ export function SettingsDialog({
                                         if (event.nativeEvent.isComposing) return;
                                         const first = nav.current?.querySelector<HTMLButtonElement>("button");
                                         if (event.key === "Enter" && term && first) {
-                                            event.currentTarget.blur();
+                                            event.preventDefault();
                                             first.click();
                                         }
                                         if (event.key === "ArrowDown") {
@@ -170,7 +187,7 @@ export function SettingsDialog({
                         </aside>
                         <div className="settings-workspace">
                             <header className="settings-header">
-                                <h2>{heading(activeTab)}</h2>
+                                <h2 ref={pageHeading} tabIndex={-1}>{heading(activeTab)}</h2>
                                 {(activeTab === "model" || activeTab === "tts") && characterName && (
                                     <button type="button" className="settings-role" onClick={() => navigate("persona")}
                                         title={t("settings.sidebar.role")}>
