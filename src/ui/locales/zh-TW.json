@@ -1167,6 +1167,7 @@
             "character_mapping_hint": "角色實例 ID 因裝置而異。請為備份中的每個角色選擇：它的記憶與對話要歸到哪個本機角色。",
             "character_data_summary": "{{memories}} 條記憶 · {{conversations}} 個對話",
             "character_target_new": "作為新角色匯入",
+            "character_target_existing_id": "按現有角色 ID 還原（{{name}}）",
             "character_target_merge": "合併到「{{name}}」",
             "character_target_ignore": "忽略（不匯入）",
             "character_ignore_warning": "被忽略的角色不會匯入；覆蓋模式下它的記憶與對話也不會還原。",
