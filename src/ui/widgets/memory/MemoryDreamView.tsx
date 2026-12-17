@@ -36,6 +36,7 @@ export function MemoryDreamView({ active, characterId, memoryEnabled, refreshMem
     const [loadError, setLoadError] = useState<string | null>(null);
     const [actionError, setActionError] = useState<string | null>(null);
     const [revision, refresh] = useReducer(value => value + 1, 0);
+    const readGeneration = useRef(0);
     const currentCharacter = useRef<string | null>(null);
     const dreamRunning = running.includes(characterId);
 
@@ -52,6 +53,8 @@ export function MemoryDreamView({ active, characterId, memoryEnabled, refreshMem
     useEffect(() => {
         if (!active || !characterId) return;
         let disposed = false;
+        const generation = readGeneration.current;
+        const isCurrent = () => !disposed && readGeneration.current === generation && currentCharacter.current === characterId;
         let timer: number | undefined;
         const read = async () => {
             let busy = dreamRunning;
@@ -61,16 +64,16 @@ export function MemoryDreamView({ active, characterId, memoryEnabled, refreshMem
                     listDreamJobs(characterId, 5),
                     listDreamProposals(characterId, "pending", 50),
                 ]);
-                if (disposed) return;
+                if (!isCurrent()) return;
                 busy ||= summary.latest_job?.status === "running";
                 setDreamingSummary(summary);
                 setDreamJobs(jobs);
                 setProposals(next);
                 setLoadError(null);
             } catch (error) {
-                if (!disposed) setLoadError(getKokoroErrorMessage(error));
+                if (isCurrent()) setLoadError(getKokoroErrorMessage(error));
             } finally {
-                if (!disposed) {
+                if (isCurrent()) {
                     setDreamLoading(false);
                     timer = window.setTimeout(read, busy ? 2500 : 10000);
                 }
@@ -110,7 +113,13 @@ export function MemoryDreamView({ active, characterId, memoryEnabled, refreshMem
         await runAction(async () => {
             if (action === "approve") await approveDreamProposal(id);
             else await rejectDreamProposal(id);
-            if (currentCharacter.current === characterId) refresh();
+            if (currentCharacter.current === characterId) {
+                // The decision committed: don't leave its old buttons actionable
+                // while the refresh is pending, or restore them from an older poll.
+                readGeneration.current++;
+                setProposals(current => current.filter(proposal => proposal.id !== id));
+                refresh();
+            }
         });
         setPending(ids => ids.filter(other => other !== id));
     };
