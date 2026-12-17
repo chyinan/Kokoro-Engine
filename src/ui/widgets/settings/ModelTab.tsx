@@ -508,12 +508,24 @@ function Live2DModelEditor({ customModelPath, onCustomModelPathChange }: ModelTa
             },
         };
 
-        if (cueDraft.key && cueDraft.key !== cue) {
-            delete nextCueMap[cueDraft.key];
+        const renamedCue = cueDraft.key && cueDraft.key !== cue ? cueDraft.key : null;
+        const nextProfile = { ...modelProfile, cue_map: nextCueMap };
+        if (renamedCue) {
+            delete nextCueMap[renamedCue];
+            // Model interaction bindings refer to the cue name, not its motion.
+            nextProfile.semantic_cue_map = Object.fromEntries(
+                Object.entries(modelProfile.semantic_cue_map).map(([key, target]) => [
+                    key, key.startsWith("interaction:") && target === renamedCue ? cue : target,
+                ]),
+            );
         }
 
-        await persistProfile({ ...modelProfile, cue_map: nextCueMap }, () => {
+        await persistProfile(nextProfile, () => {
             setCueDraft(finishDraft(cueDraft, cue, emptyCueDraft));
+            if (renamedCue) {
+                setInteractionDraft(current => current.cue === renamedCue ? { ...current, cue } : current);
+                setExcludedPromptCue(current => current === renamedCue ? cue : current);
+            }
         });
     };
 
