@@ -448,3 +448,108 @@ it("does not save an older drop over a newer one", async () => {
     await act(async () => drop.resolve());
     expect(config).toMatchObject({ position_x: 50, position_y: 10 });
 });
+
+const wheelUp = () => act(async () => {
+    document.dispatchEvent(new WheelEvent("wheel", { ctrlKey: true, deltaY: -1 }));
+});
+
+it("keeps the last wheel scale when an older config read finishes after resize mode exits", async () => {
+    await openResize();
+    const first = deferred<PetConfig_Serialize>();
+    const snapshot = { ...config };
+    vi.mocked(invoke).mockReturnValueOnce(first.promise);
+    await wheelUp();
+    await wheelUp();
+    await toggleResize();
+    await act(async () => first.resolve(snapshot));
+    expect(config.model_scale).toBeCloseTo(1.04);
+});
+
+it("keeps wheel increments while the previous scale write is being echoed", async () => {
+    await openResize();
+    const first = deferred<void>();
+    const original = vi.mocked(invoke).getMockImplementation()!;
+    const event = "pet-config-updated";
+    const listener = vi.mocked(listen).mock.calls.find(([name]) => name === event)![1];
+    let pending = true;
+    vi.mocked(invoke).mockImplementation(async (command, ...args) => {
+        if (command === "save_pet_config" && pending) {
+            pending = false;
+            await first.promise;
+            await original(command, ...args);
+            listener({ event, payload: config, id: 1 });
+            return null;
+        }
+        return original(command, ...args);
+    });
+    await wheelUp();
+    await wheelUp();
+    await act(async () => first.resolve());
+    await wheelUp();
+    expect(config.model_scale).toBeCloseTo(1.06);
+});
+
+it("keeps a manual resize and drop when an earlier wheel read finishes late", async () => {
+    const resize = await openResize();
+    const first = deferred<PetConfig_Serialize>();
+    const snapshot = { ...config };
+    vi.mocked(invoke).mockReturnValueOnce(first.promise);
+    await wheelUp();
+    await resize(960, 1280);
+    await tick();
+    await toggleResize();
+    await act(async () => right("mousedown", 100));
+    await dropAt(130);
+    await act(async () => first.resolve(snapshot));
+    expect(config).toMatchObject({
+        model_scale: 1.02, window_width: 480, window_height: 640, position_x: 40, position_y: 10,
+    });
+});
+
+it("keeps live settings while a wheel read is pending and accepts later scale updates", async () => {
+    await openResize();
+    const first = deferred<PetConfig_Serialize>();
+    const snapshot = { ...config };
+    vi.mocked(invoke).mockReturnValueOnce(first.promise);
+    await wheelUp();
+    const event = "pet-config-updated";
+    const listener = vi.mocked(listen).mock.calls.find(([name]) => name === event)![1];
+    config = { ...config, render_fps: 45, enabled: false };
+    await act(async () => listener({ event, payload: config, id: 1 }));
+    expect(viewer.maxFps).toBe(45);
+    await act(async () => first.resolve(snapshot));
+    expect(config).toMatchObject({ model_scale: 1.02, render_fps: 45, enabled: false });
+    config = { ...config, model_scale: 1.2 };
+    await act(async () => listener({ event, payload: { model_scale: 1.2 }, id: 2 }));
+    expect(viewer.scaleMultiplier).toBe(1.2);
+    expect(viewer.maxFps).toBe(45);
+});
+
+it("ignores a delayed echo between two completed scale writes and the next wheel gesture", async () => {
+    await openResize();
+    const event = "pet-config-updated";
+    const listener = vi.mocked(listen).mock.calls.find(([name]) => name === event)![1];
+    await wheelUp();
+    const echo = { ...config };
+    await wheelUp();
+    expect(config.model_scale).toBeCloseTo(1.04);
+    await act(async () => listener({ event, payload: echo, id: 1 }));
+    await wheelUp();
+    expect(config.model_scale).toBeCloseTo(1.06);
+});
+
+it("does not roll back a later gesture when a scale confirmation finishes late", async () => {
+    await openResize();
+    const event = "pet-config-updated";
+    const listener = vi.mocked(listen).mock.calls.find(([name]) => name === event)![1];
+    const stale = { ...config };
+    await wheelUp();
+    const confirmation = deferred<PetConfig_Serialize>();
+    const snapshot = { ...config };
+    vi.mocked(invoke).mockReturnValueOnce(confirmation.promise);
+    await act(async () => listener({ event, payload: stale, id: 1 }));
+    await wheelUp();
+    await act(async () => confirmation.resolve(snapshot));
+    expect(viewer.scaleMultiplier).toBeCloseTo(1.04);
+    expect(config.model_scale).toBeCloseTo(1.04);
+});
