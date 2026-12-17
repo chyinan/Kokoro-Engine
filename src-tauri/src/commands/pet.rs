@@ -76,6 +76,11 @@ impl Default for PetConfig {
     }
 }
 
+fn pet_window_position(config: &PetConfig) -> tauri::PhysicalPosition<i32> {
+    // Zero is a genuine screen coordinate. PetConfig::default handles missing files.
+    tauri::PhysicalPosition::new(config.position_x, config.position_y)
+}
+
 pub fn load_pet_config() -> PetConfig {
     let path = crate::utils::paths::app_data_dir().join("pet_config.json");
     if let Ok(content) = std::fs::read_to_string(&path) {
@@ -270,20 +275,12 @@ pub async fn show_pet_window(app: tauri::AppHandle) -> Result<(), KokoroError> {
     let windows: Vec<String> = app.webview_windows().keys().cloned().collect();
     tracing::info!(target: "pet", "available windows: {:?}", windows);
 
+    let cfg = load_pet_config();
+    let position = pet_window_position(&cfg);
+
     if let Some(win) = app.get_webview_window("pet") {
         tracing::info!(target: "pet", "found existing pet window, showing...");
-        let cfg = load_pet_config();
-        let x = if cfg.position_x != 0 {
-            cfg.position_x
-        } else {
-            100
-        };
-        let y = if cfg.position_y != 0 {
-            cfg.position_y
-        } else {
-            100
-        };
-        win.set_position(tauri::PhysicalPosition::new(x, y))
+        win.set_position(position)
             .map_err(|e| KokoroError::Internal(e.to_string()))?;
         let w = if cfg.window_width >= 100 {
             cfg.window_width
@@ -306,17 +303,6 @@ pub async fn show_pet_window(app: tauri::AppHandle) -> Result<(), KokoroError> {
         tracing::info!(target: "pet", "pet window shown successfully");
     } else {
         tracing::info!(target: "pet", "pet window not found, creating new one...");
-        let cfg = load_pet_config();
-        let x = if cfg.position_x != 0 {
-            cfg.position_x
-        } else {
-            100
-        };
-        let y = if cfg.position_y != 0 {
-            cfg.position_y
-        } else {
-            100
-        };
         let w = if cfg.window_width >= 100 {
             cfg.window_width
         } else {
@@ -350,7 +336,7 @@ pub async fn show_pet_window(app: tauri::AppHandle) -> Result<(), KokoroError> {
             .build()
             .map_err(|e: tauri::Error| KokoroError::Internal(e.to_string()))?;
 
-        win.set_position(tauri::PhysicalPosition::new(x, y))
+        win.set_position(position)
             .map_err(|e| KokoroError::Internal(e.to_string()))?;
         win.show()
             .map_err(|e| KokoroError::Internal(e.to_string()))?;
@@ -537,7 +523,26 @@ pub async fn hide_bubble_window(app: tauri::AppHandle) -> Result<(), KokoroError
 
 #[cfg(test)]
 mod tests {
-    use super::{bubble_position_for_pet_bounds, BUBBLE_GAP, BUBBLE_HEIGHT, BUBBLE_WIDTH};
+    use super::{
+        bubble_position_for_pet_bounds, pet_window_position, PetConfig, BUBBLE_GAP, BUBBLE_HEIGHT,
+        BUBBLE_WIDTH,
+    };
+
+    #[test]
+    fn pet_position_preserves_saved_screen_edges() {
+        for (x, y) in [(0, 320), (480, 0), (0, 0), (-640, 120), (128, 256)] {
+            let config = PetConfig {
+                position_x: x,
+                position_y: y,
+                ..PetConfig::default()
+            };
+            let restored = pet_window_position(&config);
+            assert_eq!((restored.x, restored.y), (x, y));
+        }
+
+        let initial = pet_window_position(&PetConfig::default());
+        assert_eq!((initial.x, initial.y), (100, 100));
+    }
 
     #[test]
     fn bubble_position_is_centered_above_pet_window() {
