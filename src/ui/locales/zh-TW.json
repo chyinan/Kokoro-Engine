@@ -1290,6 +1290,7 @@
             "newChat": "新對話",
             "delete": "刪除對話",
             "rename": "重命名",
+            "rename_failed": "無法重新命名此對話，請再試一次儲存。",
             "loading": "正在載入對話記錄…",
             "loadFailed": "無法載入對話記錄。",
             "empty": "暫無對話記錄",

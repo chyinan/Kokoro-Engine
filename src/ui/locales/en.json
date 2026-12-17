@@ -1300,6 +1300,7 @@
             "newChat": "New Chat",
             "delete": "Delete conversation",
             "rename": "Rename",
+            "rename_failed": "Couldn't rename this conversation. Try saving again.",
             "loading": "Loading chat history…",
             "loadFailed": "Could not load chat history.",
             "empty": "No conversations yet",
