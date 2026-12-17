@@ -13,6 +13,7 @@ import {
 } from "../../features/onboarding/onboarding-flow";
 import { OnboardingChat } from "../../features/onboarding/onboarding-chat";
 import { chatReply } from "../../lib/chat/__tests__/wire-fixtures";
+import * as channel from "@/lib/distribution";
 import type { ProviderSetup } from "../../features/onboarding/provider-setup";
 import OnboardingOverlay, { type OnboardingCharacter, type OnboardingOverlayProps } from "./OnboardingOverlay";
 
@@ -64,7 +65,6 @@ function renderOverlay(overrides: Partial<OnboardingOverlayProps> = {}): {
     connectionResult: null,
     isTestingConnection: false,
     isSubmittingChat: false,
-    providerError: null,
     characterError: null,
     onEvent: vi.fn<(event: OnboardingFlowEvent) => void>(),
     onLanguageSelect: vi.fn(),
@@ -163,7 +163,6 @@ describe("OnboardingOverlay workflow", () => {
 
     expect(container.textContent).toContain("provider unavailable");
     click(container, '[data-onboarding-action="retry"]');
-    click(container, '[data-onboarding-action="test-connection"]');
 
     expect(onEvent).toHaveBeenCalledWith({ type: "retry" });
     expect(onTestConnection).toHaveBeenCalledTimes(1);
@@ -180,6 +179,19 @@ describe("OnboardingOverlay workflow", () => {
 
     click(container, '[data-onboarding-action="edit-provider"]');
     expect(onEvent).toHaveBeenCalledWith({ type: "edit-provider" });
+    unmount();
+  });
+
+  test("keeps a reopened setup locked until the previous save settles", () => {
+    const onResume = vi.fn();
+    const draft = onboardingFlowReducer(createDraft("provider"), { type: "dismiss" });
+    const { container, rerender, unmount } = renderOverlay({ draft, isSavingProvider: true, onResume });
+    const resume = container.querySelector<HTMLButtonElement>('[data-onboarding-action="resume"]')!;
+    act(() => resume.click());
+    expect(onResume).not.toHaveBeenCalled();
+    rerender({ isSavingProvider: false });
+    act(() => resume.click());
+    expect(onResume).toHaveBeenCalledOnce();
     unmount();
   });
 
@@ -201,21 +213,40 @@ describe("OnboardingOverlay workflow", () => {
     unmount();
   });
 
-  test("allows onboarding provider model discovery and shows discovered choices", () => {
-    const onDiscoverModels = vi.fn();
-    const { container, rerender, unmount } = renderOverlay({
-      onDiscoverModels,
-      discoveredModels: ["llama3", "qwen2.5"],
-    });
+  test("retries failed discovery with the same setup and only saves on an explicit save", async () => {
+    const onDiscoverModels = vi.fn().mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce(["llama3", "qwen2.5"]);
+    const onProviderSave = vi.fn();
+    const { container, unmount } = renderOverlay({ draft: createDraft("provider"), onDiscoverModels, onProviderSave });
 
-    rerender({ draft: createDraft("provider") });
-
-    const discover = container.querySelector<HTMLButtonElement>("[data-onboarding-action=\"discover-models\"]");
-    expect(discover).not.toBeNull();
-    expect(discover?.disabled).toBe(false);
+    await act(async () => click(container, '[data-onboarding-action="discover-models"]'));
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain("couldn't discover");
+    await act(async () => click(container, '[data-onboarding-action="retry-provider"]'));
+    expect(onDiscoverModels).toHaveBeenCalledTimes(2);
+    expect(onProviderSave).not.toHaveBeenCalled();
     expect(container.querySelector('option[value="qwen2.5"]')).not.toBeNull();
-    click(container, '[data-onboarding-action="discover-models"]');
-    expect(onDiscoverModels).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    await act(async () => click(container, '[data-onboarding-action="save-provider"]'));
+    expect(onProviderSave).toHaveBeenCalledOnce();
+    unmount();
+  });
+
+  test.each(["success", "failure"])("ignores a late discovery %s after editing the endpoint", async outcome => {
+    let finish!: () => void;
+    const onDiscoverModels = vi.fn()
+      .mockImplementationOnce(() => new Promise<string[]>((resolve, reject) => {
+        finish = () => outcome === "success" ? resolve(["stale"]) : reject(new Error("offline"));
+      }))
+      .mockResolvedValueOnce(["current"]);
+    const { container, rerender, unmount } = renderOverlay({ draft: createDraft("provider"), onDiscoverModels });
+    const discover = '[data-onboarding-action="discover-models"]';
+    click(container, discover);
+    expect(container.querySelector<HTMLButtonElement>(discover)?.disabled).toBe(true);
+    rerender({ providerSetup: { ...providerSetup, endpoint: "http://localhost:11435" } });
+    await act(async () => click(container, discover));
+    await act(async () => finish());
+    expect(container.querySelector('option[value="current"]')).not.toBeNull();
+    expect(container.querySelector('option[value="stale"]')).toBeNull();
+    expect(container.querySelector('[role="alert"]')).toBeNull();
     unmount();
   });
 
@@ -300,6 +331,29 @@ describe("OnboardingOverlay workflow", () => {
     unmount();
   });
 
+  test("lets the user revise a blocked first message without retrying a connection", async () => {
+    const policy = vi.spyOn(channel, "distribution", "get").mockReturnValue({
+      ...channel.distribution, channel: "steam", restrictExplicitContent: true,
+    });
+    const onChatSubmit = vi.fn().mockRejectedValueOnce({ code: "ContentBlocked", message: "content_blocked" });
+    const { container, unmount } = renderOverlay({ draft: createDraft("chat"), onChatSubmit });
+    try {
+      const input = container.querySelector<HTMLInputElement>('[data-onboarding-chat-input]')!;
+      act(() => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "Initial text");
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      click(container, '[data-onboarding-action="send-chat"]');
+      await act(async () => { await Promise.resolve(); });
+      expect(container.querySelector('[role="alert"]')?.textContent).toBe("chat.errors.content_blocked");
+      expect(container.querySelector('[data-onboarding-action="retry-chat"]')).toBeNull();
+      expect(input.value).toBe("Initial text");
+    } finally {
+      unmount();
+      policy.mockRestore();
+    }
+  });
+
   test("maps chat failures to actionable localized text and retries", async () => {
     const onChatSubmit = vi.fn<OnboardingOverlayProps["onChatSubmit"]>()
       .mockRejectedValueOnce(new Error("raw backend timeout"))
@@ -322,7 +376,7 @@ describe("OnboardingOverlay workflow", () => {
       await Promise.resolve();
     });
 
-    expect(container.querySelector('[role="alert"]')?.textContent).toContain("couldn't send");
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain("connectionHelp.timeout");
     expect(container.textContent).not.toContain("raw backend timeout");
     click(container, '[data-onboarding-action="retry-chat"]');
     await act(async () => {

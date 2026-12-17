@@ -467,6 +467,10 @@ async fn create_rejects_invalid_ids_names_template_origins_and_runtime_json() {
             runtime_profile_json: "not-json".to_string(),
             ..complete_create_request("valid")
         },
+        CreateCharacterRequest {
+            runtime_profile_json: json!({"vrm_model": "../outside.vrm"}).to_string(),
+            ..complete_create_request("valid")
+        },
     ] {
         let error = create_character_in_pool(&pool, request).await.unwrap_err();
         assert!(matches!(error, KokoroError::Validation(_)));

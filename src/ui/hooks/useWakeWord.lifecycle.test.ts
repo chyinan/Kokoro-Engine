@@ -16,6 +16,119 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) })
 afterEach(() => {
   vi.useRealTimers();
   vi.clearAllMocks();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+async function pendingNativeCapture() {
+  const detected = vi.fn();
+  const unlistenDetected = vi.fn();
+  const unlistenError = vi.fn();
+  const start = deferred<null>();
+  const stopTrack = vi.fn();
+  const close = vi.fn(async () => {});
+  const getUserMedia = vi.fn(async () => ({ getTracks: () => [{ stop: stopTrack }] }));
+  vi.stubGlobal("navigator", { mediaDevices: { getUserMedia } });
+  vi.stubGlobal("AudioContext", class {
+    destination = {};
+    createMediaStreamSource() { return { connect: vi.fn(), disconnect: vi.fn() }; }
+    createScriptProcessor() { return { connect: vi.fn(), disconnect: vi.fn(), onaudioprocess: null }; }
+    close = close;
+  });
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+  vi.mocked(listen).mockResolvedValueOnce(unlistenDetected).mockResolvedValueOnce(unlistenError);
+  vi.mocked(invoke).mockImplementation(async command => command === "start_native_wake_word" ? start.promise : null);
+  function Harness({ enabled }: { enabled: boolean }) {
+    useWakeWord({ enabled, mode: "speech", onWakeWordDetected: detected });
+    return null;
+  }
+  const root = createRoot(document.createElement("div"));
+  const render = (enabled: boolean) => act(async () => root.render(createElement(Harness, { enabled })));
+  const unmount = () => act(async () => root.unmount());
+  await render(true);
+  expect(vi.mocked(invoke).mock.calls.map(([command]) => command)).toEqual(["start_native_wake_word"]);
+  return {
+    detected, unlistenDetected, unlistenError, close, stopTrack, getUserMedia, render, unmount,
+    rejectStart: () => act(async () => start.reject(new Error("native unavailable"))),
+    finishStart: () => act(async () => start.resolve(null)),
+  };
+}
+
+it.each(["disable", "unmount"])("does not reopen the microphone if native start fails after %s", async action => {
+  const h = await pendingNativeCapture();
+  try {
+    if (action === "disable") await h.render(false);
+    else await h.unmount();
+    await h.rejectStart();
+    expect(h.getUserMedia).not.toHaveBeenCalled();
+    expect(h.unlistenDetected).toHaveBeenCalledOnce();
+    expect(h.unlistenError).toHaveBeenCalledOnce();
+  } finally {
+    if (action === "disable") await h.unmount();
+  }
+});
+
+it("falls back while enabled, ignoring late native detection and releasing the web microphone on unmount", async () => {
+  const h = await pendingNativeCapture();
+  try {
+    await h.rejectStart();
+    expect(h.getUserMedia).toHaveBeenCalledOnce();
+    expect(h.unlistenDetected).toHaveBeenCalledOnce();
+    expect(h.unlistenError).toHaveBeenCalledOnce();
+    const event = "stt:wake-word-detected";
+    const handle = vi.mocked(listen).mock.calls.find(([name]) => name === event)![1];
+    await act(async () => handle({ event, id: 1, payload: "obsolete" }));
+    expect(h.detected).not.toHaveBeenCalled();
+    expect(h.stopTrack).not.toHaveBeenCalled();
+  } finally { await h.unmount(); }
+  expect(h.stopTrack).toHaveBeenCalledOnce();
+  expect(h.close).toHaveBeenCalledOnce();
+});
+
+it("sends a compensating stop if a native start succeeds after disable", async () => {
+  const h = await pendingNativeCapture();
+  try {
+    await h.render(false);
+    await h.finishStart();
+    const stops = vi.mocked(invoke).mock.calls.filter(([name]) => name === "stop_native_wake_word");
+    expect(stops.map(([, args]) => args)).toEqual([{ owner: 1 }, { owner: 1 }]);
+    expect(h.unlistenDetected).toHaveBeenCalledOnce();
+    expect(h.unlistenError).toHaveBeenCalledOnce();
+    expect(h.getUserMedia).not.toHaveBeenCalled();
+  } finally { await h.unmount(); }
+});
+
+it("continues stopping native capture when one listener fails to detach", async () => {
+  const h = await pendingNativeCapture();
+  try {
+    await h.finishStart();
+    h.unlistenDetected.mockImplementation(() => { throw new Error("listener unavailable"); });
+    await h.render(false);
+    expect(h.unlistenError).toHaveBeenCalledOnce();
+    expect(vi.mocked(invoke).mock.calls.map(([command]) => command)).toContain("stop_native_wake_word");
+  } finally { await h.unmount(); }
+});
+
+it.each([1, 2])("releases late native registration %i without starting capture after unmount", async pending => {
+  const registration = deferred<() => void>();
+  const unlistenReady = vi.fn();
+  const unlisten = vi.fn();
+  if (pending === 2) vi.mocked(listen).mockResolvedValueOnce(unlistenReady);
+  vi.mocked(listen).mockReturnValueOnce(registration.promise);
+  vi.mocked(invoke).mockResolvedValue(null);
+  function Harness() {
+    useWakeWord({ enabled: true, mode: "speech", onWakeWordDetected: vi.fn() });
+    return null;
+  }
+  const root = createRoot(document.createElement("div"));
+  await act(async () => root.render(createElement(Harness)));
+  await act(async () => root.unmount());
+  expect(unlistenReady).toHaveBeenCalledTimes(pending - 1);
+  await act(async () => registration.resolve(unlisten));
+  expect(unlisten).toHaveBeenCalledOnce();
+  expect(unlistenReady).toHaveBeenCalledTimes(pending - 1);
+  expect(listen).toHaveBeenCalledTimes(pending);
+  expect(vi.mocked(invoke).mock.calls.map(([command]) => command)).not.toContain("start_native_wake_word");
 });
 
 async function startListening() {

@@ -81,6 +81,17 @@ pub struct ModManifest {
 }
 
 impl ModManifest {
+    /// Steam supports declarative presentation packs only.
+    pub(crate) fn allowed_in_distribution(&self) -> bool {
+        !cfg!(feature = "steam")
+            || (self.permissions.is_empty()
+                && self.capabilities.is_empty()
+                && self.scripts.is_empty()
+                && self.components.is_empty()
+                && self.entry.is_none()
+                && self.ui_entry.is_none())
+    }
+
     /// Validate identity, semantic versions, compatibility, and all paths
     /// before a package can be staged.  The engine range is optional for
     /// legacy local MODs, but if present it is authoritative.
@@ -195,6 +206,17 @@ fn is_allowed_permission(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn steam_keeps_only_declarative_packs() {
+        let mut item: ModManifest = serde_json::from_str(r#"{"id":"palette","name":"Palette","version":"1.0.0","description":"colors","theme":"theme.json"}"#).unwrap();
+        assert!(item.allowed_in_distribution());
+        item.permissions.push("memory".into());
+        assert_eq!(item.allowed_in_distribution(), !cfg!(feature = "steam"));
+        item.permissions.clear();
+        item.scripts.push("main.js".into());
+        assert_eq!(item.allowed_in_distribution(), !cfg!(feature = "steam"));
+    }
 
     #[test]
     fn parse_full_manifest() {

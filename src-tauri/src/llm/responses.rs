@@ -513,7 +513,7 @@ mod tests {
     async fn chat_posts_to_responses_with_stateless_history() {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
-            .and(path("/v1/responses"))
+            .and(path("/proxy/v1/responses"))
             .and(header("authorization", "Bearer test-key"))
             .and(body_partial_json(json!({
                 "model": "gpt-4o",
@@ -536,17 +536,19 @@ mod tests {
             .mount(&server)
             .await;
 
-        let provider = OpenAIResponsesProvider::new(
-            "test-key".to_string(),
-            Some(format!("{}/v1", server.uri())),
-            Some("gpt-4o".to_string()),
-        );
-        let output = provider
-            .chat(vec![user_text_message("hello")], None)
-            .await
-            .expect("Responses request should succeed");
+        for suffix in ["", "/responses/", "/chat/completions/"] {
+            let provider = OpenAIResponsesProvider::new(
+                "test-key".to_string(),
+                Some(format!("{}/proxy/v1{suffix}", server.uri())),
+                Some("gpt-4o".to_string()),
+            );
+            let output = provider
+                .chat(vec![user_text_message("hello")], None)
+                .await
+                .expect("Responses request should succeed");
 
-        assert_eq!(output, "hello from Responses");
+            assert_eq!(output, "hello from Responses");
+        }
     }
 
     #[tokio::test]

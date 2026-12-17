@@ -28,6 +28,8 @@ pub struct BackendRuntimeSnapshot {
     pub current_conversation_id: Option<String>,
     #[serde(default)]
     pub live2d_model: Option<PackageAssetReference>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vrm_model: Option<String>,
     #[serde(default)]
     pub background: Option<PackageAssetReference>,
     #[serde(default)]
@@ -36,6 +38,20 @@ pub struct BackendRuntimeSnapshot {
 }
 
 pub type ResolvedCharacterRuntime = BackendRuntimeSnapshot;
+
+impl BackendRuntimeSnapshot {
+    /// Both editions can use a VRM by content ID. Keep a valid selection even
+    /// when the file needs to be reimported after restoring a backup.
+    fn apply_model_policy(&mut self) {
+        self.vrm_model = self
+            .vrm_model
+            .take()
+            .filter(|id| crate::vrm::is_valid_model_id(id));
+        if !crate::distribution::ALLOW_CUSTOM_LIVE2D {
+            self.live2d_model = None;
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(tag = "source", rename_all = "snake_case")]
@@ -168,6 +184,7 @@ pub trait ActivationRuntimeBackend: Send + Sync {
 #[derive(Clone)]
 struct PreparedActivation {
     token: CharacterActivationToken,
+    rollback_model: Option<PackageAssetReference>,
 }
 
 #[derive(Default)]
@@ -236,7 +253,7 @@ impl ActivationCoordinator {
         // The single state mutex serializes prepare and commit revisions. No database write occurs
         // in prepare, so callers can safely abandon a token before frontend application.
         let mut state = self.state.lock().await;
-        let persisted_committed = self.get_committed(pool).await?;
+        let persisted_committed = Self::read_stored_runtime(pool).await?;
         if let Some(committed) = &persisted_committed {
             state.next_revision = state.next_revision.max(committed.revision);
             state.committed_revision = state.committed_revision.max(committed.revision);
@@ -254,14 +271,23 @@ impl ActivationCoordinator {
         // persisted activation row is only a recovery fallback when the
         // backend has not been initialized yet; it may lag a conversation
         // selection made after the previous activation commit.
-        let backend_snapshot = backend.snapshot().await?;
-        let previous_committed = if backend_snapshot.character_id.is_empty() {
-            persisted_committed
-                .map(|committed| committed.runtime)
-                .unwrap_or(backend_snapshot)
-        } else {
-            backend_snapshot
+        let mut previous_committed = backend.snapshot().await?;
+        // Keep the shared selection private to SQLite compensation. Backend
+        // restoration and IPC both use the current edition's presentation.
+        let rollback_model = match persisted_committed {
+            Some(stored) if previous_committed.character_id.is_empty() => {
+                previous_committed = stored.runtime;
+                previous_committed.live2d_model.clone()
+            }
+            Some(stored) if previous_committed.character_id == stored.runtime.character_id => {
+                // The live chat backend tracks the current conversation but
+                // does not own the renderer. Recover its selection on rollback.
+                previous_committed.vrm_model = stored.runtime.vrm_model;
+                stored.runtime.live2d_model
+            }
+            _ => previous_committed.live2d_model.clone(),
         };
+        previous_committed.apply_model_policy();
         let character_name = row.try_get::<String, _>("name")?;
         let user_name = normalized_user_name(row.try_get::<String, _>("user_nickname")?);
         let persona = row.try_get::<String, _>("persona")?;
@@ -283,11 +309,12 @@ impl ActivationCoordinator {
             row.try_get::<Option<i64>, _>("greeting_consumed_at")?,
             greeting.trim().is_empty(),
         ) {
+            (None, false) if crate::moderation::is_blocked(&greeting) => GreetingAction::None,
             (None, true) => GreetingAction::ConsumeWithoutEmit,
             (None, false) => GreetingAction::Emit { content: greeting },
             (Some(_), _) => GreetingAction::None,
         };
-        let token = CharacterActivationToken {
+        let mut token = CharacterActivationToken {
             revision,
             nonce: Uuid::new_v4().to_string(),
             character_updated_at: row.try_get("updated_at")?,
@@ -305,7 +332,9 @@ impl ActivationCoordinator {
         };
         state.prepared = Some(PreparedActivation {
             token: token.clone(),
+            rollback_model,
         });
+        token.resolved_runtime.apply_model_policy();
         Ok(token)
     }
 
@@ -377,9 +406,9 @@ impl ActivationCoordinator {
         }
         let mut applied_runtime = token.resolved_runtime.clone();
         applied_runtime.current_conversation_id = Some(conversation_id.clone());
-        let committed = CommittedCharacterRuntime {
+        let mut committed = CommittedCharacterRuntime {
             revision: token.revision,
-            runtime: applied_runtime.clone(),
+            runtime: applied_runtime,
             target_conversation_id: conversation_id,
         };
         let committed_json = match serde_json::to_string(&committed) {
@@ -413,11 +442,14 @@ impl ActivationCoordinator {
             return Err(err.into());
         }
 
+        // Apply the channel policy after staging the original shared snapshot.
+        committed.runtime.apply_model_policy();
+
         // Arm the mutation barrier: from this point onward, backend runtime mutation begins.
         // If an in-flight abort occurs after this barrier, the gate fails closed to prevent torn state.
         backend.arm_activation_mutation(&mut *_activation_lock);
 
-        if let Err(error) = backend.apply(&applied_runtime).await {
+        if let Err(error) = backend.apply(&committed.runtime).await {
             let _ = transaction.rollback().await;
             if let Err(restore_error) = backend.restore(&token.previous_committed).await {
                 let recover_res = self.recover_committed_backend(pool, backend).await;
@@ -459,14 +491,19 @@ impl ActivationCoordinator {
         }
 
         if let Err(history_err) = backend
-            .sync_history(applied_runtime.current_conversation_id.as_deref())
+            .sync_history(committed.runtime.current_conversation_id.as_deref())
             .await
         {
             tracing::error!(
                 "Failed to sync conversation history after character activation: {history_err}"
             );
             let rollback_db_result = self
-                .rollback_committed_state(pool, &token, state.committed_revision)
+                .rollback_committed_state(
+                    pool,
+                    &token,
+                    state.committed_revision,
+                    prepared.rollback_model,
+                )
                 .await;
 
             if let Err(rollback_error) = rollback_db_result {
@@ -526,14 +563,13 @@ impl ActivationCoordinator {
         pool: &SqlitePool,
         token: &CharacterActivationToken,
         previous_revision: u64,
+        rollback_model: Option<PackageAssetReference>,
     ) -> Result<(), KokoroError> {
         let mut transaction = pool.begin().await?;
-        rollback_committed_runtime_table_in_tx(
-            &mut transaction,
-            &token.previous_committed,
-            previous_revision,
-        )
-        .await?;
+        let mut previous = token.previous_committed.clone();
+        previous.live2d_model = rollback_model;
+        rollback_committed_runtime_table_in_tx(&mut transaction, previous, previous_revision)
+            .await?;
         revert_staged_greeting_in_tx(&mut transaction, token).await?;
         transaction.commit().await?;
         Ok(())
@@ -638,6 +674,16 @@ impl ActivationCoordinator {
         &self,
         pool: &SqlitePool,
     ) -> Result<Option<CommittedCharacterRuntime>, KokoroError> {
+        let mut committed = Self::read_stored_runtime(pool).await?;
+        if let Some(record) = &mut committed {
+            record.runtime.apply_model_policy();
+        }
+        Ok(committed)
+    }
+
+    async fn read_stored_runtime(
+        pool: &SqlitePool,
+    ) -> Result<Option<CommittedCharacterRuntime>, KokoroError> {
         let table_exists = sqlx::query_scalar::<_, i64>(
             "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?",
         )
@@ -716,6 +762,7 @@ async fn read_character_content(
             requested_runtime.live2d_model.as_deref(),
         )
         .or(template.live2d_model),
+        vrm_model: requested_runtime.vrm_model.clone(),
         background: template.background,
         cue_profile: template.cue_profile,
         ..Default::default()
@@ -735,7 +782,8 @@ pub(crate) async fn read_execution_runtime(
     package_root: &Path,
     character_id: &str,
 ) -> Result<(BackendRuntimeSnapshot, Option<CharacterTtsProfile>), KokoroError> {
-    let content = read_character_content(pool, Some(package_root), character_id).await?;
+    let mut content = read_character_content(pool, Some(package_root), character_id).await?;
+    content.runtime.apply_model_policy();
     Ok((content.runtime, content.profile.tts))
 }
 
@@ -1262,7 +1310,7 @@ async fn stage_greeting(
 
 async fn rollback_committed_runtime_table_in_tx(
     transaction: &mut Transaction<'_, Sqlite>,
-    previous_committed: &BackendRuntimeSnapshot,
+    previous_committed: BackendRuntimeSnapshot,
     previous_revision: u64,
 ) -> Result<(), KokoroError> {
     if previous_committed.character_id.is_empty() {
@@ -1272,11 +1320,11 @@ async fn rollback_committed_runtime_table_in_tx(
     } else {
         let previous_record = CommittedCharacterRuntime {
             revision: previous_revision,
-            runtime: previous_committed.clone(),
             target_conversation_id: previous_committed
                 .current_conversation_id
                 .clone()
                 .unwrap_or_default(),
+            runtime: previous_committed,
         };
         let previous_json = serde_json::to_string(&previous_record).map_err(|error| {
             KokoroError::Internal(format!(

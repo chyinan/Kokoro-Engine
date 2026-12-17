@@ -240,9 +240,13 @@ describe("AudioStreamManager format routing", () => {
     await manager.queueAudio(wavChunk);
     finishFirst(firstAudio);
     await firstRequest;
+    expect(env.sources[0].start).toHaveBeenCalledWith(0);
+    expect(env.sources[1].start).toHaveBeenCalledWith(1);
+    expect(env.sources[1].buffer).toBe(secondAudio);
     const firstPlayed = env.sources[0]?.buffer;
     manager.stop();
 
+    expect(env.sources[1].stop).toHaveBeenCalledOnce();
     expect(firstPlayed).toBe(firstAudio);
   });
 

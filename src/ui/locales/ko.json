@@ -1,4 +1,21 @@
 {
+    "connectionHelp": {
+        "address": "HTTP 또는 HTTPS 주소를 입력하세요. 키는 별도 입력란에 넣으세요.",
+        "auth": "인증에 실패했습니다. 제공업체의 키를 확인하세요.",
+        "denied": "계정 및 모델 권한을 확인하세요.",
+        "quota": "잔액과 사용 한도를 확인하세요.",
+        "rate": "요청이 너무 많습니다. 잠시 후 다시 시도하세요.",
+        "model": "기본 URL과 사용 가능한 모델을 확인하세요.",
+        "timeout": "시간이 초과되었습니다. 네트워크를 확인하거나 모델 로딩을 기다리세요.",
+        "offline": "주소, 포트 및 서버 실행 상태를 확인하세요.",
+        "server": "서비스를 사용할 수 없습니다. 나중에 다시 시도하세요.",
+        "key": "해당 제공업체의 API 키를 입력하세요.",
+        "empty": "모델이 없습니다. 로드하거나 직접 입력하세요.",
+        "pick": "모델 이름 선택 또는 입력",
+        "memory": "기억 모델 설치 (선택 사항, 바로 대화 가능)",
+        "local": "먼저 로컬 서버를 시작하고 모델을 로드하세요.",
+        "preset": "프리셋으로 URL과 예시 모델을 채웁니다. 해당 키를 사용하세요."
+    },
   "characterCatalog": {
     "active": "현재 캐릭터",
     "eyebrow": "캐릭터 덱",
@@ -80,6 +97,10 @@
       "generic": "콘텐츠 작업에 실패했습니다. 패키지를 확인한 후 다시 시도하세요."
     }
   },
+    "startup": {
+        "profile_in_use": "다른 Kokoro Engine이 이 데이터를 사용하고 있습니다. 먼저 해당 프로그램을 종료한 후 버전을 전환하세요.",
+        "profile_unavailable": "Kokoro Engine 데이터 폴더를 열 수 없습니다. 폴더 권한을 확인하세요."
+    },
     "common": {
         "actions": {
             "save": "저장",
@@ -107,7 +128,16 @@
     },
     "settings": {
         "title": "설정",
+        "privacy": {
+            "apply": "저장하면 자동 수집 설정이 적용됩니다. 수동 녹음과 첨부는 별개입니다.",
+            "feedback": "부적절한 답변을 받았나요?",
+            "route": "모델 출력은 제공업체에 문의하거나 로컬 모델을 중지 또는 교체하세요. 불법 의심 콘텐츠는 Steam에, 앱의 오판은 Kokoro에 신고하세요. 링크에 대화는 포함되지 않습니다. 공개 게시물에 개인 정보, 키, 위반 내용을 올리지 마세요.",
+            "issue": "앱 문제 신고 (공개)",
+            "mods": "Steam은 별도 폴더에서 권한이 필요 없는 테마와 레이아웃만 불러옵니다. 스크립트와 사용자 페이지는 실행하지 않습니다.",
+            "importAvatar": "모델 설정에서 VRM을 가져오세요."
+        },
         "tabs": {
+            "privacy": "개인정보 및 의견",
             "bg": "배경",
             "model": "모델",
             "imagegen": "이미지 생성",
@@ -139,8 +169,14 @@
             "github_desc": "소스 코드, 이슈, 문서 보기",
             "telegram": "Telegram 커뮤니티",
             "telegram_desc": "공식 토론 그룹 참여",
-            "updates_title": "Release 업데이트",
+            "updates_title": "업데이트",
             "updates_desc": "GitHub Releases에서 새 버전이 있는지 확인합니다.",
+            "steam_updates": "이 버전의 업데이트는 Steam에서 관리합니다.",
+            "steam_moderation": "기기에서 의미를 비교해 텍스트를 검사합니다. 스트리밍 답변은 전체 내용이 검사를 통과한 뒤 표시됩니다. 잘못 판단하거나 놓치는 경우가 있을 수 있습니다. 사용 중인 기능에 따라 대화, 공유하기로 선택한 화면이나 카메라 이미지, 음성 입력이 모델 제공업체에 전송될 수 있습니다.",
+            "model_credits": "일러스트 Kani Biimu · 모델링 Live2D",
+            "sample_terms": "Live2D 샘플 데이터 이용약관",
+            "vrm_credits": "원본 모델 VRoid Project (pixiv Inc.) · 수정 Kokoro",
+            "vrm_terms": "VRoid 샘플 모델 이용 조건",
             "check_updates": "업데이트 확인",
             "checking": "확인 중...",
             "open_releases": "Releases 열기",
@@ -300,6 +336,17 @@
             }
         },
         "tts": {
+            "alignment": {
+                "title": "중국어 입 모양 동기화",
+                "checking": "확인 중…",
+                "installed": "설치됨",
+                "install": "설치",
+                "repair": "복구",
+                "retry": "다시 시도",
+                "description": "선택 사항으로 GitHub에서 약 14.3 MB를 다운로드합니다. GPT-SoVITS 및 로컬 VITS의 중국어 WAV를 기기에서 처리합니다.",
+                "invalid": "파일이 잘못되었거나 불완전합니다. 복구 시 기존 폴더는 보존됩니다.",
+                "failed": "네트워크 및 폴더 권한을 확인하세요. 실시간 동기화는 계속 사용할 수 있습니다."
+            },
             "auto_speak": {
                 "label": "자동 음성 재생",
                 "desc": "선택한 TTS 제공자를 사용하여 AI 응답을 소리내어 읽습니다"
@@ -335,6 +382,7 @@
             },
             "fields": {
                 "api_key": "API 키",
+                "headtts_hint": "음소별 동기화를 위해 HeadTTS REST 서버를 별도로 시작하세요. 기본 음성은 영어입니다. 다른 언어 지원은 서버에서 확인하세요.",
                 "server_url": "서버 URL",
                 "base_url": "기본 URL (선택사항)",
                 "ref_audio": {
@@ -442,9 +490,28 @@
             }
         },
         "model": {
+            "type": "모델 유형",
+            "vrm": {
+                "import": "VRM 가져오기",
+                "hint": "저장하면 현재 캐릭터에 내장 모델이 적용됩니다. VRM 0.x 또는 1.0 모델을 가져올 수도 있습니다.",
+                "missing": "모델을 찾을 수 없습니다. 원본 .vrm 파일을 다시 가져오거나 다른 모델을 선택하세요.",
+                "delete": "{{name}} 삭제",
+                "confirmDelete": "VRM 라이브러리에서 ‘{{name}}’ 모델을 삭제할까요? 원본 파일은 유지됩니다.",
+                "inUse": "이 모델을 사용하는 캐릭터가 있습니다. 해당 캐릭터의 모델을 변경하고 저장한 후 삭제하세요.",
+                "loadFailed": "VRM을 불러오지 못해 내장 모델을 임시로 사용합니다. 사용자 지정 모델은 모델 설정에서 다시 가져올 수 있습니다."
+            },
+            "vrm_quality": {
+                "label": "VRM 화질",
+                "eco": "절전",
+                "standard": "표준",
+                "high": "고화질",
+                "eco_desc": "렌더링 해상도를 낮추고 프레임 속도를 최대 24 FPS로 제한합니다.",
+                "standard_desc": "카툰 음영을 강화하고 화질과 성능의 균형을 맞춥니다.",
+                "high_desc": "안티앨리어싱, 재질, 그림자 품질이 향상되고 GPU 부하가 높아집니다."
+            },
             "display_mode": {
                 "label": "표시 모드",
-                "desc": "화면에서의 Live2D 모델 표시 범위를 제어합니다.",
+                "desc": "화면에 표시할 캐릭터의 범위를 선택하세요.",
                 "full": "전신",
                 "full_desc": "모델 전체 표시",
                 "upper_thigh": "반신 (허벅지 포함)",
@@ -469,6 +536,8 @@
             "export": {
                 "button": "Live2D 내보내기",
                 "loading": "내보내는 중...",
+                "success": "“{{name}}” 모델을 내보냈습니다.",
+                "error": "“{{name}}” 모델을 내보내지 못했습니다: {{error}}",
                 "hint": "내보낸 패키지에는 모델 파일과 Kokoro의 cue 매핑이 함께 포함됩니다."
             },
             "gaze_tracking": {
@@ -487,6 +556,7 @@
             "mapping": {
                 "select_model": "매핑을 편집하려면 가져온 모델을 선택하세요.",
                 "loading_profile": "모델 프로필을 불러오는 중...",
+                "save_error": "모델 매핑을 저장하지 못했습니다. 다시 시도하세요. {{error}}",
                 "placeholders": {
                     "cue_name": "cue 이름"
                 },
@@ -1119,11 +1189,12 @@
             "option_configs": "설정 파일 가져오기",
             "conflict_label": "충돌 처리",
             "conflict_overwrite": "덮어쓰기",
+            "overwrite_history_warning": "덮어쓰면 이 기기의 모든 캐릭터의 기억과 대화가 교체됩니다. 기존 기록을 유지하려면 ‘기존 건너뛰기’를 선택하세요.",
             "conflict_skip": "기존 건너뛰기"
         },
         "pet": {
             "title": "데스크탑 플로팅 모드",
-            "description": "투명한 플로팅 창으로 Live2D 모델을 데스크탑에 표시",
+            "description": "바탕 화면의 투명한 플로팅 창에 캐릭터를 표시합니다.",
             "shortcut_label": "글로벌 단축키",
             "shortcut_hint": "변경 사항은 즉시 적용됩니다",
             "shortcut_apply_failed": "단축키를 적용하지 못했습니다: {{error}}. 다시 시도하거나 다른 조합을 등록하세요.",
@@ -1173,6 +1244,9 @@
         },
         "errors": {
             "history_turns_interleaved": "서로 다른 대화 차례의 메시지가 섞여 있습니다. 여기서 계속하면 답변의 일부가 삭제될 수 있습니다.",
+            "content_blocked": "기기의 콘텐츠 검사에서 차단되었습니다. 표현을 바꾸거나 다른 이미지를 선택해 주세요.",
+            "image_moderation_unavailable": "지금은 이미지를 검사할 수 없습니다. 텍스트만 보내거나 나중에 다시 시도해 주세요.",
+            "text_moderation_unavailable": "기기에서 텍스트 검사 기능을 불러오지 못했습니다. 앱을 다시 시작한 후 시도해 주세요.",
             "image_too_large": "이미지가 너무 큽니다 (최대 5MB)",
             "only_images": "이미지 파일만 지원됩니다",
             "upload_failed": "이미지 업로드 실패",
@@ -1216,6 +1290,7 @@
             "newChat": "새 대화",
             "delete": "대화 삭제",
             "rename": "이름 변경",
+            "rename_failed": "대화 이름을 변경하지 못했습니다. 다시 저장해 주세요.",
             "loading": "대화 기록을 불러오는 중…",
             "loadFailed": "대화 기록을 불러오지 못했습니다.",
             "empty": "대화 기록이 없습니다",
@@ -1307,6 +1382,11 @@
     },
     "bot": {
         "title": "Bot 연동",
+        "action_error": {
+            "start": "이 봇을 시작할 수 없습니다.",
+            "stop": "이 봇을 중지할 수 없습니다. 다시 시도해 주세요.",
+            "shared_http_hint": "LINE과 웹훅이 공유하는 수신 주소와 포트를 확인한 후 다시 시도해 주세요."
+        },
         "config_conflict": {
             "stale": "편집하는 동안 Bot 설정이 변경되었습니다. 설정을 새로 고치고 변경 사항을 검토한 후 다시 저장하세요.",
             "overlap": "초안과 저장된 설정에서 같은 항목이 변경되었습니다. 이 항목에는 저장된 값을 사용하고 나머지 변경 사항을 검토할 수 있습니다.",

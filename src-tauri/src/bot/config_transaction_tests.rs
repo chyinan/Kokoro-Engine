@@ -1,6 +1,5 @@
-use super::{
-    load_bot_config_from_paths, save_bot_config_file_to_path, BotConfig, BotRuntimeService,
-};
+use super::config::{load_bot_config_from_paths, save_bot_config_file_to_path};
+use super::{BotConfig, BotRuntimeService};
 use crate::error::KokoroError;
 use crate::lifecycle::{AppLifecycle, TaskStage};
 use crate::qqbot::protocol::{QQConversationKind, QQInboundMessage};

@@ -4,6 +4,8 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { chatApplication, emptyChatView } from "@/lib/chat/application";
+import { projectMessages } from "@/lib/chat/projection";
+import * as channel from "@/lib/distribution";
 import { deferred, turn } from "@/lib/chat/__tests__/harness";
 import type { ChatRequest, ChatTurnSnapshot, ChatViewSnapshot } from "@/lib/kokoro-bridge";
 import ChatPanel from "../ChatPanel";
@@ -86,6 +88,54 @@ function failure(requestId: string, id: number, status: ChatTurnSnapshot["status
     },
   };
 }
+
+it("keeps an unreviewed Steam draft editable without echoing it or a rejected payload in chat", async () => {
+  const policy = vi.spyOn(channel, "distribution", "get").mockReturnValue({
+    ...channel.distribution, channel: "steam", restrictExplicitContent: true,
+  });
+  const pending = deferred<never>();
+  const h = setup(() => pending.promise);
+  try {
+    await h.mount();
+    await h.submit();
+    expect(projectMessages(chatApplication.getSnapshot())).toEqual([]);
+    await act(async () => pending.reject({ code: "ContentBlocked", message: "private draft" }));
+    expect(h.alerts()).toEqual(["chat.errors.content_blocked"]);
+    expect(h.container.querySelector("textarea")!.value).toBe("Question");
+    expect(h.container.textContent).not.toContain("private draft");
+    expect(h.sendButton().disabled).toBe(false);
+    expect(h.container.querySelector('[title="chat.actions.retry"]')).toBeNull();
+  } finally {
+    pending.reject(new Error("test cleanup"));
+    await h.close();
+    policy.mockRestore();
+  }
+});
+
+it.each(["image_moderation_unavailable", "text_moderation_unavailable"])("shows Steam %s on a recovered turn without replay, save retry or partial output", async code => {
+  const policy = vi.spyOn(channel, "distribution", "get").mockReturnValue({
+    ...channel.distribution, channel: "steam", restrictExplicitContent: true,
+  });
+  const h = setup(async () => {});
+  const failed = {
+    ...turn(`blocked-reply-${code}`, ++revision, "error"), user_message_id: 1, persistence_retryable: true,
+    error_code: "CONTENT_BLOCKED", error: code, text: "private answer",
+  };
+  h.show({ ...h.initial, revision, history_revision: revision, turns: [failed],
+    messages: [{ id: 1, role: "user", content: "Saved question", created_at: "now", metadata: null }],
+  });
+  try {
+    await h.mount();
+    expect(h.container.textContent).toContain("Saved question");
+    expect(h.alerts()).toEqual([`chat.errors.${code}`]);
+    expect(h.container.textContent).not.toContain("private answer");
+    expect(h.container.textContent).not.toContain("chat.retry_save");
+    expect(h.container.querySelector('[title="chat.actions.retry"]')).toBeNull();
+  } finally {
+    await h.close();
+    policy.mockRestore();
+  }
+});
 
 it.each([false, true])("shows a direct send failure during a pending history read (intervening stale view: %s)", async staleFirst => {
   const pending = deferred<ChatViewSnapshot>();

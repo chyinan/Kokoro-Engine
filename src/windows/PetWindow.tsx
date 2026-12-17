@@ -1,23 +1,30 @@
 import { commands, events } from "@/lib/generated/ipc";
-import { ttsService } from "../core/services";
+import { audioPlayer, ttsService } from "../core/services";
 // pattern: Imperative Shell
 
-import { useState, useEffect, useRef, useCallback, useMemo } from "react";
+import { useState, useEffect, useRef, useCallback, useMemo, useSyncExternalStore } from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { getCurrentWindow, PhysicalPosition } from "@tauri-apps/api/window";
-import Live2DViewer from "../features/live2d/Live2DViewerLoader";
+import { AvatarStage, type AvatarModel } from "../features/avatar/AvatarStage";
 import PetContextMenu from "../features/pet/PetContextMenu";
 import { usePetChat } from "../features/pet/usePetChat";
-import type { Live2DViewerHandle } from "../features/live2d/Live2DViewer";
-import "../ui/i18n";
 import { live2dUrl } from "../lib/utils";
-import { getCommittedCharacterRuntime, BUILTIN_LIVE2D_MODEL_PATH } from "../lib/kokoro-bridge";
-import { APP_SETTING_KEYS, readStringSetting } from "../lib/app-settings";
+import { getCommittedCharacterRuntime } from "../lib/kokoro-bridge";
+import { distribution } from "../lib/distribution";
+import { APP_SETTING_KEYS, readBooleanSetting, readStringSetting } from "../lib/app-settings";
 import { resolveFrontendAssetSource } from "../features/characters/character-runtime-profile";
-import { mapLive2dModelUrl } from "../features/live2d/live2d-model-url";
+import { BUILTIN_LIVE2D_MODEL_PATH, mapLive2dModelUrl } from "../features/live2d/live2d-model-url";
 import { selectPetModelSelection } from "./pet-runtime-selection";
 
 type ResizeDirection = "East" | "North" | "NorthEast" | "NorthWest" | "South" | "SouthEast" | "SouthWest" | "West";
+
+function subscribeGazeTracking(onChange: () => void) {
+    const onStorage = (event: StorageEvent) => {
+        if (event.key === APP_SETTING_KEYS.gazeTracking || event.key === null) onChange();
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+}
 
 export default function PetWindow() {
     useEffect(() => { void ttsService.init(); return () => ttsService.cleanup(); }, []);
@@ -25,15 +32,12 @@ export default function PetWindow() {
     const currentWindowRef = useRef(getCurrentWindow());
     const currentWindow = currentWindowRef.current;
 
-    const [{ modelUrl, modelPath, modelSource }, setModelSelection] = useState<{
-        modelPath: string;
-        modelUrl: string;
-        modelSource: "user" | "package" | "builtin" | "none";
-    }>(() => ({
-        modelPath: BUILTIN_LIVE2D_MODEL_PATH,
-        modelUrl: live2dUrl(BUILTIN_LIVE2D_MODEL_PATH),
-        modelSource: "builtin" as const,
-    }));
+    const [model, setModelSelection] = useState<AvatarModel>();
+    const [selectionReady, setSelectionReady] = useState(false);
+    const gazeTracking = useSyncExternalStore(
+        subscribeGazeTracking,
+        () => readBooleanSetting(APP_SETTING_KEYS.gazeTracking, true),
+    );
 
     // Subscribe before recovering the initial snapshot so we cannot miss a
     // model change while this auxiliary window is starting.
@@ -42,6 +46,15 @@ export default function PetWindow() {
         let modelUpdateRevision = 0;
         let lastCommittedRevision: number | null = null;
         const applyCommittedSelection = (committed: Awaited<ReturnType<typeof getCommittedCharacterRuntime>>) => {
+            const vrmModel = committed?.runtime.vrm_model;
+            if (vrmModel) {
+                setModelSelection({ kind: "vrm", id: vrmModel });
+                return;
+            }
+            if (!distribution.allowCustomLive2d) {
+                setModelSelection(undefined);
+                return;
+            }
             // Match the main stage's fallback: user model choices survive a
             // character without a model, unlike the previous package's assets.
             const modelPath = readStringSetting(APP_SETTING_KEYS.customModelPath, "") || null;
@@ -49,25 +62,29 @@ export default function PetWindow() {
             const userModel = resolveFrontendAssetSource(marker, modelPath) === "user" ? modelPath : null;
             const next = selectPetModelSelection(committed, BUILTIN_LIVE2D_MODEL_PATH, userModel);
             setModelSelection({
-                modelPath: next.modelPath,
-                modelUrl: mapLive2dModelUrl(next.modelPath, next.source, convertFileSrc, live2dUrl),
-                modelSource: next.source,
+                kind: "live2d",
+                path: next.modelPath,
+                url: mapLive2dModelUrl(next.modelPath, next.source, convertFileSrc, live2dUrl),
+                source: next.source,
             });
         };
         const registrations = [
-            events.live2dModelSelectionUpdated.listen((event) => {
+            ...(distribution.allowCustomLive2d ? [events.live2dModelSelectionUpdated.listen((event) => {
                 if (disposed) return;
                 modelUpdateRevision++;
+                setSelectionReady(true);
                 lastCommittedRevision = null; // Display selections can precede their commit.
                 setModelSelection({
-                    modelPath: event.payload.modelPath,
-                    modelUrl: event.payload.modelUrl,
-                    modelSource: event.payload.modelSource ?? (event.payload.customModelPath ? "user" : "builtin"),
+                    kind: "live2d",
+                    path: event.payload.modelPath,
+                    url: event.payload.modelUrl,
+                    source: event.payload.modelSource ?? (event.payload.customModelPath ? "user" : "builtin"),
                 });
-            }),
+            })] : []),
             events.characterRuntimeCommitted.listen((event) => {
                 if (disposed) return;
                 modelUpdateRevision++;
+                setSelectionReady(true);
                 lastCommittedRevision = event.payload.revision;
                 applyCommittedSelection(event.payload);
             }),
@@ -87,6 +104,8 @@ export default function PetWindow() {
             }
         }).catch(error => {
             if (!disposed) console.warn("[PetWindow] failed to recover committed character runtime", error);
+        }).finally(() => {
+            if (!disposed) setSelectionReady(true);
         });
 
         return () => {
@@ -104,7 +123,6 @@ export default function PetWindow() {
     const [chatInputVisible, setChatInputVisible] = useState(false);
     const [chatInput, setChatInput] = useState("");
     const [canvasSize, setCanvasSize] = useState<{ width: number; height: number } | null>(null);
-    const viewerRef = useRef<Live2DViewerHandle>(null);
     const inputRef = useRef<HTMLInputElement>(null);
     const isDragModeRef = useRef(false);
     const isResizeModeRef = useRef(false);
@@ -113,11 +131,20 @@ export default function PetWindow() {
     // Zero means this window still needs its first fit. Native resize events
     // claim their revision before the asynchronous physical-to-logical conversion.
     const sizeRevision = useRef(0);
-    const sizeWrite = useRef<Promise<unknown> | null>(null);
+    const geometryWrite = useRef(Promise.resolve());
+    const pendingScale = useRef<{ model_scale: number } | null>(null);
+    const configRevision = useRef(0);
+    const scaleRevision = useRef(0);
     const [configLoaded, setConfigLoaded] = useState(false);
     const [scaleMultiplier, setScaleMultiplier] = useState(1);
     const [renderFps, setRenderFps] = useState(60);
     const { isStreaming, sendMessage } = usePetChat();
+
+    const [speaking, setSpeaking] = useState(audioPlayer.isPlaying);
+    const [hovered, setHovered] = useState(false);
+    useEffect(() => audioPlayer.onPlayStateChange(setSpeaking), []);
+    const active = speaking || hovered || isStreaming || isDragMode || isResizeMode || chatInputVisible || contextMenu.visible;
+    const frameLimit = active || renderFps <= 0 ? renderFps : Math.min(renderFps, 30);
 
     // On mount: restore saved window size from config
     useEffect(() => {
@@ -145,9 +172,18 @@ export default function PetWindow() {
         const unlisten = events.petConfigUpdated.listen((event) => {
             const cfg = event.payload;
 
-            if (typeof cfg.model_scale === "number" && cfg.model_scale > 0) {
-                userScaleMultiplierRef.current = cfg.model_scale;
-                setScaleMultiplier(cfg.model_scale);
+            configRevision.current++;
+            if (!pendingScale.current && typeof cfg.model_scale === "number" && cfg.model_scale > 0) {
+                const revision = ++scaleRevision.current;
+                // Native saves precede broadcasts, but JS may receive a previous
+                // f32 scale after a later save has already resolved.
+                if (Math.fround(cfg.model_scale) !== Math.fround(userScaleMultiplierRef.current)) {
+                    void commands.getPetConfig().then(({ model_scale }) => {
+                        if (revision !== scaleRevision.current || !model_scale || model_scale <= 0) return;
+                        userScaleMultiplierRef.current = model_scale;
+                        setScaleMultiplier(model_scale);
+                    }).catch(console.error);
+                }
             }
 
             if (typeof cfg.render_fps === "number") {
@@ -156,23 +192,33 @@ export default function PetWindow() {
         });
 
         return () => {
+            scaleRevision.current++;
             unlisten.then(fn => fn()).catch(console.error);
         };
     }, []);
 
-    const saveSize = useCallback(async (revision: number, width: number, height: number) => {
-        // Let an already dispatched write finish before reading the next config.
-        await sizeWrite.current;
-        if (revision !== sizeRevision.current) return;
-        try {
-            const cfg = await commands.getPetConfig();
-            if (revision !== sizeRevision.current) return;
-            sizeWrite.current = commands.savePetConfig({ ...cfg, window_width: width, window_height: height })
-                .catch(console.error);
-        } catch (error) {
-            console.error("[PetWindow] Failed to read config for resize:", error);
-        }
+    // savePetConfig replaces the whole snapshot. Serialize read + write, not just
+    // the write, and discard reads overtaken by a newer gesture or settings event.
+    const saveGeometry = useCallback((
+        patch: { model_scale: number } | { window_width: number; window_height: number } | { position_x: number; position_y: number },
+        current: () => boolean,
+    ) => {
+        geometryWrite.current = geometryWrite.current.then(async () => {
+            while (current()) {
+                const revision = configRevision.current;
+                const cfg = await commands.getPetConfig();
+                if (!current()) return;
+                if (revision !== configRevision.current) continue;
+                await commands.savePetConfig({ ...cfg, ...patch });
+                return;
+            }
+        }).catch(error => console.error("[PetWindow] Failed to save geometry:", error));
+        return geometryWrite.current;
     }, []);
+
+    const saveSize = useCallback((revision: number, width: number, height: number) =>
+        saveGeometry({ window_width: width, window_height: height }, () => revision === sizeRevision.current),
+    [saveGeometry]);
 
     const handleModelLoaded = useCallback(async (bounds: { width: number; height: number }) => {
         if (sizeRevision.current !== 0) return;
@@ -273,12 +319,15 @@ export default function PetWindow() {
 
                 const delta = e.deltaY > 0 ? -0.02 : 0.02;
                 const nextMultiplier = Math.max(0.5, Math.min(2.5, userScaleMultiplierRef.current + delta));
+                scaleRevision.current++;
                 userScaleMultiplierRef.current = nextMultiplier;
                 setScaleMultiplier(nextMultiplier);
 
-                commands.getPetConfig().then(cfg => {
-                    commands.savePetConfig({ ...cfg, model_scale: nextMultiplier }).catch(console.error);
-                }).catch(console.error);
+                const patch = { model_scale: nextMultiplier };
+                pendingScale.current = patch;
+                void saveGeometry(patch, () => pendingScale.current === patch).then(() => {
+                    if (pendingScale.current === patch) pendingScale.current = null;
+                });
             }
         };
 
@@ -295,7 +344,7 @@ export default function PetWindow() {
             document.removeEventListener('wheel', handleWheel);
             document.body.style.cursor = 'default';
         };
-    }, [currentWindow, isResizeMode]);
+    }, [currentWindow, isResizeMode, saveGeometry]);
 
     // Save window size after native resize completes
     useEffect(() => {
@@ -460,9 +509,7 @@ export default function PetWindow() {
                 try {
                     await currentWindow.setPosition(new PhysicalPosition(finalX, finalY));
                     if (drop !== latestDrop) return;
-                    const cfg = await commands.getPetConfig();
-                    if (drop !== latestDrop) return;
-                    await commands.savePetConfig({ ...cfg, position_x: finalX, position_y: finalY });
+                    await saveGeometry({ position_x: finalX, position_y: finalY }, () => drop === latestDrop);
                 } catch (error) {
                     console.error("[PetWindow] Failed to finalize position:", error);
                 }
@@ -492,7 +539,7 @@ export default function PetWindow() {
             document.removeEventListener("mouseup", handleMouseUp, true);
             document.removeEventListener("contextmenu", handleContextMenu, true);
         };
-    }, []);
+    }, [currentWindow, saveGeometry]);
 
     // Native pointerup for drag exit — removed, now handled in enterDragMode
     // useEffect(() => {
@@ -517,24 +564,15 @@ export default function PetWindow() {
                 overflow: hidden;
             }
             canvas {
+                pointer-events: none;
                 background: transparent !important;
                 display: block;
             }
         `;
         document.head.appendChild(style);
 
-        // Disable pointer events on canvas after it's created
-        const checkCanvas = setInterval(() => {
-            const canvas = document.querySelector("canvas");
-                if (canvas) {
-                    (canvas as HTMLCanvasElement).style.pointerEvents = "none";
-                    clearInterval(checkCanvas);
-                }
-        }, 100);
-
         return () => {
             document.head.removeChild(style);
-            clearInterval(checkCanvas);
         };
     }, []);
 
@@ -646,19 +684,20 @@ export default function PetWindow() {
                 </>
             )}
 
-            {/* Live2D layer — only render after config is loaded to avoid scale race condition */}
-            <div style={{ position: "absolute", inset: 0, pointerEvents: isDragMode ? "none" : "auto" }}>
-                {configLoaded && <Live2DViewer
-                    ref={viewerRef}
-                    modelUrl={modelUrl}
-                    modelPath={modelPath}
-                    modelSource={modelSource}
+            {/* Wait for the saved scale before mounting the avatar. */}
+            <div
+                onPointerEnter={() => setHovered(true)}
+                onPointerLeave={() => setHovered(false)}
+                style={{ position: "absolute", inset: 0, pointerEvents: isDragMode ? "none" : "auto" }}
+            >
+                {configLoaded && selectionReady && <AvatarStage
+                    model={model}
                     backgroundAlpha={0}
                     displayMode="full"
-                    gazeTracking={true}
+                    gazeTracking={gazeTracking}
                     fixedSize={canvasSize || undefined}
                     scaleMultiplier={scaleMultiplier}
-                    maxFps={renderFps}
+                    maxFps={frameLimit}
                     onModelLoaded={handleModelLoaded}
                 />}
             </div>

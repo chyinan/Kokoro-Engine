@@ -102,3 +102,22 @@ it("keeps a newer pet update over a delayed shortcut acknowledgement", async () 
     expect(saved()).toBe(false);
     expect(errorText()).toBeUndefined();
 });
+
+it("records the default Ctrl+Shift+Space shortcut with a named Space key", async () => {
+    vi.mocked(commands.getPetConfig).mockResolvedValue({ ...original, shortcut: "CmdOrCtrl+J" });
+    vi.mocked(commands.savePetConfig).mockResolvedValue(null);
+    await render();
+    await act(async () => recorder().click());
+    await act(async () => {
+        for (const key of ["Control", "Shift", " "]) {
+            document.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+        }
+    });
+    const preview = host.textContent;
+    await act(async () => {
+        document.dispatchEvent(new KeyboardEvent("keyup", { key: " ", bubbles: true }));
+    });
+    expect(commands.savePetConfig).toHaveBeenCalledExactlyOnceWith(original);
+    expect(preview).toContain("Shift + Space");
+    expect(host.textContent).toContain("Shift + Space");
+});

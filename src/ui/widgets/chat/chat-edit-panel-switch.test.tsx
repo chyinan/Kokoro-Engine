@@ -211,7 +211,7 @@ it("shows the legacy Mod failure once across the journal and history, scoped to 
         expect(diagnosticBubble.querySelector('[title="chat.actions.edit"], [title="chat.actions.continue_from"]')).toBeNull();
         await act(async () => retry!.click());
         expect(chat.continueFrom).toHaveBeenCalledExactlyOnceWith({
-            conversationId: "conv-1", generation: 1, messageId: saved.id, historyRevision: 0,
+            characterId: "char-1", conversationId: "conv-1", generation: 1, messageId: saved.id, historyRevision: 0,
         }, true, expect.anything());
 
         // Neither a delayed turn snapshot nor a diagnostic filed under the
@@ -387,7 +387,7 @@ it.each(["native", "text"])("keeps %s tool details open through the streaming dr
         expect(container.textContent).toContain("found result");
         const continueFrom = container.querySelector<HTMLButtonElement>('button[title="chat.actions.continue_from"]');
         await act(async () => continueFrom!.click());
-        expect(chat.continueFrom).toHaveBeenCalledExactlyOnceWith({ conversationId: "conv-1", generation: 1, messageId: 1, historyRevision: 0 });
+        expect(chat.continueFrom).toHaveBeenCalledExactlyOnceWith({ characterId: "char-1", conversationId: "conv-1", generation: 1, messageId: 1, historyRevision: 0 });
 
         const savedToolRows = mode === "native" ? [{
             id: 2, role: "tool", content: "saved result", created_at: "now",

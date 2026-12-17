@@ -2,6 +2,7 @@ import { useLayoutEffect, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { clsx } from "clsx";
 import { useTranslation } from "react-i18next";
+import { moderationMessage } from "@/lib/moderation";
 import { Trash2, Plus, Wifi, RefreshCw, CheckCircle, XCircle, Image as ImageIcon, Loader2 } from "lucide-react";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { inputClasses, labelClasses } from "../styles/settings-primitives";
@@ -75,7 +76,7 @@ export default function ImageGenSettings({ config, onChange }: ImageGenSettingsP
                 [providerId]: { loading: false, imageUrl: result.image_url }
             }));
         } catch (e) {
-            const msg = typeof e === 'string' ? e : ((e as any)?.message ?? JSON.stringify(e));
+            const msg = moderationMessage(e, t) ?? (typeof e === 'string' ? e : ((e as any)?.message ?? JSON.stringify(e)));
             setGenTestState(prev => ({
                 ...prev,
                 [providerId]: { loading: false, error: msg }

@@ -27,6 +27,7 @@ pub struct EngineInfo {
     pub name: String,
     pub version: String,
     pub platform: String,
+    pub distribution: crate::distribution::Distribution,
 }
 
 #[derive(Serialize, specta::Type)]
@@ -58,12 +59,18 @@ pub fn get_engine_info() -> EngineInfo {
         name: "Kokoro Engine".to_string(),
         version: env!("CARGO_PKG_VERSION").to_string(),
         platform: std::env::consts::OS.to_string(),
+        distribution: crate::distribution::CURRENT,
     }
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn check_latest_release() -> Result<ReleaseUpdateInfo, KokoroError> {
+    if cfg!(feature = "steam") {
+        return Err(KokoroError::Unauthorized(
+            "Updates are managed by Steam".to_string(),
+        ));
+    }
     let current_version = env!("CARGO_PKG_VERSION").to_string();
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
@@ -186,6 +193,15 @@ fn release_version_parts(version: &str) -> Vec<u64> {
 #[cfg(test)]
 mod tests {
     use super::{compare_release_versions, release_version_parts};
+
+    #[cfg(feature = "steam")]
+    #[tokio::test]
+    async fn steam_leaves_updates_to_the_client() {
+        assert!(matches!(
+            super::check_latest_release().await,
+            Err(crate::error::KokoroError::Unauthorized(_))
+        ));
+    }
 
     #[test]
     fn release_version_parts_ignores_tag_prefix_and_suffix() {

@@ -77,6 +77,20 @@ jobs:
           git checkout "$CURRENT_REF"
           git branch -D test-ci-sentinel-hook
 
+  astrbot:
+    name: AstrBot Adapter Tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: integrations/astrbot-kokoro
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python -m pip install -r requirements-dev.txt
+      - run: python -m pytest -q
+
   backend:
     name: Backend Tests
     runs-on: ubuntu-latest
@@ -197,6 +211,9 @@ jobs:
 
       - name: Build Rust backend
         run: cd src-tauri && cargo build --verbose
+
+      - name: Test native Windows IPC dispatch
+        run: "cargo test --locked --manifest-path src-tauri/Cargo.toml --lib ipc::tests::"
 
   build-macos:
     name: Build Check (macOS)

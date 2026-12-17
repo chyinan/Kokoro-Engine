@@ -338,6 +338,9 @@ pub(crate) struct UiMessagePayload {
 }
 
 fn validate_manifest_capabilities(manifest: &ModManifest) -> Result<(), String> {
+    if !manifest.allowed_in_distribution() {
+        return Err("steam_mod_restricted".into());
+    }
     for capability in &manifest.capabilities {
         if capability.name.trim().is_empty() {
             return Err(format!(
@@ -515,6 +518,9 @@ impl ModManager {
     }
 
     pub fn scan_mods(&mut self) -> Vec<ModManifest> {
+        if cfg!(feature = "steam") {
+            self.loaded_mods.clear();
+        }
         tracing::info!(
             target: "mods",
             "[ModManager] Current Working Directory: {:?}",
@@ -596,6 +602,7 @@ impl ModManager {
             .cloned()
             .ok_or_else(|| format!("Mod '{}' not found", mod_id))?;
 
+        validate_manifest_capabilities(&manifest)?;
         let mod_dir = self.mods_path.join(mod_id);
 
         // ── 1. Load theme.json ──
@@ -1167,6 +1174,11 @@ mod tests {
 
         let mods = manager.scan_mods();
 
+        if cfg!(feature = "steam") {
+            assert!(mods.is_empty());
+            assert!(manager.loaded_mods.is_empty());
+            return;
+        }
         assert_eq!(mods.len(), 1);
         assert_eq!(mods[0].id, "test-mod");
         assert_eq!(mods[0].name, "Test Mod");
@@ -1194,6 +1206,8 @@ mod tests {
         let (_tmp, mods_path) = setup_temp_mods();
         let mut manager = ModManager::new(&mods_path);
 
+        fs::write(mods_path.join("test-mod/mod.json"),
+            r#"{"id":"test-mod","name":"Theme","version":"0.1.0","description":"A theme","theme":"theme.json"}"#).unwrap();
         assert!(manager.loaded_mods.is_empty());
         manager.scan_mods();
         assert!(manager.loaded_mods.contains_key("test-mod"));

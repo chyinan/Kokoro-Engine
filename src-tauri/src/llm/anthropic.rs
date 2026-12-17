@@ -95,12 +95,12 @@ impl AnthropicProvider {
         tools: Option<Vec<LlmToolDefinition>>,
     ) -> Result<AnthropicMessageResponse, String> {
         let request = build_anthropic_request(&self.model, messages, options, tools, false)?;
-        let response = self
-            .request_builder(self.messages_endpoint())
-            .json(&request)
-            .send()
-            .await
-            .map_err(|error| format!("Failed to call Anthropic Messages API: {}", error))?;
+        let response = super::provider::send_chat_request(|| {
+            self.request_builder(self.messages_endpoint())
+                .json(&request)
+        })
+        .await
+        .map_err(|error| format!("Failed to call Anthropic Messages API: {}", error))?;
 
         let response = ensure_success(response).await?;
         response
@@ -116,13 +116,13 @@ impl AnthropicProvider {
         tools: Option<Vec<LlmToolDefinition>>,
     ) -> Result<Pin<Box<dyn Stream<Item = Result<LlmStreamEvent, String>> + Send>>, String> {
         let request = build_anthropic_request(&self.model, messages, options, tools, true)?;
-        let response = self
-            .request_builder(self.messages_endpoint())
-            .header("Accept", "text/event-stream")
-            .json(&request)
-            .send()
-            .await
-            .map_err(|error| format!("Failed to start Anthropic stream: {}", error))?;
+        let response = super::provider::send_chat_request(|| {
+            self.request_builder(self.messages_endpoint())
+                .header("Accept", "text/event-stream")
+                .json(&request)
+        })
+        .await
+        .map_err(|error| format!("Failed to start Anthropic stream: {}", error))?;
 
         let response = ensure_success(response).await?;
         let mut stream = response.bytes_stream().eventsource();

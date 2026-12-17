@@ -17,6 +17,7 @@ name = "tauri_appkokoro_engine_lib"
 crate-type = ["rlib"]
 
 [build-dependencies]
+serde_json = "1"
 tauri-build = { version = "2", features = [] }
 ureq = "3"
 zip = { version = "2", default-features = false, features = ["deflate"] }
@@ -26,6 +27,9 @@ sha2 = "0.10"
 tempfile = "3"
 
 [dependencies]
+aho-corasick = { version = "1", optional = true }
+tokenizers = { version = "0.22", default-features = false, optional = true }
+unicode-normalization = { version = "0.1", optional = true }
 tempfile = "3"
 tauri = { version = "2", features = ["protocol-asset", "macos-private-api"] }
 # The locked tauri-macros 2.6 series exposes command names to Tauri Specta.
@@ -74,6 +78,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg"]
 teloxide = { version = "0.13", features = ["macros"] }
 sherpa-onnx = "1"
 hound = "3"
+rustfft = "6"
 bzip2 = "0.4"
 tar = "0.4"
 cpal = "0.15"
@@ -81,9 +86,11 @@ rubato = "0.14"
 async-openai = { version = "0.34.0", features = ["rustls", "chat-completion", "model", "responses", "byot"] }
 ndarray = "0.17"
 ort = { version = "2.0.0-rc.9", default-features = false, features = ["ndarray", "load-dynamic"] }
-tokenizers = { version = "0.21", default-features = false, features = ["onig"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
+
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+rfd = { version = "0.16", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 which = "8"
@@ -94,6 +101,7 @@ libc = "0.2"
 
 [features]
 stress = []
+steam = ["dep:aho-corasick", "dep:unicode-normalization", "dep:tokenizers", "image/bmp", "image/gif", "image/webp"]
 
 [patch.crates-io]
 # Explicit D-Bus return types for Rust 1.100's never-type fallback.

@@ -284,6 +284,7 @@ export function applyProviderSetupToConfig(
     const fallback = existing ?? createProvider(normalized.providerType, config.providers);
     const provider: LlmProviderConfig = {
         ...fallback,
+        enabled: true,
         provider_type: normalized.providerType,
         base_url: normalized.endpoint || undefined,
         model: normalized.model || undefined,
@@ -291,9 +292,13 @@ export function applyProviderSetupToConfig(
         supports_native_tools: normalized.providerType === "codex_runtime"
             ? true
             : fallback.supports_native_tools,
-        api_key_env: normalized.providerType === "openai" || normalized.providerType === "openai_responses"
-            ? (fallback.api_key_env || "OPENAI_API_KEY")
-            : normalized.providerType === "anthropic" ? (fallback.api_key_env || "ANTHROPIC_API_KEY") : undefined,
+        api_key_env: normalized.providerType === "openai" || normalized.providerType === "openai_responses" || normalized.providerType === "anthropic"
+            ? (trimTrailingSlashes(fallback.base_url ?? "") === normalized.endpoint
+                ? fallback.api_key_env
+                : undefined) ?? (normalized.endpoint === getDefaultBaseUrl(normalized.providerType)
+                    ? normalized.providerType === "anthropic" ? "ANTHROPIC_API_KEY" : "OPENAI_API_KEY"
+                    : undefined)
+            : undefined,
     };
     const providers = config.providers.length === 0
         ? [provider]

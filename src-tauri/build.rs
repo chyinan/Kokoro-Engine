@@ -2,9 +2,12 @@
 
 use sha2::{Digest, Sha256};
 use std::fs;
-use std::io::{self, Read, Seek};
+use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use tempfile::NamedTempFile;
+
+#[path = "src/moderation/semantic_assets.rs"]
+mod semantic_assets;
 
 /// ONNX Runtime version compatible with ort-sys 2.0.0-rc.11 (requires >= 1.23.x).
 /// fastembed 5.13.0 pulls ort 2.0.0-rc.11 which rejects anything below 1.23.x.
@@ -14,13 +17,30 @@ const ORT_NUGET_BYTES: u64 = 122_633_649;
 const ORT_NUGET_SHA256: &str = "cadbf21358de4b6002eddce08329465071271d52bb1483779f6f09670af281fc";
 
 fn main() {
+    configure_avatars();
     println!("cargo:rerun-if-env-changed=ORT_DYLIB_PATH");
     println!("cargo:rerun-if-env-changed=ORT_LIB_LOCATION");
     println!("cargo:rerun-if-env-changed=ORT_SKIP_DOWNLOAD");
     println!("cargo:rerun-if-changed=migrations");
+    let avatar = "resources/vrm/AvatarSample_A_Kokoro.vrm";
+    println!("cargo:rerun-if-changed={avatar}");
+    let model = fs::read(avatar).expect("read built-in Kokoro VRM");
+    println!(
+        "cargo:rustc-env=KOKORO_DEFAULT_VRM_ID={:x}",
+        Sha256::digest(&model)
+    );
+    write_native_messages();
 
     // --- Auto-download ONNX Runtime shared library for `ort` (load-dynamic) ---
     let project_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
+    if std::env::var_os("CARGO_FEATURE_STEAM").is_some() {
+        prepare_image_moderation(&project_dir).expect(
+            "Steam image classifier unavailable. Set KOKORO_MODERATION_MODEL to a verified open-nsfw.onnx for offline builds",
+        );
+        prepare_text_moderation(&project_dir).expect(
+            "Steam text classifier unavailable. For offline builds set KOKORO_TEXT_MODERATION_DIR to the verified model directory",
+        );
+    }
     let target_dir = project_dir.join("target").join("ort-dist");
 
     let (lib_name, archive_url) = ort_platform_info();
@@ -92,6 +112,95 @@ fn main() {
         println!("cargo:rustc-link-arg-examples=/MANIFESTDEPENDENCY:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'");
     }
     copy_to_binary_dir(&dest, lib_name);
+}
+
+fn configure_avatars() {
+    let steam = std::env::var_os("CARGO_FEATURE_STEAM").is_some();
+    let disabled = |name: &str| {
+        println!("cargo:rerun-if-env-changed={name}");
+        steam && std::env::var(name).as_deref() == Ok("1")
+    };
+    println!("cargo:rustc-check-cfg=cfg(omit_default_vrm)");
+    if disabled("KOKORO_STEAM_NO_DEFAULT_VRM") {
+        println!("cargo:rustc-cfg=omit_default_vrm");
+    }
+    let live2d = !disabled("KOKORO_STEAM_NO_LIVE2D");
+    let hiyori = !disabled("KOKORO_STEAM_NO_HIYORI") && live2d;
+    let code = if steam && hiyori {
+        let mut code = String::from("match path {\n");
+        let root = Path::new("../public/live2d/hiyori");
+        let manifest = "hiyori_pro_t11.model3.json";
+        let model: serde_json::Value =
+            serde_json::from_slice(&fs::read(root.join(manifest)).unwrap()).unwrap();
+        let mut files = std::collections::BTreeSet::from([manifest]);
+        let mut pending = vec![&model["FileReferences"]];
+        while let Some(value) = pending.pop() {
+            match value {
+                serde_json::Value::Object(fields) => pending.extend(fields.values()),
+                serde_json::Value::Array(items) => pending.extend(items),
+                serde_json::Value::String(file)
+                    if file.ends_with(".json")
+                        || file.ends_with(".moc3")
+                        || file.ends_with(".png") =>
+                {
+                    files.insert(file.as_str());
+                }
+                _ => {}
+            }
+        }
+        for file in files {
+            assert!(file
+                .split('/')
+                .all(|part| !part.is_empty() && part != ".." && !part.contains(['\\', ':'])));
+            let source = root.join(file).canonicalize().unwrap();
+            assert!(source.starts_with(root.canonicalize().unwrap()));
+            println!("cargo:rerun-if-changed={}", source.display());
+            let key = format!("__builtin__/hiyori/{file}");
+            code.push_str(&format!(
+                "{key:?} => Some(include_bytes!({source:?}).as_slice()),\n"
+            ));
+        }
+        code.push_str("_ => None }");
+        code
+    } else {
+        String::from("{ let _ = path; None }")
+    };
+    fs::write(
+        PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("hiyori.rs"),
+        code,
+    )
+    .unwrap();
+}
+
+// Only embed messages consumed by Rust. UI catalogs also contain settings
+// and prompt examples which belong to the frontend's distribution policy.
+fn write_native_messages() {
+    let out_dir = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    for locale in ["en", "zh", "zh-TW", "ja", "ko", "ru"] {
+        let path = format!("../src/ui/locales/{locale}.json");
+        println!("cargo:rerun-if-changed={path}");
+        let catalog: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).expect("read locale")).expect("parse locale");
+        let required = |key: &str| {
+            catalog
+                .pointer(key)
+                .and_then(|value| value.as_str())
+                .filter(|value| !value.trim().is_empty())
+                .unwrap_or_else(|| panic!("missing {key} in {path}"))
+        };
+        let native = serde_json::json!({
+            "chat": { "tool_only_completion": required("/chat/tool_only_completion") },
+            "startup": {
+                "profile_in_use": required("/startup/profile_in_use"),
+                "profile_unavailable": required("/startup/profile_unavailable")
+            }
+        });
+        fs::write(
+            out_dir.join(format!("native-{locale}.json")),
+            native.to_string(),
+        )
+        .expect("write native messages");
+    }
 }
 
 fn is_usable_dylib(path: &Path) -> bool {
@@ -176,6 +285,82 @@ fn archive_filename() -> String {
     };
     let ext = if target_os == "windows" { "zip" } else { "tgz" };
     format!("onnxruntime-{}-{}.{}", arch_label, ORT_VERSION, ext)
+}
+
+// The Steam binary contains the classifier. No end-user download or network
+// moderation service is involved; community builds never acquire these weights.
+fn prepare_image_moderation(project: &Path) -> io::Result<()> {
+    const SIZE: u64 = 23_590_724;
+    const SHA256: &str = "864bb37bf8863564b87eb330ab8c785a79a773f4e7c43cb96db52ed8611305fa";
+    const URL: &str = "https://raw.githubusercontent.com/gawryco/opennsfw-onnx/1cbe63c555cb147fb04668e2568517c9bd2379e2/src/opennsfw_onnx/open-nsfw.onnx";
+    println!("cargo:rerun-if-env-changed=KOKORO_MODERATION_MODEL");
+    let local = std::env::var_os("KOKORO_MODERATION_MODEL").map(PathBuf::from);
+    let cache = project
+        .join("target/moderation")
+        .join(format!("{SHA256}.onnx"));
+    let path = local.as_deref().unwrap_or(&cache);
+    let mut bytes = Vec::new();
+    let download = local.is_none() && !path.try_exists()?;
+    if download {
+        let response = ureq::get(URL).call().map_err(io::Error::other)?;
+        response
+            .into_body()
+            .into_reader()
+            .take(SIZE + 1)
+            .read_to_end(&mut bytes)?;
+    } else {
+        fs::File::open(path)?
+            .take(SIZE + 1)
+            .read_to_end(&mut bytes)?;
+    }
+    if bytes.len() as u64 != SIZE || format!("{:x}", Sha256::digest(&bytes)) != SHA256 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "image model SHA-256 mismatch",
+        ));
+    }
+    if download {
+        let parent = cache.parent().unwrap();
+        fs::create_dir_all(parent)?;
+        let mut staged = NamedTempFile::new_in(parent)?;
+        staged.write_all(&bytes)?;
+        staged.persist(&cache).map_err(|error| error.error)?;
+    }
+    println!("cargo:rerun-if-changed={}", path.display());
+    let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    fs::write(out.join("open-nsfw.onnx"), bytes)
+}
+
+fn prepare_text_moderation(project: &Path) -> io::Result<()> {
+    const BASE: &str = "https://huggingface.co/Horizon-Labs/content-safety-guard-small/resolve/1d4b2132d47a9f8f05b59310ef825403a44f5a43";
+    println!("cargo:rerun-if-env-changed=KOKORO_TEXT_MODERATION_DIR");
+    let local = std::env::var_os("KOKORO_TEXT_MODERATION_DIR").map(PathBuf::from);
+    let cache = project.join("target/moderation/semantic");
+    fs::create_dir_all(&cache)?;
+    for (asset, prefix) in [
+        (semantic_assets::MODEL, "onnx/"),
+        (semantic_assets::TOKENIZER, ""),
+    ] {
+        let destination = cache.join(asset.name);
+        let source = local.as_ref().unwrap_or(&cache).join(asset.name);
+        println!("cargo:rerun-if-changed={}", destination.display());
+        let bytes = if local.is_some() || source.try_exists()? {
+            let bytes = asset.read_verified(fs::File::open(&source)?)?;
+            if source == destination {
+                continue;
+            }
+            println!("cargo:rerun-if-changed={}", source.display());
+            bytes
+        } else {
+            let url = format!("{BASE}/{prefix}{}", asset.name);
+            let response = ureq::get(&url).call().map_err(io::Error::other)?;
+            asset.read_verified(response.into_body().into_reader())?
+        };
+        let mut staged = NamedTempFile::new_in(&cache)?;
+        staged.write_all(&bytes)?;
+        staged.persist(&destination).map_err(|e| e.error)?;
+    }
+    Ok(())
 }
 
 fn download(url: &str, dest: &Path) -> Result<(), ureq::Error> {

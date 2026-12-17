@@ -1,6 +1,9 @@
 // pattern: Functional Core
 
-export type Live2dModelSource = "user" | "package" | "builtin" | "none";
+import type { AvatarModelSource } from "../avatar/AvatarStage";
+
+export const BUILTIN_LIVE2D_MODEL_PATH = "__builtin__/hiyori/hiyori_pro_t11.model3.json";
+export type Live2dModelSource = AvatarModelSource;
 
 function isAbsoluteFilesystemPath(path: string): boolean {
   return /^[A-Za-z]:[\\/]/.test(path) || path.startsWith("\\\\") || path.startsWith("/");

@@ -1,4 +1,5 @@
 use crate::error::KokoroError;
+use crate::moderation;
 use crate::vision::capture::{list_screens, CaptureOptions, ScreenInfo};
 use crate::vision::config::VisionConfig;
 use crate::vision::context::{VisionObservation, VisionObservationSource};
@@ -17,6 +18,7 @@ pub async fn upload_vision_image(
     filename: String,
 ) -> Result<String, KokoroError> {
     let _upload = crate::ipc::admit_operation(&app_handle, "vision", "local-upload")?;
+    moderation::check_image(&file_bytes).await?;
     let server = state.lock().await;
     server
         .upload(&file_bytes, &filename)
@@ -58,28 +60,8 @@ pub async fn save_vision_config(
         .work_scope()
         .lease("save-config")
         .map_err(|error| KokoroError::ExternalService(error.to_string()))?;
-    let app_data = crate::utils::paths::data_dir()
-        .unwrap_or_else(|| std::path::PathBuf::from("."))
-        .join("com.chyin.kokoro");
-    let config_path = app_data.join("vision_config.json");
-    crate::vision::config::save_config(&config_path, &config).map_err(KokoroError::Config)?;
-    let was_auto_enabled = {
-        let current = state.config.read().await;
-        current.vlm_enabled && current.auto_vision_enabled
-    };
-    *state.config.write().await = config.clone();
-    let auto_enabled = config.vlm_enabled && config.auto_vision_enabled;
-    if auto_enabled && !was_auto_enabled {
-        state
-            .start(app_handle)
-            .await
-            .map_err(KokoroError::ExternalService)?;
-    } else if !auto_enabled && was_auto_enabled {
-        state.stop().await.map_err(KokoroError::ExternalService)?;
-    } else if !auto_enabled {
-        state.context.clear_auto_state_on_disable().await;
-    }
-    Ok(())
+    let path = crate::utils::paths::app_data_dir().join("vision_config.json");
+    state.save_and_apply(&path, config, app_handle).await
 }
 
 #[tauri::command]
@@ -149,7 +131,9 @@ pub async fn capture_screen_now(
             &config,
             &captured.jpeg_bytes,
             Some(&llm_service),
-        ) => result.map_err(KokoroError::ExternalService)?,
+        ) => result.map_err(|message| {
+            moderation::from_code(&message).unwrap_or(KokoroError::ExternalService(message))
+        })?,
     };
     state
         .context

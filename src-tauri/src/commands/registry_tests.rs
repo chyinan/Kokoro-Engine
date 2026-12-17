@@ -75,6 +75,31 @@ fn archive_with_entries(engine: &str, entries: &[(&str, &[u8])]) -> Vec<u8> {
     bytes.into_inner()
 }
 
+#[test]
+fn registry_model_policy_preserves_data_only_character_installs() {
+    use crate::commands::registry::check_package_model_policy;
+    let engine = Version::parse("0.3.1").unwrap();
+    let verify = |extra| {
+        verify_character_archive(&archive(extra, ">=0.3.0, <0.4.0"), None, &engine).unwrap()
+    };
+    let mut role = verify(None);
+    assert!(check_package_model_policy(&role).is_ok());
+    role.manifest.runtime = Some(crate::characters::manifest::CharacterRuntimeProfile {
+        live2d_model: Some("custom/avatar.model3.json".into()),
+        ..Default::default()
+    });
+    for package in [
+        role,
+        verify(Some(("avatar.model3.json", b"{}"))),
+        verify(Some(("avatar.moc3", b"model"))),
+    ] {
+        assert_eq!(
+            check_package_model_policy(&package).is_ok(),
+            !cfg!(feature = "steam")
+        );
+    }
+}
+
 fn checksum(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
     format!("{:x}", Sha256::digest(bytes))
