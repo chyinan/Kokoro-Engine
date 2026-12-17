@@ -5,7 +5,7 @@
  * Full character management UI: list, create, edit, delete,
  * and import SillyTavern character cards (JSON / PNG).
  */
-import { useState, useEffect, useRef, forwardRef, useImperativeHandle, type ChangeEvent } from "react";
+import { useState, useEffect, useLayoutEffect, useRef, forwardRef, useImperativeHandle, type ChangeEvent } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { clsx } from "clsx";
 import { Plus, Upload, Trash2, UserCircle, Check, X, User } from "lucide-react";
@@ -239,6 +239,13 @@ const CharacterManager = forwardRef<CharacterManagerRef, CharacterManagerProps>(
         const [activeId, setActiveId] = useState<string | null>(null);
         // Only committed records belong in the catalog shared with the runtime.
         const [editId, setEditId] = useState<string | null>(null);
+        // A catalog Edit request stays in effect until a local selection succeeds.
+        const catalogEditRequest = useRef({ id: characterToEditId, dismissed: false });
+        useLayoutEffect(() => {
+            if (catalogEditRequest.current.id !== characterToEditId) {
+                catalogEditRequest.current = { id: characterToEditId, dismissed: false };
+            }
+        }, [characterToEditId]);
         const [drafts, setDrafts] = useState(new Map<string, CharacterDraft>());
         const [savingIds, setSavingIds] = useState(new Set<string>());
         const editingRecord = characters.find(c => c.id === editId);
@@ -330,7 +337,8 @@ const CharacterManager = forwardRef<CharacterManagerRef, CharacterManagerProps>(
     }, []);
 
     useEffect(() => {
-        const requestedId = characterToEditId ?? activeCharacterIdProp;
+        const requestedId = (catalogEditRequest.current.dismissed ? null : characterToEditId)
+            ?? activeCharacterIdProp;
         if (!requestedId || !characters.some(c => c.id === requestedId)) return;
         if (activeCharacterIdProp) setActiveId(activeCharacterIdProp);
         setEditId(requestedId);
@@ -425,10 +433,14 @@ const CharacterManager = forwardRef<CharacterManagerRef, CharacterManagerProps>(
     }), [activeId, avatarWrite, drafts, userProfile]);
 
     const selectCharacter = async (char: CharacterRecord, importedMessage?: string) => {
+        const editRequest = catalogEditRequest.current;
         try {
             await onActivateCharacter(char.id);
             setActiveId(char.id);
-            setEditId(char.id);
+            if (catalogEditRequest.current === editRequest) {
+                editRequest.dismissed = true;
+                setEditId(char.id);
+            }
             setConfirmDeleteId(null);
             if (importedMessage) {
                 setImportFeedback({ kind: "success", message: importedMessage, dismissAfterMs: 3000 });

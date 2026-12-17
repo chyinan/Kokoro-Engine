@@ -206,17 +206,26 @@ describe("CharacterManager lifecycle and draft management", () => {
     expect(removeAvatar()).toBeUndefined();
   });
 
-  async function mountEditor(first = char1, activate?: (id: string) => Promise<void>, updateRuntime = vi.fn(async () => {})) {
+  async function mountEditor(
+    first = char1,
+    activate?: (id: string) => Promise<void>,
+    updateRuntime = vi.fn(async () => {}),
+    initialEditRequest: string | null = null,
+  ) {
     const ref = createRef<CharacterManagerRef>();
     const publish = vi.fn();
     let replaceCatalog!: (catalog: CharacterRecord[]) => void;
-    vi.mocked(listCharacters).mockResolvedValueOnce([first, char2]);
+    let editFromCatalog!: (id: string | null) => void;
+    const extraCharacters = initialEditRequest ? [char3] : [];
+    vi.mocked(listCharacters).mockResolvedValueOnce([first, char2, ...extraCharacters]);
     function Parent() {
       const [active, setActive] = useState(first.id);
-      const [characters, setCharacters] = useState([first, char2]);
+      const [characters, setCharacters] = useState([first, char2, ...extraCharacters]);
       replaceCatalog = setCharacters;
+      const [requested, setRequested] = useState(initialEditRequest);
+      editFromCatalog = setRequested;
       return createElement(CharacterManager, {
-        ref, characters, activeCharacterId: active,
+        ref, characters, activeCharacterId: active, characterToEditId: requested,
         onActivateCharacter: async id => { await activate?.(id); setActive(id); },
         onCharactersChanged: next => { publish(next); setCharacters(Array.from(next)); },
         onCharacterRuntimeChange: updateRuntime,
@@ -237,9 +246,57 @@ describe("CharacterManager lifecycle and draft management", () => {
       container.querySelectorAll<HTMLButtonElement>(".group.relative > button")[index].click();
     });
     const save = () => ref.current!.saveDraft();
-    const refresh = (first: CharacterRecord) => act(async () => replaceCatalog([first, char2]));
-    return { name, typeName, select, save, publish, refresh };
+    const refresh = (first: CharacterRecord) => act(async () => replaceCatalog([first, char2, ...extraCharacters]));
+    const request = (id: string | null) => act(async () => editFromCatalog(id));
+    return { name, typeName, select, save, publish, refresh, request };
   }
+
+  it("replaces a catalog edit target only once a Settings role selection succeeds", async () => {
+    const activate = vi.fn(async (_id: string) => {}).mockRejectedValueOnce(new Error("Activation failed"));
+    const { name, typeName, select, save, refresh } = await mountEditor(char1, activate, undefined, char2.id);
+    expect(name().value).toBe(char2.name); // catalog Edit opens a non-active role
+    await refresh({ ...char1, persona: "Background refresh" });
+    expect(name().value).toBe(char2.name);
+    await select(2);
+    expect(name().value).toBe(char2.name); // failed activation should not move the editor
+    await select(2);
+    expect(name().value).toBe(char3.name);
+    await refresh({ ...char1, persona: "Another refresh" });
+    expect(name().value).toBe(char3.name);
+
+    await typeName("Edited explicitly selected role");
+    await act(async () => { await save(); });
+    expect(mockUpdateCharacter).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      id: char3.id, name: "Edited explicitly selected role",
+    }));
+  });
+
+  it("stays on a role created in Settings after opening another role from the catalog", async () => {
+    const activate = vi.fn(async (_id: string) => {});
+    const { name, typeName, save } = await mountEditor(char1, activate, undefined, char2.id);
+    expect(name().value).toBe(char2.name);
+    const add = [...container.querySelectorAll("button")].find(button => button.textContent === "settings.persona.list.new")!;
+    expect(add).toBeDefined();
+    await act(async () => add.click());
+    expect(mockCreateCharacter).toHaveBeenCalledOnce();
+    expect(activate).toHaveBeenCalledExactlyOnceWith(mockCreateCharacter.mock.calls[0][0].id);
+    expect(name().value).toBe("New Character");
+    await typeName("Created and edited");
+    await act(async () => { await save(); });
+    expect(name().value).toBe("Created and edited");
+  });
+
+  it("does not let an earlier pending activation consume a newer catalog edit target", async () => {
+    const activation = deferred<void>();
+    const activate = vi.fn(() => activation.promise);
+    const { name, request, select } = await mountEditor(char1, activate, undefined, char2.id);
+    expect(name().value).toBe(char2.name);
+    await select(0); // IPC still pending
+    await request(char3.id);
+    expect(name().value).toBe(char3.name);
+    await act(async () => activation.resolve());
+    expect(name().value).toBe(char3.name);
+  });
 
   async function importCard() {
     const json = JSON.stringify({ name: "Test Card", description: "A test character" });
