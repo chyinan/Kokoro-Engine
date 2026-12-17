@@ -5,11 +5,14 @@
   "type": "module",
   "scripts": {
     "postinstall": "node scripts/prune-target.mjs --setup-hooks --safe",
-    "predev": "node scripts/prune-target.mjs --auto",
+    "predev": "node scripts/prune-target.mjs --auto && node scripts/prepare-cubism-core.mjs",
+    "prepare:core": "node scripts/prepare-cubism-core.mjs",
+    "install:alignment": "node scripts/install-speech-alignment.mjs",
     "dev": "vite",
     "pretauri": "node scripts/prune-target.mjs --auto",
     "tauri:dev": "node scripts/prune-target.mjs --auto && node scripts/tauri.mjs dev",
     "build": "tsc && vite build",
+    "build:steam": "npm run tauri build -- --features steam --no-bundle --config src-tauri/tauri.steam.conf.json && node scripts/package-steam-windows.mjs",
     "preview": "vite preview",
     "test": "vitest run",
     "generate:ipc": "cargo run --locked --manifest-path src-tauri/Cargo.toml --example export-ipc --",
@@ -22,6 +25,15 @@
     "tauri": "node scripts/tauri.mjs"
   },
   "dependencies": {
+    "@met4citizen/headaudio": "1.1.0",
+    "@pixi/app": "6.5.10",
+    "@pixi/core": "6.5.10",
+    "@pixi/interaction": "6.5.10",
+    "@pixi/math": "6.5.10",
+    "@pixi/polyfill": "6.5.10",
+    "@pixi/ticker": "6.5.10",
+    "@pixi/utils": "6.5.10",
+    "@pixiv/three-vrm": "^3.6.1",
     "@radix-ui/react-slot": "^1.2.4",
     "@tauri-apps/api": "^2",
     "@tauri-apps/plugin-dialog": "^2.6.0",
@@ -41,7 +53,8 @@
     "react-dom": "^19.1.0",
     "react-i18next": "^16.6.2",
     "tailwind-merge": "^3.5.0",
-    "tailwindcss-animate": "^1.0.7"
+    "tailwindcss-animate": "^1.0.7",
+    "three": "^0.187.0"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.1.18",
@@ -49,6 +62,7 @@
     "@types/node": "^25.5.0",
     "@types/react": "^19.2.14",
     "@types/react-dom": "^19.1.6",
+    "@types/three": "^0.187.0",
     "@vitejs/plugin-react": "^4.7.0",
     "jsdom": "^24.1.3",
     "postcss": "^8.5.8",

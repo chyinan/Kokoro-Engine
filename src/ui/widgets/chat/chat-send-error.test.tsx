@@ -4,6 +4,8 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { chatApplication, emptyChatView } from "@/lib/chat/application";
+import { projectMessages } from "@/lib/chat/projection";
+import * as channel from "@/lib/distribution";
 import { deferred, turn } from "@/lib/chat/__tests__/harness";
 import type { ChatRequest, ChatTurnSnapshot, ChatViewSnapshot } from "@/lib/kokoro-bridge";
 import ChatPanel from "../ChatPanel";
@@ -86,6 +88,54 @@ function failure(requestId: string, id: number, status: ChatTurnSnapshot["status
     },
   };
 }
+
+it("keeps an unreviewed Steam draft editable without echoing it or a rejected payload in chat", async () => {
+  const policy = vi.spyOn(channel, "distribution", "get").mockReturnValue({
+    ...channel.distribution, channel: "steam", restrictExplicitContent: true,
+  });
+  const pending = deferred<never>();
+  const h = setup(() => pending.promise);
+  try {
+    await h.mount();
+    await h.submit();
+    expect(projectMessages(chatApplication.getSnapshot())).toEqual([]);
+    await act(async () => pending.reject({ code: "ContentBlocked", message: "private draft" }));
+    expect(h.alerts()).toEqual(["chat.errors.content_blocked"]);
+    expect(h.container.querySelector("textarea")!.value).toBe("Question");
+    expect(h.container.textContent).not.toContain("private draft");
+    expect(h.sendButton().disabled).toBe(false);
+    expect(h.container.querySelector('[title="chat.actions.retry"]')).toBeNull();
+  } finally {
+    pending.reject(new Error("test cleanup"));
+    await h.close();
+    policy.mockRestore();
+  }
+});
+
+it.each(["image_moderation_unavailable", "text_moderation_unavailable"])("shows Steam %s on a recovered turn without replay, save retry or partial output", async code => {
+  const policy = vi.spyOn(channel, "distribution", "get").mockReturnValue({
+    ...channel.distribution, channel: "steam", restrictExplicitContent: true,
+  });
+  const h = setup(async () => {});
+  const failed = {
+    ...turn(`blocked-reply-${code}`, ++revision, "error"), user_message_id: 1, persistence_retryable: true,
+    error_code: "CONTENT_BLOCKED", error: code, text: "private answer",
+  };
+  h.show({ ...h.initial, revision, history_revision: revision, turns: [failed],
+    messages: [{ id: 1, role: "user", content: "Saved question", created_at: "now", metadata: null }],
+  });
+  try {
+    await h.mount();
+    expect(h.container.textContent).toContain("Saved question");
+    expect(h.alerts()).toEqual([`chat.errors.${code}`]);
+    expect(h.container.textContent).not.toContain("private answer");
+    expect(h.container.textContent).not.toContain("chat.retry_save");
+    expect(h.container.querySelector('[title="chat.actions.retry"]')).toBeNull();
+  } finally {
+    await h.close();
+    policy.mockRestore();
+  }
+});
 
 it.each([false, true])("shows a direct send failure during a pending history read (intervening stale view: %s)", async staleFirst => {
   const pending = deferred<ChatViewSnapshot>();
@@ -284,6 +334,66 @@ describe("attachment upload feedback", () => {
       expect(h.busy()).toBe(false);
       expect(h.alerts()).toHaveLength(1);
       expect(h.pending()).toEqual([image]);
+    } finally { await h.close(); }
+  });
+
+  it.each(["button", "enter"] as const)("waits for an attachment before sending via %s", async route => {
+    const h = await fixture();
+    const upload = deferred<string>();
+    h.uploadImage.mockReturnValueOnce(upload.promise);
+    const input = h.container.querySelector("textarea")!;
+    const writeDraft = (text: string) => act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(input, text);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const send = () => act(async () => {
+      if (route === "button") h.sendButton().click();
+      else input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    });
+    const sends = () => vi.mocked(invoke).mock.calls.filter(([command]) => command === "stream_chat");
+    try {
+      await h.upload("picker");
+      await writeDraft("Describe this");
+      await send();
+      expect(sends()).toHaveLength(0);
+      expect(h.sendButton().disabled).toBe(true);
+
+      await writeDraft("Describe this image");
+      await act(async () => upload.resolve(image));
+      expect(h.sendButton().disabled).toBe(false);
+      await send();
+      expect(sends()).toHaveLength(1);
+      expect(sends()[0][1]).toMatchObject({ request: { message: "Describe this image", images: [image] } });
+    } finally { await h.close(); }
+  });
+
+  it("does not block another character's send while an attachment is pending", async () => {
+    const h = await fixture();
+    const upload = deferred<string>();
+    h.uploadImage.mockReturnValueOnce(upload.promise);
+    try {
+      await h.upload("paste");
+      await h.change("character-b");
+      await h.submit();
+      const sent = vi.mocked(invoke).mock.calls.filter(([command]) => command === "stream_chat");
+      expect(sent).toHaveLength(1);
+      expect(sent[0][1]).toMatchObject({ request: { character_id: "character-b", images: undefined } });
+      await act(async () => upload.resolve(image));
+    } finally { await h.close(); }
+  });
+
+  it("allows text send if the pending attachment fails", async () => {
+    const h = await fixture();
+    const upload = deferred<string>();
+    h.uploadImage.mockReturnValueOnce(upload.promise);
+    try {
+      await h.upload("drop");
+      await act(async () => upload.reject(new Error("Attachment unavailable")));
+      expect(h.alerts()).toEqual(["Attachment unavailable"]);
+      await h.submit();
+      const sent = vi.mocked(invoke).mock.calls.filter(([command]) => command === "stream_chat");
+      expect(sent).toHaveLength(1);
+      expect(sent[0][1]).toMatchObject({ request: { message: "Question", images: undefined } });
     } finally { await h.close(); }
   });
 

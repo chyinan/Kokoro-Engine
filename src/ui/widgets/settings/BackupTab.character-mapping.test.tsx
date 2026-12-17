@@ -122,6 +122,35 @@ describe("backup preview ownership", () => {
   const pickAgain = () => act(async () => click(byText("button", "settings.backup.import_button")[0]));
   const confirm = () => byText("button", "settings.backup.confirm_import");
 
+  it("shows the scope of database replacement only while overwriting history", async () => {
+    await renderBackupTab();
+    const warning = "settings.backup.overwrite_history_warning";
+    expect(container.textContent).toContain(warning);
+    await act(async () => click(byText("button", "settings.backup.conflict_skip")[0]));
+    expect(container.textContent).not.toContain(warning);
+    await act(async () => click(byText("button", "settings.backup.conflict_overwrite")[0]));
+    await act(async () => click(byText("label", "settings.backup.option_database")[0].querySelector("input")!));
+    expect(container.textContent).not.toContain(warning);
+    expect(importData).not.toHaveBeenCalled();
+  });
+
+  it("keeps typed retention days inside the range offered by the settings panel", async () => {
+    await renderBackupTab();
+    const change = vi.fn();
+    await act(async () => root.render(<BackupTab
+      autoBackupConfig={{ enabled: true, backup_dir: "backups", auto_cleanup: true, interval_days: 1, keep_days: 30 }}
+      onAutoBackupConfigChange={change}
+    />));
+    const days = container.querySelector<HTMLInputElement>('input[type="number"][max="365"]')!;
+    for (const [input, expected] of [["1000000000", 365], ["0", 1], ["45", 45]] as const) {
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(days, input);
+        days.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      expect(change).toHaveBeenLastCalledWith(expect.objectContaining({ keep_days: expected }));
+    }
+  });
+
   it("keeps the latest preview and its import options paired with the chosen file", async () => {
     let finish!: (preview: ImportPreview) => void;
     vi.mocked(open).mockResolvedValueOnce("first.kokoro").mockResolvedValueOnce("second.kokoro");
@@ -152,6 +181,50 @@ describe("backup preview ownership", () => {
     expect(confirm()).toHaveLength(0);
     await act(async () => finish());
     expect(confirm()).toHaveLength(1);
+    expect(byText("button", "settings.backup.character_target_new")).toHaveLength(2);
+  });
+
+  it("does not treat a failed character lookup as an empty local library", async () => {
+    vi.mocked(listCharacters).mockRejectedValueOnce(new Error("Local characters unavailable"));
+    await renderBackupTab();
+    expect(container.textContent).toContain("Local characters unavailable");
+    expect(confirm()).toHaveLength(0);
+    expect(importData).not.toHaveBeenCalled();
+
+    await pickAgain();
+    expect(container.textContent).not.toContain("Local characters unavailable");
+    expect(confirm()).toHaveLength(1);
+    expect(byText("button", "settings.backup.character_target_merge:Kokoro")).toHaveLength(1);
+    await act(async () => click(confirm()[0]));
+    expect(importData).toHaveBeenCalledExactlyOnceWith("/tmp/backup.kokoro", expect.objectContaining({
+      character_merges: [{ imported_id: "remote-kokoro", target_id: "local-kokoro" }],
+    }));
+  });
+
+  it("keeps an older mapping error out of a newer backup that needs no mapping", async () => {
+    let fail!: (error: Error) => void;
+    vi.mocked(listCharacters).mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }));
+    vi.mocked(open).mockResolvedValueOnce("first.kokoro").mockResolvedValueOnce("settings.kokoro");
+    vi.mocked(previewImport).mockResolvedValueOnce(previewWithCharacters).mockResolvedValueOnce({
+      ...previewWithCharacters,
+      has_database: false,
+      has_configs: true,
+      config_files: ["pet_config.json"],
+      characters: [],
+    });
+
+    await renderBackupTab();
+    const lookups = vi.mocked(listCharacters).mock.calls.length;
+    expect(confirm()).toHaveLength(0);
+    await pickAgain();
+    await act(async () => fail(new Error("Old local characters unavailable")));
+    expect(container.textContent).not.toContain("Old local characters unavailable");
+    expect(vi.mocked(listCharacters)).toHaveBeenCalledTimes(lookups);
+    expect(confirm()).toHaveLength(1);
+    await act(async () => click(confirm()[0]));
+    expect(importData).toHaveBeenCalledExactlyOnceWith("settings.kokoro", expect.objectContaining({
+      import_database: false, import_configs: true, character_merges: [],
+    }));
   });
 
   it("cannot replace a newer mapping with an earlier character lookup", async () => {
@@ -220,6 +293,41 @@ describe("backup preview ownership", () => {
 });
 
 describe("backup character mapping UI", () => {
+  it.each(["skip", "overwrite"])("restores the original instance on reimport with %s", async strategy => {
+    vi.mocked(previewImport).mockResolvedValueOnce({
+      ...previewWithCharacters,
+      characters: [{ id: "local-kokoro", name: "Kokoro", memory_count: 3, conversation_count: 1 }],
+    });
+    await renderBackupTab();
+    expect(byText("button", "Kokoro")[0]?.textContent).toBe("Kokoro");
+    expect(importData).not.toHaveBeenCalled();
+    await act(async () => click(byText("button", "settings.backup.conflict_" + strategy)[0]));
+    await act(async () => click(byText("button", "settings.backup.confirm_import")[0]));
+    expect(importData).toHaveBeenCalledExactlyOnceWith("/tmp/backup.kokoro", expect.objectContaining({
+      conflict_strategy: strategy, character_merges: [], ignored_characters: [],
+    }));
+  });
+
+  it("lets the user override same-ID matches before confirming", async () => {
+    vi.mocked(previewImport).mockResolvedValueOnce({
+      ...previewWithCharacters,
+      characters: [
+        { id: "local-kokoro", name: "Former name", memory_count: 3, conversation_count: 1 },
+        { id: "local-alice", name: "Alice", memory_count: 1, conversation_count: 1 },
+      ],
+    });
+    await renderBackupTab();
+    await openSelect("Alice");
+    await chooseOption("settings.backup.character_target_ignore");
+    await openSelect("Kokoro");
+    await chooseOption("settings.backup.character_target_merge:Alice");
+    await act(async () => click(byText("button", "settings.backup.confirm_import")[0]));
+    expect(vi.mocked(importData).mock.calls[0][1]).toMatchObject({
+      character_merges: [{ imported_id: "local-kokoro", target_id: "local-alice" }],
+      ignored_characters: ["local-alice"],
+    });
+  });
+
   it("renders the shared dropdown instead of a native select", async () => {
     await renderBackupTab();
 

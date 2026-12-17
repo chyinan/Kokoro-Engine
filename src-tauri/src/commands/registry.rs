@@ -26,7 +26,7 @@ use sqlx::SqlitePool;
 use std::fs;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
-use tauri::{command, AppHandle, Manager, State};
+use tauri::{command, AppHandle, State};
 use uuid::Uuid;
 
 const MAX_REGISTRY_INDEX_BYTES: u64 = 4 * 1024 * 1024;
@@ -54,15 +54,9 @@ pub(crate) fn engine_version() -> Version {
     Version::parse(env!("CARGO_PKG_VERSION")).unwrap_or_else(|_| Version::new(0, 3, 1))
 }
 
-fn app_data_dir(app: &AppHandle) -> Result<PathBuf, KokoroError> {
-    app.path()
-        .app_data_dir()
-        .map_err(|error| KokoroError::Io(format!("failed to resolve app data directory: {error}")))
-}
-
-fn catalog_for_app(app: &AppHandle) -> Result<CharacterCatalog, KokoroError> {
+fn catalog_for_app() -> Result<CharacterCatalog, KokoroError> {
     Ok(CharacterCatalog::new(
-        app_data_dir(app)?.join("characters"),
+        crate::utils::paths::try_app_data_dir()?.join("characters"),
         engine_version(),
     ))
 }
@@ -333,8 +327,7 @@ pub async fn list_registry_entries(
     registry_url: Option<String>,
 ) -> Result<Response<RegistryIndex>, KokoroError> {
     let source_url = normalize_registry_url(registry_url)?;
-    fetch_index(&source_url).await
-        .map(Response)
+    fetch_index(&source_url).await.map(Response)
 }
 
 #[command]
@@ -365,11 +358,7 @@ pub async fn install_character_from_registry(
     let bytes = fetch_bytes(&entry.download_url).await?;
     let verified =
         verify_registry_entry_archive(&bytes, &entry, &engine_version()).map_err(client_error)?;
-    install_verified_package(
-        &app,
-        verified,
-        trust_for_registry_entry(&source_url, &entry),
-    )
+    install_verified_package(verified, trust_for_registry_entry(&source_url, &entry))
 }
 
 #[command]
@@ -382,20 +371,20 @@ pub async fn install_character_from_url(
     let bytes = fetch_bytes(&url).await?;
     let verified =
         verify_character_archive(&bytes, None, &engine_version()).map_err(client_error)?;
-    install_verified_package(&app, verified, InstallTrust::Community)
+    install_verified_package(verified, InstallTrust::Community)
 }
 
 fn install_verified_package(
-    app: &AppHandle,
     verified: crate::registry::client::VerifiedCharacterPackage,
     trust: InstallTrust,
 ) -> Result<InstalledCharacterPackage, KokoroError> {
+    check_package_model_policy(&verified)?;
     let temporary = persist_download_temp(&verified.bytes)?;
     let result = (|| {
         let bytes = fs::read(&temporary)
             .map_err(|error| KokoroError::Io(format!("failed to read staged archive: {error}")))?;
         let _revalidated = revalidate_staged_character_bytes(&verified, &bytes, &engine_version())?;
-        let catalog = catalog_for_app(app)?;
+        let catalog = catalog_for_app()?;
         let entry = catalog.install_zip(Cursor::new(bytes)).map_err(|error| {
             KokoroError::Validation(format!("failed to install character package: {error}"))
         })?;
@@ -403,6 +392,36 @@ fn install_verified_package(
     })();
     let _ = fs::remove_file(&temporary);
     result
+}
+
+// This restriction belongs to new registry and URL installs. Restoring an old
+// backup still preserves its package data; activation controls its presentation.
+pub(super) fn check_package_model_policy(
+    verified: &crate::registry::client::VerifiedCharacterPackage,
+) -> Result<(), KokoroError> {
+    if crate::distribution::ALLOW_CUSTOM_LIVE2D {
+        return Ok(());
+    }
+    let manifest = &verified.manifest;
+    let archive = zip::ZipArchive::new(Cursor::new(&verified.bytes))?;
+    if manifest
+        .assets
+        .as_ref()
+        .is_some_and(|assets| assets.live2d_model.is_some())
+        || manifest
+            .runtime
+            .as_ref()
+            .is_some_and(|runtime| runtime.live2d_model.is_some())
+        || archive.file_names().any(|name| {
+            let name = name.to_ascii_lowercase();
+            name.ends_with(".model3.json") || name.ends_with(".moc3")
+        })
+    {
+        return Err(KokoroError::Validation(
+            "This edition requires character packages without custom Live2D models".into(),
+        ));
+    }
+    Ok(())
 }
 
 fn read_active_character_id(app_data: &Path) -> Option<String> {
@@ -488,7 +507,7 @@ pub async fn remove_character_package(
     orchestrator: State<'_, crate::ai::context::AIOrchestrator>,
 ) -> Result<CharacterPackageRemoval, KokoroError> {
     let _remove = crate::ipc::admit_operation(&app, "registry", "character-uninstall")?;
-    let app_data = app_data_dir(&app)?;
+    let app_data = crate::utils::paths::try_app_data_dir()?;
     let catalog = CharacterCatalog::new(app_data.join("characters"), engine_version());
     let active = read_active_character_id(&app_data);
     let is_active =

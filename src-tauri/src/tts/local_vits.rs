@@ -113,6 +113,7 @@ impl TtsProvider for LocalVITSProvider {
     }
 
     async fn synthesize(&self, text: &str, params: TtsParams) -> Result<Vec<u8>, TtsError> {
+        super::speech_alignment::prepare(text);
         let url = format!("{}/synthesize", self.endpoint);
         let body = VitsSynthRequest {
             text: text.to_string(),
@@ -143,6 +144,6 @@ impl TtsProvider for LocalVITSProvider {
             .bytes()
             .await
             .map_err(|e| TtsError::SynthesisFailed(format!("VITS bytes error: {}", e)))?;
-        Ok(bytes.to_vec())
+        Ok(super::speech_alignment::align(text, bytes.to_vec()).await)
     }
 }

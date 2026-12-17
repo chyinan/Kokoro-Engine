@@ -1,3 +1,5 @@
+use crate::lifecycle::{TaskScope, WorkLease};
+use crate::moderation::{check_json, is_blocked, BLOCKED};
 use serde_json::Value as JsonValue;
 use std::sync::Arc;
 use tokio::sync::{mpsc, oneshot, OwnedSemaphorePermit, Semaphore};
@@ -104,6 +106,11 @@ impl ModScriptQueue {
         if self.stop.is_cancelled() {
             return Err("Script runtime disconnected".to_string());
         }
+        // Iframe actions reach QuickJS independently of the host's chat submission.
+        // Check that leg too, before a listener can read or relay the payload.
+        if is_blocked(event) || check_json(&payload).is_err() {
+            return Err(BLOCKED.to_owned());
+        }
         self.tx
             .send(ScriptCommand::DispatchEvent {
                 event: event.into(),
@@ -150,4 +157,35 @@ impl ModScriptQueue {
             .map_err(|_| "Script runtime disconnected".to_string())?
     }
 }
-use crate::lifecycle::{TaskScope, WorkLease};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn script_event_policy_covers_iframe_actions_and_releases_the_queue_slot() {
+        let (queue, mut rx) = ModScriptQueue::channel();
+        let event = "action:send_message";
+        let data = serde_json::json!({"message": "KOKORO_MODERATION_TEST_BLOCK"});
+        let result = queue.dispatch_event(event, data).await;
+        if cfg!(feature = "steam") {
+            assert_eq!(result.unwrap_err(), BLOCKED);
+            assert!(rx.try_recv().is_err());
+        } else {
+            result.unwrap();
+            assert!(matches!(
+                rx.try_recv(),
+                Ok(ScriptCommand::DispatchEvent { .. })
+            ));
+        }
+        assert_eq!(queue.available_event_slots(), SCRIPT_EVENT_CAPACITY);
+        queue
+            .dispatch_event(event, serde_json::json!({"message":"hello"}))
+            .await
+            .unwrap();
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(ScriptCommand::DispatchEvent { .. })
+        ));
+    }
+}

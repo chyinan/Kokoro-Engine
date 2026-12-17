@@ -18,6 +18,15 @@ const MAX_SPEECH_FRAMES = 125;
 type WakeWordTransport = "web" | "native";
 type DetectionMode = "wake_word" | "speech";
 
+// Tauri unlisten can reject asynchronously. Stopping the microphone must still proceed.
+async function releaseListener(unlisten: UnlistenFn) {
+    try {
+        await unlisten();
+    } catch (error) {
+        console.warn("[WakeWord] Failed to remove listener:", error);
+    }
+}
+
 export interface WakeWordOptions {
     wakeWord?: string;
     enabled: boolean;
@@ -75,13 +84,13 @@ export function useWakeWord({ wakeWord = "", enabled, mode = "wake_word", sessio
         if (context) await context.close();
     }, []);
 
-    const cleanupNativeCapture = useCallback(async () => {
+    const cleanupNativeCapture = useCallback(() => {
         if (nativeDetectedUnlisten.current) {
-            nativeDetectedUnlisten.current();
+            void releaseListener(nativeDetectedUnlisten.current);
             nativeDetectedUnlisten.current = null;
         }
         if (nativeErrorUnlisten.current) {
-            nativeErrorUnlisten.current();
+            void releaseListener(nativeErrorUnlisten.current);
             nativeErrorUnlisten.current = null;
         }
     }, []);
@@ -89,20 +98,13 @@ export function useWakeWord({ wakeWord = "", enabled, mode = "wake_word", sessio
     // A stale native start must always send a stop command.  The normal stop
     // path can legitimately return early after another cleanup cleared the
     // transport ref, while the Rust worker may still be finishing its start.
-    const forceStopNativeCapture = useCallback(async (owner = startOwnerRef.current) => {
+    const forceStopNativeCapture = useCallback(async (owner: number) => {
         try {
             await commands.stopNativeWakeWord(owner);
         } catch (error) {
             console.warn("[WakeWord] Failed to force-stop native wake word:", error);
-        } finally {
-            // An older stop must not clear listeners or transport state that a
-            // newer owner has already installed.
-            if (startOwnerRef.current === owner) {
-                await cleanupNativeCapture();
-                transportRef.current = null;
-            }
         }
-    }, [cleanupNativeCapture]);
+    }, []);
 
     const stop = useCallback(async () => {
         if (!isRunningRef.current && !transportRef.current) {
@@ -118,16 +120,16 @@ export function useWakeWord({ wakeWord = "", enabled, mode = "wake_word", sessio
         silenceFramesRef.current = 0;
         clipBufferRef.current = [];
 
-        if (transportRef.current === "native") {
+        // Release this session's listeners before a new start can replace them.
+        const transport = transportRef.current;
+        transportRef.current = null;
+        if (transport === "native") {
+            cleanupNativeCapture();
             await forceStopNativeCapture(owner);
         } else {
             await cleanupWebCapture();
         }
-
-        if (startOwnerRef.current === owner) {
-            transportRef.current = null;
-        }
-    }, [cleanupWebCapture, forceStopNativeCapture]);
+    }, [cleanupNativeCapture, cleanupWebCapture, forceStopNativeCapture]);
 
     const triggerWakeWordDetected = useCallback(async (text: string | undefined, owner: number) => {
         // Stopping capture doesn't replace the owner when listening is disabled
@@ -295,60 +297,39 @@ export function useWakeWord({ wakeWord = "", enabled, mode = "wake_word", sessio
         }
     }, [cleanupWebCapture, processFrame]);
 
-    const startNativeCapture = useCallback(async (owner: number) => {
-        const captureGeneration = captureGenerationRef.current;
+    const startNativeCapture = useCallback(async (owner: number, current: () => boolean) => {
         transportRef.current = "native";
-        let detectedUnlisten: UnlistenFn | null = null;
-        let errorUnlisten: UnlistenFn | null = null;
+        const active = () => current() && transportRef.current === "native";
         try {
-            detectedUnlisten = await events.sttWakeWordDetected.listen((event) => {
-                if (startOwnerRef.current !== owner) return;
+            const detectedUnlisten = await events.sttWakeWordDetected.listen((event) => {
+                if (!active()) return;
                 void triggerWakeWordDetected(event.payload, owner);
             });
-            if (startOwnerRef.current !== owner) {
-                detectedUnlisten();
+            if (!active()) {
+                void releaseListener(detectedUnlisten);
                 return;
             }
-            nativeDetectedUnlisten.current?.();
             nativeDetectedUnlisten.current = detectedUnlisten;
-            errorUnlisten = await events.sttWakeWordError.listen((event) => {
-                if (startOwnerRef.current !== owner) return;
+            const errorUnlisten = await events.sttWakeWordError.listen((event) => {
+                if (!active()) return;
                 console.warn("[WakeWord] Native wake word error:", event.payload);
             });
-            if (startOwnerRef.current !== owner) {
-                errorUnlisten();
-                // The current ref may already belong to a newer owner. Only
-                // remove the listener installed by this start attempt.
-                if (nativeDetectedUnlisten.current === detectedUnlisten) {
-                    nativeDetectedUnlisten.current();
-                    nativeDetectedUnlisten.current = null;
-                }
+            if (!active()) {
+                void releaseListener(errorUnlisten);
                 return;
             }
-            nativeErrorUnlisten.current?.();
             nativeErrorUnlisten.current = errorUnlisten;
             await commands.startNativeWakeWord(wakeWordRef.current, modeRef.current === "speech", owner);
             // The stop request may have won the race while the native start
             // command was in flight.  Compensate after the command returns so
             // a late Rust worker cannot keep recording after this start dies.
-            if (
-                captureGeneration !== captureGenerationRef.current
-                || startOwnerRef.current !== owner
-                || transportRef.current !== "native"
-            ) {
-                // Only stop this owner's worker. A newer start may already
-                // own the native stream and must not be interrupted here.
-                if (startOwnerRef.current === owner) {
-                    await forceStopNativeCapture(owner);
-                }
+            if (!active() && startOwnerRef.current === owner) {
+                await forceStopNativeCapture(owner);
             }
         } catch (error) {
             if (startOwnerRef.current === owner) {
-                await cleanupNativeCapture();
+                cleanupNativeCapture();
                 transportRef.current = null;
-            } else {
-                detectedUnlisten?.();
-                errorUnlisten?.();
             }
             throw error;
         }
@@ -360,12 +341,15 @@ export function useWakeWord({ wakeWord = "", enabled, mode = "wake_word", sessio
         const captureGeneration = captureGenerationRef.current;
         const owner = startOwnerRef.current + 1;
         startOwnerRef.current = owner;
+        // Stop invalidates the generation even if there is no replacement owner.
+        const current = () => enabledRef.current && startOwnerRef.current === owner
+            && captureGenerationRef.current === captureGeneration;
         try {
             if (isTauriEnvironment()) {
                 try {
-                    await startNativeCapture(owner);
+                    await startNativeCapture(owner, current);
                 } catch (error) {
-                    if (startOwnerRef.current !== owner) return;
+                    if (!current()) return;
                     console.warn("[WakeWord] Native wake word start failed, falling back to WebRTC:", error);
                     await startWebCapture();
                 }
@@ -373,29 +357,14 @@ export function useWakeWord({ wakeWord = "", enabled, mode = "wake_word", sessio
                 await startWebCapture();
             }
 
-            if (
-                captureGeneration !== captureGenerationRef.current
-                || startOwnerRef.current !== owner
-                || !enabledRef.current
-            ) {
-                // The native start request can complete after a concurrent
-                // stop. Send a compensating stop so the Rust worker cannot
-                // remain active after this stale start is discarded.
-                if (startOwnerRef.current === owner && isTauriEnvironment()) {
-                    await forceStopNativeCapture(owner);
-                } else if (startOwnerRef.current === owner) {
-                    await stop();
-                }
-                return;
-            }
-            isRunningRef.current = true;
+            if (current()) isRunningRef.current = true;
         } catch (error) {
             if (startOwnerRef.current === owner) {
                 transportRef.current = null;
             }
             console.error("[WakeWord] Failed to start microphone:", error);
         }
-    }, [forceStopNativeCapture, startNativeCapture, startWebCapture, stop]);
+    }, [startNativeCapture, startWebCapture]);
 
     useEffect(() => {
         startRef.current = start;

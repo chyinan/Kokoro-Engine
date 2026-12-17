@@ -13,6 +13,7 @@ pub(crate) mod wire;
 
 pub(crate) fn builder() -> Builder<Wry> {
     Builder::new()
+        .constant("DEFAULT_VRM_MODEL_ID", crate::vrm::DEFAULT_MODEL_ID)
         .commands(collect_commands![
             commands::system::get_engine_info,
             commands::system::check_latest_release,
@@ -65,6 +66,8 @@ pub(crate) fn builder() -> Builder<Wry> {
             commands::tts::list_openai_tts_models,
             commands::tts::get_tts_provider_status,
             commands::tts::clear_tts_cache,
+            commands::tts::get_alignment_status,
+            commands::tts::download_alignment_model,
             commands::tts::get_tts_config,
             commands::tts::save_tts_config,
             commands::tts::list_gpt_sovits_models,
@@ -88,6 +91,9 @@ pub(crate) fn builder() -> Builder<Wry> {
             commands::live2d::get_live2d_model_profile,
             commands::live2d::save_live2d_model_profile,
             commands::live2d::set_active_live2d_model,
+            commands::vrm::import_vrm_model,
+            commands::vrm::list_vrm_models,
+            commands::vrm::delete_vrm_model,
             commands::imagegen::generate_image,
             commands::imagegen::get_imagegen_config,
             commands::imagegen::save_imagegen_config,
@@ -250,6 +256,7 @@ fn registered_events() -> tauri_specta::Events {
         ImageGenDone,
         Live2dModelSelectionUpdated,
         Live2dProfileUpdated,
+        VrmModelImported,
         MemoryEmbeddingModelDownloadProgress,
         MemoryUpdated,
         MicVolumeEvent,

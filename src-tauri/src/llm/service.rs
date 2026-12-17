@@ -381,7 +381,13 @@ fn normalize_provider_selection(
     } else if let Some(resolved_id) = providers
         .iter()
         .find(|provider| provider.enabled)
-        .or_else(|| providers.first())
+        // A system selection is explicitly enabled below. Never turn an unrelated
+        // disabled provider into an explicit selection on the next restart.
+        .or_else(|| {
+            providers
+                .iter()
+                .find(|provider| system_provider.as_ref() == Some(&provider.id))
+        })
         .map(|provider| provider.id.clone())
     {
         *active_provider = resolved_id;
@@ -421,10 +427,12 @@ fn resolve_active_provider_id(config: &LlmConfig) -> Option<&str> {
         .any(|p| p.id == config.active_provider && p.enabled)
     {
         Some(config.active_provider.as_str())
-    } else if let Some(provider) = config.providers.iter().find(|p| p.enabled) {
-        Some(provider.id.as_str())
     } else {
-        config.providers.first().map(|p| p.id.as_str())
+        config
+            .providers
+            .iter()
+            .find(|p| p.enabled)
+            .map(|p| p.id.as_str())
     }
 }
 
@@ -763,6 +771,25 @@ mod tests {
         assert_eq!(persisted_config.active_provider, "enabled-provider");
 
         let _ = std::fs::remove_file(config_path);
+    }
+
+    #[tokio::test]
+    async fn a_missing_selection_does_not_activate_disabled_providers_on_restart() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("llm_config.json");
+        let mut config = test_config_with_named_providers();
+        config.active_provider = "deleted".into();
+        config.system_provider = None;
+        for provider in &mut config.providers {
+            provider.enabled = false;
+        }
+        let service = LlmService::from_config(test_config_with_named_providers(), path.clone());
+        service.update_config(config.clone()).await.unwrap();
+        let saved = crate::llm::llm_config::load_config(&path);
+        assert_eq!(saved, config);
+        let restarted = LlmService::from_config(saved, path);
+        assert_eq!(restarted.config().await, config);
+        assert!(restarted.try_provider().await.is_err());
     }
 
     #[tokio::test]

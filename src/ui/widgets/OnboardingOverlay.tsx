@@ -2,6 +2,8 @@
 
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { moderationCode, moderationMessage } from "@/lib/moderation";
+import { connectionHint } from "@/features/onboarding/connection-feedback";
 import { Check, ChevronRight, Languages, Loader2, MessageCircle, RotateCcw, Sparkles, X } from "lucide-react";
 
 import {
@@ -28,12 +30,9 @@ export type OnboardingOverlayProps = Readonly<{
   providerSetup: ProviderSetup;
   connectionResult: LlmConnectionTestResult | null;
   isTestingConnection: boolean;
-  isSubmittingChat: boolean;
-  discoveredModels?: ReadonlyArray<string>;
-  isDiscoveringModels?: boolean;
-  onDiscoverModels?: () => Promise<void> | void;
   isSavingProvider?: boolean;
-  providerError?: string | null;
+  isSubmittingChat: boolean;
+  onDiscoverModels?: () => Promise<readonly string[]>;
   characterError?: string | null;
   onEvent: (event: OnboardingFlowEvent) => void;
   onLanguageSelect: (language: OnboardingLanguageCode) => void;
@@ -41,6 +40,7 @@ export type OnboardingOverlayProps = Readonly<{
   onProviderChange: (setup: ProviderSetup) => void;
   onProviderSave?: () => Promise<void> | void;
   onTestConnection: () => Promise<void> | void;
+  onInstallMemoryModel?: () => void;
   onChatSubmit: (message: string) => Promise<string>;
   onFirstReplySucceeded: (reply: string) => void;
   onDismiss: () => void;
@@ -80,8 +80,6 @@ export default function OnboardingOverlay(props: OnboardingOverlayProps) {
   const { t } = useTranslation();
   const [chatMessage, setChatMessage] = useState("");
   const [chatError, setChatError] = useState<string | null>(null);
-  const [providerError, setProviderError] = useState<string | null>(props.providerError ?? null);
-  const [isSavingProvider, setIsSavingProvider] = useState(false);
   const [characterError, setCharacterError] = useState<string | null>(props.characterError ?? null);
   const [characterRetryId, setCharacterRetryId] = useState<string | null>(null);
   const [isSelectingCharacter, setIsSelectingCharacter] = useState(false);
@@ -101,25 +99,6 @@ export default function OnboardingOverlay(props: OnboardingOverlayProps) {
     }
   };
 
-  const saveProvider = async (): Promise<void> => {
-    if (!props.onProviderSave) return;
-    setProviderError(null);
-    setIsSavingProvider(true);
-    try {
-      await props.onProviderSave();
-    } catch {
-      setProviderError(t("onboarding.workflow.errors.provider_save", {
-        defaultValue: "We couldn't save this provider. Check the endpoint, model, and key, then retry.",
-      }));
-    } finally {
-      setIsSavingProvider(false);
-    }
-  };
-
-  useEffect(() => {
-    if (props.providerError !== undefined) setProviderError(props.providerError);
-  }, [props.providerError]);
-
   useEffect(() => {
     if (props.characterError !== undefined) setCharacterError(props.characterError);
   }, [props.characterError]);
@@ -129,6 +108,8 @@ export default function OnboardingOverlay(props: OnboardingOverlayProps) {
   const isDismissed = props.draft.dismissed;
   const activeStep = props.draft.step;
   const activeStepIndex = STEP_ORDER.indexOf(activeStep);
+  const chatFailure = chatError ?? props.draft.chat.error;
+  const blockedMessage = moderationMessage(chatFailure, t);
 
   const submitChat = async (): Promise<void> => {
     const message = chatMessage.trim();
@@ -139,10 +120,11 @@ export default function OnboardingOverlay(props: OnboardingOverlayProps) {
       if (reply.trim().length > 0) {
         props.onFirstReplySucceeded(reply);
       }
-    } catch {
-      const errorMessage = t("onboarding.workflow.errors.chat_failed", {
+    } catch (error) {
+      const hint = connectionHint(error);
+      const errorMessage = moderationCode(error) ?? (hint ? t(`connectionHelp.${hint}`) : t("onboarding.workflow.errors.chat_failed", {
         defaultValue: "We couldn't send that message. Check the provider connection and retry.",
-      });
+      }));
       setChatError(errorMessage);
       props.onEvent({ type: "chat-failed", error: errorMessage });
     }
@@ -150,7 +132,7 @@ export default function OnboardingOverlay(props: OnboardingOverlayProps) {
 
   return (
     <div className="pointer-events-none fixed inset-0 z-[140] flex items-center justify-center p-4">
-      <div className="pointer-events-auto w-full max-w-[520px] overflow-hidden rounded-3xl border border-[var(--color-border-accent)]/60 bg-[var(--color-bg-elevated)]/95 shadow-[0_24px_100px_rgba(0,0,0,0.6)] backdrop-blur-2xl">
+      <div className="pointer-events-auto w-full max-w-[520px] max-h-[calc(100dvh-2rem)] overflow-y-auto rounded-3xl border border-[var(--color-border-accent)]/60 bg-[var(--color-bg-elevated)]/95 shadow-[0_24px_100px_rgba(0,0,0,0.6)] backdrop-blur-2xl">
         <header className="flex items-start justify-between gap-4 border-b border-[var(--color-border)] px-6 py-5">
           <div>
             <div className="flex items-center gap-2 text-[10px] font-semibold uppercase tracking-[0.24em] text-[var(--color-accent)]">
@@ -201,7 +183,7 @@ export default function OnboardingOverlay(props: OnboardingOverlayProps) {
               <button type="button" onClick={props.onDismiss} className="rounded-xl border border-[var(--color-border)] px-4 py-2 text-xs font-semibold uppercase tracking-[0.14em] text-[var(--color-text-secondary)] transition hover:border-[var(--color-border-accent)]">
                 {t("onboarding.workflow.dismiss", { defaultValue: "Save and close" })}
               </button>
-              <button type="button" data-onboarding-action="resume" onClick={() => { props.onEvent({ type: "resume" }); props.onResume(); }} className="inline-flex items-center gap-2 rounded-xl bg-[var(--color-accent)] px-4 py-2 text-xs font-semibold uppercase tracking-[0.14em] text-black transition hover:bg-white">
+              <button type="button" data-onboarding-action="resume" disabled={props.isSavingProvider} onClick={() => { props.onEvent({ type: "resume" }); props.onResume(); }} className="inline-flex items-center gap-2 rounded-xl bg-[var(--color-accent)] px-4 py-2 text-xs font-semibold uppercase tracking-[0.14em] text-black transition hover:bg-white">
                 <RotateCcw size={13} aria-hidden="true" />
                 {t("onboarding.workflow.resume", { defaultValue: "Resume" })}
               </button>
@@ -266,24 +248,13 @@ export default function OnboardingOverlay(props: OnboardingOverlayProps) {
             )}
 
             {activeStep === "provider" && (
-              <div className="space-y-2">
-                <ProviderSetupStep
-                  setup={props.providerSetup}
-                  onChange={props.onProviderChange}
-                  discoveredModels={props.discoveredModels}
-                  isDiscovering={props.isDiscoveringModels}
-                  onDiscoverModels={props.onDiscoverModels}
-                  error={providerError}
-                  isSaving={props.isSavingProvider ?? isSavingProvider}
-                  onSave={props.onProviderSave ? saveProvider : undefined}
-                />
-                {providerError && (
-                  <button type="button" data-onboarding-action="retry-provider" onClick={() => void saveProvider()} disabled={props.isSavingProvider ?? isSavingProvider} className="inline-flex items-center gap-2 rounded-xl border border-[var(--color-border)] px-4 py-2 text-xs font-semibold uppercase tracking-[0.13em] text-[var(--color-text-secondary)] transition hover:border-[var(--color-border-accent)] disabled:opacity-50">
-                    <RotateCcw size={13} aria-hidden="true" />
-                    {t("onboarding.workflow.retry", { defaultValue: "Retry" })}
-                  </button>
-                )}
-              </div>
+              <ProviderSetupStep
+                setup={props.providerSetup}
+                isSaving={props.isSavingProvider}
+                onChange={props.onProviderChange}
+                onDiscoverModels={props.onDiscoverModels}
+                onSave={props.onProviderSave}
+              />
             )}
 
             {activeStep === "connection-test" && (
@@ -292,16 +263,19 @@ export default function OnboardingOverlay(props: OnboardingOverlayProps) {
                   <p className="text-sm font-semibold text-[var(--color-text-primary)]">{t("onboarding.workflow.connection_title", { defaultValue: "Check the connection" })}</p>
                   <p className="mt-1 text-xs leading-5 text-[var(--color-text-muted)]">{t("onboarding.workflow.connection_description", { defaultValue: "We will make one safe request to confirm your provider can answer." })}</p>
                 </div>
-                {(props.draft.connectionTest.error || props.connectionResult === null) && props.draft.connectionTest.error && (
+                <p className="break-all text-sm text-[var(--color-text-secondary)]">{props.providerSetup.providerType} · {props.providerSetup.model}</p>
+                {props.draft.connectionTest.error && (
                   <p role="alert" className="rounded-xl border border-red-300/30 bg-red-400/10 px-3 py-2 text-xs leading-5 text-red-200">{props.draft.connectionTest.error}</p>
                 )}
                 {props.connectionResult && <p role="status" className="flex items-center gap-2 rounded-xl border border-emerald-300/25 bg-emerald-400/10 px-3 py-2 text-xs text-emerald-200"><Check size={13} aria-hidden="true" />{t("onboarding.workflow.connection_success", { defaultValue: "Connection looks good." })}</p>}
                 <div className="flex flex-wrap justify-end gap-2">
-                  {props.draft.connectionTest.status === "error" && <button type="button" data-onboarding-action="retry" onClick={() => props.onEvent({ type: "retry" })} className="inline-flex items-center gap-2 rounded-xl border border-[var(--color-border)] px-4 py-2 text-xs font-semibold uppercase tracking-[0.13em] text-[var(--color-text-secondary)] transition hover:border-[var(--color-border-accent)]"><RotateCcw size={13} aria-hidden="true" />{t("onboarding.workflow.retry", { defaultValue: "Retry" })}</button>}
-                  {props.draft.connectionTest.status === "error" && <button type="button" data-onboarding-action="edit-provider" onClick={() => props.onEvent({ type: "edit-provider" })} className="inline-flex items-center gap-2 rounded-xl border border-[var(--color-border)] px-4 py-2 text-xs font-semibold uppercase tracking-[0.13em] text-[var(--color-text-secondary)] transition hover:border-[var(--color-border-accent)]">{t("onboarding.workflow.edit_provider", { defaultValue: "Edit provider" })}</button>}
-                  <button type="button" data-onboarding-action="test-connection" onClick={() => void props.onTestConnection()} disabled={props.isTestingConnection} className="inline-flex items-center gap-2 rounded-xl bg-[var(--color-accent)] px-4 py-2 text-xs font-semibold uppercase tracking-[0.13em] text-black transition hover:bg-white disabled:cursor-wait disabled:opacity-60">
+                  {!props.isTestingConnection && <button type="button" data-onboarding-action="edit-provider" onClick={() => props.onEvent({ type: "edit-provider" })} className="inline-flex items-center gap-2 rounded-xl border border-[var(--color-border)] px-4 py-2 text-xs font-semibold uppercase tracking-[0.13em] text-[var(--color-text-secondary)] transition hover:border-[var(--color-border-accent)]">{t("onboarding.workflow.edit_provider", { defaultValue: "Edit provider" })}</button>}
+                  <button type="button" data-onboarding-action={props.draft.connectionTest.status === "error" ? "retry" : "test-connection"} onClick={() => {
+                    if (props.draft.connectionTest.status === "error") props.onEvent({ type: "retry" });
+                    void props.onTestConnection();
+                  }} disabled={props.isTestingConnection} className="inline-flex items-center gap-2 rounded-xl bg-[var(--color-accent)] px-4 py-2 text-xs font-semibold uppercase tracking-[0.13em] text-black transition hover:bg-white disabled:cursor-wait disabled:opacity-60">
                     {props.isTestingConnection ? <Loader2 size={13} className="animate-spin" aria-hidden="true" /> : <ChevronRight size={13} aria-hidden="true" />}
-                    {props.isTestingConnection ? t("onboarding.workflow.testing", { defaultValue: "Testing" }) : t("onboarding.workflow.test_connection", { defaultValue: "Test connection" })}
+                    {props.isTestingConnection ? t("onboarding.workflow.testing", { defaultValue: "Testing" }) : props.draft.connectionTest.status === "error" ? t("onboarding.workflow.retry") : t("onboarding.workflow.test_connection", { defaultValue: "Test connection" })}
                   </button>
                 </div>
               </div>
@@ -330,13 +304,18 @@ export default function OnboardingOverlay(props: OnboardingOverlayProps) {
                     {t("onboarding.workflow.send", { defaultValue: "Send" })}
                   </button>
                 </div>
-                {(chatError || props.draft.chat.error) && (
+                {props.onInstallMemoryModel && <button type="button" data-onboarding-action="memory-model" onClick={props.onInstallMemoryModel}
+                  className="text-xs text-[var(--color-text-muted)] hover:underline">{t("connectionHelp.memory")}</button>}
+                {chatFailure && (
                   <div className="space-y-2">
-                    <p role="alert" className="rounded-xl border border-red-300/30 bg-red-400/10 px-3 py-2 text-xs leading-5 text-red-200">{chatError ?? props.draft.chat.error}</p>
-                    <button type="button" data-onboarding-action="retry-chat" onClick={() => void submitChat()} disabled={props.isSubmittingChat || chatMessage.trim().length === 0} className="inline-flex items-center gap-2 rounded-xl border border-[var(--color-border)] px-4 py-2 text-xs font-semibold uppercase tracking-[0.13em] text-[var(--color-text-secondary)] transition hover:border-[var(--color-border-accent)] disabled:opacity-50">
+                    <p role="alert" className="rounded-xl border border-red-300/30 bg-red-400/10 px-3 py-2 text-xs leading-5 text-red-200">{blockedMessage ?? chatFailure}</p>
+                    {!blockedMessage && <button type="button" disabled={props.isSubmittingChat}
+                      onClick={() => { setChatError(null); props.onEvent({ type: "edit-provider" }); }}
+                      className="mr-3 text-xs underline">{t("onboarding.workflow.edit_provider")}</button>}
+                    {!blockedMessage && <button type="button" data-onboarding-action="retry-chat" onClick={() => void submitChat()} disabled={props.isSubmittingChat || chatMessage.trim().length === 0} className="inline-flex items-center gap-2 rounded-xl border border-[var(--color-border)] px-4 py-2 text-xs font-semibold uppercase tracking-[0.13em] text-[var(--color-text-secondary)] transition hover:border-[var(--color-border-accent)] disabled:opacity-50">
                       <RotateCcw size={13} aria-hidden="true" />
                       {t("onboarding.workflow.retry", { defaultValue: "Retry" })}
-                    </button>
+                    </button>}
                   </div>
                 )}
               </div>

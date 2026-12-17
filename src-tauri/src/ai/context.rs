@@ -1,34 +1,36 @@
-// pattern: Mixed (needs refactoring)
-
+//! Character runtime state, desktop selection and memory scheduling.
+mod admission;
 pub(crate) mod history;
+mod message_store;
+mod prompt;
 
 use crate::ai::database_migrations;
-use crate::ai::memory::{MemoryManager, MemoryRetrievalMode, MemorySearchResult};
-use crate::ai::router::{ModelRouter, ModelType};
-use crate::characters::activation::BackendRuntimeSnapshot;
+use crate::ai::memory::MemoryManager;
+use crate::ai::router::ModelRouter;
 use crate::chat::external_memory::ExternalMemory;
-use crate::chat::persistence::{
-    self, ConversationTarget, ExternalReplies, MessageWrite, SavedMessage,
-};
-use crate::error::KokoroError;
-use crate::live2d::Live2dCueMap;
+use crate::chat::persistence::{ConversationTarget, ExternalReplies};
 use crate::llm::messages::user_text_message;
 use crate::llm::provider::LlmProvider;
+pub use admission::{
+    ActivationGate, ActivationLockGuard, ActiveChatTurnContext, ChatTurnExecutionGuard,
+    ChatTurnGuard,
+};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
-use sqlx::{Row, SqlitePool};
+use sqlx::SqlitePool;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
+use tokio::sync::{Mutex, OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock};
 
 const CONVERSATION_SUMMARY_PROVIDER_TIMEOUT_SECS: u64 = 120;
+const MAX_MEMORY_EVENT_COOLDOWNS: usize = 2048;
 pub(crate) const DEFAULT_CHARACTER_ID: &str = "default";
 const DEFAULT_CHARACTER_NAME: &str = "Kokoro";
 const DEFAULT_USER_NAME: &str = "User";
 const DEFAULT_SYSTEM_PROMPT: &str = "You are a helpful assistant.";
-use tokio::sync::{Mutex, OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock};
 
 static DATABASE_OPERATION_GATE: OnceLock<Arc<RwLock<()>>> = OnceLock::new();
 static DATABASE_OPERATION_GENERATION: AtomicU64 = AtomicU64::new(0);
@@ -90,12 +92,6 @@ pub struct Message {
     pub metadata: Option<serde_json::Value>,
 }
 
-#[derive(Clone, Copy)]
-enum ChatMessageOrigin {
-    Desktop,
-    External,
-}
-
 fn is_external_chat_message(message: &Message) -> bool {
     // Keep the in-memory and SQL predicates aligned: main's legacy user save
     // IDs, original PR2 source tags, and the shared owner's fingerprint all
@@ -133,6 +129,8 @@ pub fn is_vision_context_message(message: &Message) -> bool {
 pub fn is_memory_candidate_message(message: &Message) -> bool {
     !is_vision_context_message(message)
         && !is_unfinished_draft(message)
+        && !crate::moderation::is_blocked(&message.role)
+        && !crate::moderation::is_blocked(&message.content)
         && message
             .metadata
             .as_ref()
@@ -145,8 +143,22 @@ pub fn is_summary_candidate_message(message: &Message) -> bool {
     is_memory_candidate_message(message)
 }
 
-fn latest_vision_context_index(messages: &[Message]) -> Option<usize> {
-    messages.iter().rposition(is_vision_context_message)
+/// Keep independent turns separate for policy checks. Joining them first can
+/// turn a factual question and an unrelated writing request into one request.
+pub(crate) fn memory_transcript<'a>(
+    candidates: impl IntoIterator<Item = &'a Message>,
+    target_language: Option<&str>,
+) -> Option<String> {
+    if target_language.is_some_and(crate::moderation::is_blocked) {
+        return None;
+    }
+    Some(
+        candidates
+            .into_iter()
+            .map(|message| format!("{}: {}", message.role, message.content))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
 }
 
 fn is_unfinished_draft(message: &Message) -> bool {
@@ -169,10 +181,29 @@ fn should_include_message_for_llm_history(
         .and_then(|value| value.as_str());
 
     if is_unfinished_draft(message)
+        || crate::moderation::is_blocked(&message.content)
         || matches!(
             technical_type,
             Some("translation_instruction") | Some("invalid_failure_event")
         )
+    {
+        return false;
+    }
+
+    // These fields also leave the app via history_message_to_llm_chat_message.
+    if crate::distribution::RESTRICT_EXPLICIT_CONTENT
+        && matches!(message.role.as_str(), "assistant" | "tool")
+        && message.metadata.as_ref().is_some_and(|metadata| {
+            [
+                "tool_calls",
+                "tool_call_id",
+                "reasoning_content",
+                "provider_data",
+            ]
+            .iter()
+            .filter_map(|key| metadata.get(*key))
+            .any(|field| crate::moderation::check_json(field).is_err())
+        })
     {
         return false;
     }
@@ -199,12 +230,12 @@ pub const DEFAULT_MAX_MESSAGE_CHARS: usize = 2000;
 const TRUNCATION_MARKER: &str = "…[truncated]";
 
 pub fn truncate_message_content(content: String, max_chars: usize) -> String {
-    if content.chars().count() > max_chars {
-        let truncated: String = content.chars().take(max_chars).collect();
-        format!("{truncated}{TRUNCATION_MARKER}")
-    } else {
-        content
+    if content.len() > max_chars {
+        if let Some((end, _)) = content.char_indices().nth(max_chars) {
+            return format!("{}{TRUNCATION_MARKER}", &content[..end]);
+        }
     }
+    content
 }
 
 pub trait IntoHistoryMessage {
@@ -245,36 +276,26 @@ where
     I: IntoIterator<Item = T>,
     T: IntoHistoryMessage,
 {
-    let items: Vec<_> = items.into_iter().collect();
-    let start = items.len().saturating_sub(MAX_IN_MEMORY_HISTORY_MESSAGES);
-    history.clear();
-    for item in items.into_iter().skip(start) {
-        history.push_back(item.into_history_message(max_chars));
+    // Keep only the tail even for streaming iterators. Parse metadata and
+    // truncate text only for messages that actually enter the window.
+    let mut tail = VecDeque::with_capacity(MAX_IN_MEMORY_HISTORY_MESSAGES);
+    for item in items {
+        if tail.len() == MAX_IN_MEMORY_HISTORY_MESSAGES {
+            tail.pop_front();
+        }
+        tail.push_back(item);
     }
+    history.clear();
+    history.extend(
+        tail.into_iter()
+            .map(|item| item.into_history_message(max_chars)),
+    );
     history.len()
 }
 
 fn normalized_language_name(language: &str) -> Option<&str> {
     let trimmed = language.trim();
     (!trimmed.is_empty()).then_some(trimmed)
-}
-
-fn memory_write_language_instruction(response_language: &str) -> Option<String> {
-    let language = normalized_language_name(response_language)?;
-    Some(format!(
-        "When writing or updating memory entries, write the stored memory text in {language}. \
-         This includes the fact argument for store_memory. If the source text uses another language, \
-         translate or summarize it into {language}; preserve proper nouns, code identifiers, \
-         product names, and exact quoted phrases only when necessary."
-    ))
-}
-
-/// Preserves keyword/BM25 snippets when semantic retrieval is unavailable.
-fn memory_context_for_prompt(result: MemorySearchResult) -> (Vec<MemorySnippet>, Option<String>) {
-    let warning = (result.mode == MemoryRetrievalMode::Unavailable).then(|| {
-        "memory semantic retrieval unavailable; keyword results still included".to_string()
-    });
-    (result.snippets, warning)
 }
 
 fn build_conversation_summary_prompt(transcript: &str, target_language: &str) -> String {
@@ -292,196 +313,6 @@ fn build_conversation_summary_prompt(transcript: &str, target_language: &str) ->
          Output only the summary, no preamble.\n\n{}",
         transcript
     )
-}
-
-#[derive(Debug)]
-pub struct ActivationGate {
-    lock: Arc<tokio::sync::RwLock<()>>,
-    activating: Arc<AtomicBool>,
-}
-
-impl Default for ActivationGate {
-    fn default() -> Self {
-        Self {
-            lock: Arc::new(tokio::sync::RwLock::new(())),
-            activating: Arc::new(AtomicBool::new(false)),
-        }
-    }
-}
-
-pub struct ActivationLockGuard {
-    _write_guard: tokio::sync::OwnedRwLockWriteGuard<()>,
-    activating: Arc<AtomicBool>,
-    degraded: Option<Arc<Mutex<Option<String>>>>,
-    fail_closed: bool,
-    completed: bool,
-}
-
-impl ActivationLockGuard {
-    pub fn arm_mutation(&mut self) {
-        self.fail_closed = true;
-    }
-
-    pub fn mark_completed(&mut self) {
-        self.completed = true;
-    }
-
-    pub fn set_degraded_target(&mut self, degraded: Arc<Mutex<Option<String>>>) {
-        self.degraded = Some(degraded);
-    }
-}
-
-impl std::fmt::Debug for ActivationLockGuard {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ActivationLockGuard")
-            .field("activating", &self.activating.load(Ordering::SeqCst))
-            .field("fail_closed", &self.fail_closed)
-            .field("completed", &self.completed)
-            .finish()
-    }
-}
-
-impl Drop for ActivationLockGuard {
-    fn drop(&mut self) {
-        if self.completed || !self.fail_closed {
-            // Clean exit: either activation completed cleanly, or it exited early (e.g. character not found,
-            // stale token, db begin failure) before entering irreversible runtime mutation.
-            self.activating.store(false, Ordering::SeqCst);
-        } else {
-            // Guard dropped after entering irreversible mutation without being marked completed (e.g. cancelled in-flight / aborted / panic).
-            // 1. Keep activating = true to prevent new chat turns from entering an unverified/torn state.
-            // 2. Mark runtime degraded if degraded hook is available so prompt composition is also blocked.
-            if let Some(degraded) = &self.degraded {
-                if let Ok(mut lock) = degraded.try_lock() {
-                    if lock.is_none() {
-                        *lock = Some(
-                            "Character activation was interrupted before completion. Please re-activate or select a character."
-                                .to_string(),
-                        );
-                    }
-                }
-            }
-            tracing::warn!(
-                "ActivationLockGuard dropped without completion after mutation armed (in-flight cancellation); keeping activation gate closed and runtime degraded."
-            );
-        }
-    }
-}
-
-pub struct ChatTurnGuard {
-    _read_guard: tokio::sync::OwnedRwLockReadGuard<()>,
-    _database_operation_guard: Option<DatabaseOperationReadGuard>,
-}
-
-impl std::fmt::Debug for ChatTurnGuard {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ChatTurnGuard").finish()
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct ActiveChatTurnContext {
-    pub client_request_id: String,
-    pub started_at: Instant,
-}
-
-pub struct ChatTurnExecutionGuard {
-    guard: tokio::sync::OwnedMutexGuard<Option<ActiveChatTurnContext>>,
-}
-
-impl ChatTurnExecutionGuard {
-    pub fn context(&self) -> Option<&ActiveChatTurnContext> {
-        self.guard.as_ref()
-    }
-}
-
-impl Drop for ChatTurnExecutionGuard {
-    fn drop(&mut self) {
-        *self.guard = None;
-    }
-}
-
-impl std::fmt::Debug for ChatTurnExecutionGuard {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ChatTurnExecutionGuard")
-            .field("active", &*self.guard)
-            .finish()
-    }
-}
-
-struct ActivationReservation {
-    activating: Arc<AtomicBool>,
-    was_already_active: bool,
-    disarmed: bool,
-}
-
-impl ActivationReservation {
-    fn new(activating: Arc<AtomicBool>) -> Self {
-        let was_already_active = activating.swap(true, Ordering::SeqCst);
-        Self {
-            activating,
-            was_already_active,
-            disarmed: false,
-        }
-    }
-
-    fn disarm(mut self) {
-        self.disarmed = true;
-    }
-}
-
-impl Drop for ActivationReservation {
-    fn drop(&mut self) {
-        if !self.disarmed && !self.was_already_active {
-            self.activating.store(false, Ordering::SeqCst);
-        }
-    }
-}
-
-impl ActivationGate {
-    pub async fn acquire_activation_lock(&self) -> ActivationLockGuard {
-        let reservation = ActivationReservation::new(self.activating.clone());
-        let write_guard = self.lock.clone().write_owned().await;
-        reservation.disarm();
-        ActivationLockGuard {
-            _write_guard: write_guard,
-            activating: self.activating.clone(),
-            degraded: None,
-            fail_closed: false,
-            completed: false,
-        }
-    }
-
-    pub fn enter_chat_turn(&self) -> Result<ChatTurnGuard, String> {
-        if self.activating.load(Ordering::SeqCst) {
-            return Err(
-                "Character activation is in progress. Please retry after activation completes."
-                    .to_string(),
-            );
-        }
-        match self.lock.clone().try_read_owned() {
-            Ok(read_guard) => {
-                if self.activating.load(Ordering::SeqCst) {
-                    return Err(
-                        "Character activation is in progress. Please retry after activation completes."
-                            .to_string(),
-                    );
-                }
-                Ok(ChatTurnGuard {
-                    _read_guard: read_guard,
-                    _database_operation_guard: None,
-                })
-            }
-            Err(_) => Err(
-                "Character activation is in progress. Please retry after activation completes."
-                    .to_string(),
-            ),
-        }
-    }
-
-    pub fn is_activating(&self) -> bool {
-        self.activating.load(Ordering::SeqCst)
-    }
 }
 
 /// Desktop projection only. Execution reads SQLite with an explicit owner.
@@ -539,7 +370,7 @@ pub struct AIOrchestrator {
 
     // Autonomous Behavior Modules
     /// Whether proactive (idle auto-talk) messages are enabled.
-    pub proactive_enabled: Arc<std::sync::atomic::AtomicBool>,
+    pub proactive_enabled: Arc<AtomicBool>,
     /// Context management strategy: "window" | "summary"
     pub context_strategy: Arc<Mutex<String>>,
     /// Max characters per message before truncation
@@ -630,9 +461,9 @@ impl AIOrchestrator {
             jailbreak_prompt: Arc::new(Mutex::new(None)),
             character_name: Arc::new(Mutex::new(DEFAULT_CHARACTER_NAME.into())),
             user_name: Arc::new(Mutex::new(DEFAULT_USER_NAME.into())),
-            proactive_enabled: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            proactive_enabled: Arc::new(AtomicBool::new(true)),
             context_strategy: Arc::new(Mutex::new("window".to_string())),
-            max_message_chars: Arc::new(Mutex::new(2000)),
+            max_message_chars: Arc::new(Mutex::new(DEFAULT_MAX_MESSAGE_CHARS)),
             vision_context_history_mode: Arc::new(Mutex::new("latest".to_string())),
             runtime_degraded: Arc::new(Mutex::new(None)),
             activation_gate: Arc::new(ActivationGate::default()),
@@ -641,23 +472,17 @@ impl AIOrchestrator {
         })
     }
 
-    pub async fn acquire_activation_lock(&self) -> ActivationLockGuard {
-        let mut guard = self.activation_gate.acquire_activation_lock().await;
-        guard.set_degraded_target(self.runtime_degraded.clone());
-        guard
-    }
-
     pub fn bump_conversation_generation(&self) -> u64 {
         self.selection
             .conversation_generation
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            .fetch_add(1, Ordering::SeqCst)
             + 1
     }
 
     pub fn current_conversation_generation(&self) -> u64 {
         self.selection
             .conversation_generation
-            .load(std::sync::atomic::Ordering::SeqCst)
+            .load(Ordering::SeqCst)
     }
 
     pub async fn conversation_state_snapshot(&self) -> (Option<String>, u64) {
@@ -666,55 +491,6 @@ impl AIOrchestrator {
             self.selection.current_conversation_id.lock().await.clone(),
             self.current_conversation_generation(),
         )
-    }
-
-    pub fn enter_chat_turn(&self) -> Result<ChatTurnGuard, String> {
-        let database_operation_guard =
-            try_acquire_database_operation_read_guard().map_err(str::to_string)?;
-        let mut guard = self.activation_gate.enter_chat_turn()?;
-        guard._database_operation_guard = Some(database_operation_guard);
-        Ok(guard)
-    }
-
-    pub async fn try_acquire_chat_turn(
-        &self,
-        client_request_id: &str,
-    ) -> Result<ChatTurnExecutionGuard, String> {
-        // Wait only for a mic start already in progress. A running chat still
-        // rejects concurrent turns immediately, as before.
-        let _admission = self.chat_admission.lock().await;
-        let mut guard = self
-            .chat_turn_lock
-            .clone()
-            .try_lock_owned()
-            .map_err(|_| "chat_turn_busy: A chat turn is already in progress".to_string())?;
-        *guard = Some(ActiveChatTurnContext {
-            client_request_id: client_request_id.to_string(),
-            started_at: Instant::now(),
-        });
-        Ok(ChatTurnExecutionGuard { guard })
-    }
-
-    pub fn is_chat_busy(&self) -> bool {
-        self.chat_turn_lock.try_lock().is_err()
-    }
-
-    /// Called from the microphone worker after device/VAD preparation.
-    pub(crate) fn start_if_chat_idle(
-        &self,
-        start: impl FnOnce() -> Result<bool, String>,
-    ) -> Result<bool, String> {
-        let Ok(_admission) = self.chat_admission.try_lock() else {
-            return Ok(false);
-        };
-        if self.is_chat_busy() {
-            return Ok(false);
-        }
-        start()
-    }
-
-    pub fn is_activating(&self) -> bool {
-        self.activation_gate.is_activating()
     }
 
     pub async fn set_runtime_degraded(&self, reason: Option<String>) {
@@ -757,11 +533,17 @@ impl AIOrchestrator {
     }
 
     pub async fn set_jailbreak_prompt(&self, prompt: String) {
+        if !crate::distribution::ALLOW_JAILBREAK {
+            return;
+        }
         let mut jp = self.jailbreak_prompt.lock().await;
         *jp = Some(prompt);
     }
 
     pub async fn get_jailbreak_prompt(&self) -> Option<String> {
+        if !crate::distribution::ALLOW_JAILBREAK {
+            return None;
+        }
         let jp = self.jailbreak_prompt.lock().await;
         jp.clone()
     }
@@ -788,14 +570,12 @@ impl AIOrchestrator {
 
     /// Enable or disable proactive (idle auto-talk) messages.
     pub fn set_proactive_enabled(&self, enabled: bool) {
-        self.proactive_enabled
-            .store(enabled, std::sync::atomic::Ordering::SeqCst);
+        self.proactive_enabled.store(enabled, Ordering::SeqCst);
     }
 
     /// Check if proactive messages are enabled.
     pub fn is_proactive_enabled(&self) -> bool {
-        self.proactive_enabled
-            .load(std::sync::atomic::Ordering::SeqCst)
+        self.proactive_enabled.load(Ordering::SeqCst)
     }
 
     /// Record user activity (resets idle timer).
@@ -849,76 +629,6 @@ impl AIOrchestrator {
         self.character_id.lock().await.clone()
     }
 
-    /// Called while the activation reader is held. The returned values are
-    /// owned by this turn and never observe a later UI selection or apply.
-    pub(crate) async fn prompt_snapshot(
-        &self,
-        character: &str,
-    ) -> Result<crate::chat::ownership::PromptSnapshot> {
-        self.prompt_snapshot_with_runtime(character, None, None).await
-    }
-
-    pub(crate) fn implicit_default_runtime() -> BackendRuntimeSnapshot {
-        BackendRuntimeSnapshot {
-            character_id: DEFAULT_CHARACTER_ID.into(),
-            character_name: DEFAULT_CHARACTER_NAME.into(),
-            user_name: DEFAULT_USER_NAME.into(),
-            system_prompt: DEFAULT_SYSTEM_PROMPT.into(),
-            ..Default::default()
-        }
-    }
-
-    pub(crate) async fn prompt_snapshot_with_runtime(
-        &self,
-        character: &str,
-        runtime: Option<&BackendRuntimeSnapshot>,
-        cue_map: Option<Live2dCueMap>,
-    ) -> Result<crate::chat::ownership::PromptSnapshot> {
-        let mut snapshot = crate::chat::ownership::PromptSnapshot {
-            skip_memory: false,
-            cue_map,
-            system_prompt: self.system_prompt.lock().await.clone(),
-            character_name: self.character_name.lock().await.clone(),
-            user_name: self.user_name.lock().await.clone(),
-            response_language: self.response_language.lock().await.clone(),
-            user_language: self.user_language.lock().await.clone(),
-            jailbreak_prompt: self
-                .jailbreak_prompt
-                .lock()
-                .await
-                .clone()
-                .unwrap_or_default(),
-            vision_context_history_mode: self.vision_context_history_mode.lock().await.clone(),
-        };
-        if self.get_character_id().await == character {
-            return Ok(snapshot);
-        }
-        if let Some(runtime) = runtime {
-            snapshot.character_name = runtime.character_name.clone();
-            snapshot.user_name = runtime.user_name.clone();
-            snapshot.system_prompt = runtime.system_prompt.clone();
-            snapshot.response_language = runtime.response_language.clone();
-        } else {
-            let row: Option<(String, String, String, String, String)> = sqlx::query_as(
-                "SELECT name,persona,user_nickname,example_dialogue,runtime_profile_json FROM characters WHERE id=?"
-            ).bind(character).fetch_optional(&self.db).await?;
-            let (name, persona, nickname, example, runtime) =
-                row.ok_or_else(|| anyhow::anyhow!("Unknown character: {character}"))?;
-            let runtime: crate::characters::manifest::CharacterRuntimeProfile =
-                serde_json::from_str(&runtime)?;
-            snapshot.character_name = name;
-            snapshot.user_name = if nickname.trim().is_empty() {
-                "User".into()
-            } else {
-                nickname
-            };
-            snapshot.system_prompt =
-                crate::characters::activation::compose_system_prompt(&persona, &example);
-            snapshot.response_language = runtime.response_language.unwrap_or_default();
-        }
-        Ok(snapshot)
-    }
-
     pub(crate) fn memory_write_scope(
         &self,
         character: &str,
@@ -926,20 +636,7 @@ impl AIOrchestrator {
         request: &str,
         epoch: u64,
     ) -> Arc<crate::chat::ownership::MemoryWriteScope> {
-        Arc::new(crate::chat::ownership::MemoryWriteScope {
-            lifetime: self.owners.lifetime(character, Some(conversation)),
-            character_id: character.into(),
-            conversation_id: Some(conversation.into()),
-            allow_reserved_conversation: false,
-            request_id: request.into(),
-            epoch,
-            database_generation: database_operation_generation(),
-            enabled: self.memory_enabled.clone(),
-            cadence: self.external_memory.clone(),
-            owners: self.owners.clone(),
-            db: self.db.clone(),
-            shutdown: self.chat_memory_work().token(),
-        })
+        self.new_memory_write_scope(character, Some(conversation), request, epoch)
     }
 
     pub(crate) fn role_memory_write_scope(
@@ -947,13 +644,23 @@ impl AIOrchestrator {
         character: &str,
         request: &str,
     ) -> Arc<crate::chat::ownership::MemoryWriteScope> {
+        self.new_memory_write_scope(character, None, request, self.external_memory.epoch())
+    }
+
+    fn new_memory_write_scope(
+        &self,
+        character: &str,
+        conversation: Option<&str>,
+        request: &str,
+        epoch: u64,
+    ) -> Arc<crate::chat::ownership::MemoryWriteScope> {
         Arc::new(crate::chat::ownership::MemoryWriteScope {
-            lifetime: self.owners.lifetime(character, None),
+            lifetime: self.owners.lifetime(character, conversation),
             character_id: character.into(),
-            conversation_id: None,
+            conversation_id: conversation.map(str::to_owned),
             allow_reserved_conversation: false,
             request_id: request.into(),
-            epoch: self.external_memory.epoch(),
+            epoch,
             database_generation: database_operation_generation(),
             enabled: self.memory_enabled.clone(),
             cadence: self.external_memory.clone(),
@@ -983,238 +690,6 @@ impl AIOrchestrator {
         }
     }
 
-    pub(crate) async fn memory_history_for(
-        &self,
-        target: &ConversationTarget,
-        n: usize,
-    ) -> Vec<Message> {
-        let (_, first) = self.memory_progress_for(target).await;
-        let Some(first) = first else {
-            return Vec::new();
-        };
-        let mut history = self
-            .saved_history_range(target, first, i64::MAX, Some(ChatMessageOrigin::Desktop))
-            .await
-            .unwrap_or_default();
-        history.retain(is_memory_candidate_message);
-        history.drain(..history.len().saturating_sub(n));
-        history
-    }
-
-    pub async fn add_message(
-        &self,
-        role: String,
-        content: String,
-        character_id: &str,
-    ) -> Result<(String, i64), KokoroError> {
-        self.add_message_with_metadata_for_conversation(
-            role,
-            content,
-            None,
-            character_id,
-            None,
-            None,
-        )
-        .await
-    }
-
-    #[cfg(test)]
-    async fn add_message_with_metadata(
-        &self,
-        role: String,
-        content: String,
-        metadata: Option<String>,
-        character_id: &str,
-        summary_provider: Option<Arc<dyn LlmProvider>>,
-    ) -> Result<(String, i64), KokoroError> {
-        self.add_message_with_metadata_for_conversation(
-            role,
-            content,
-            metadata,
-            character_id,
-            None,
-            summary_provider,
-        )
-        .await
-    }
-
-    pub async fn add_message_with_metadata_for_conversation(
-        &self,
-        role: String,
-        content: String,
-        metadata: Option<String>,
-        character_id: &str,
-        target_conversation_id: Option<&str>,
-        summary_provider: Option<Arc<dyn LlmProvider>>,
-    ) -> Result<(String, i64), KokoroError> {
-        let _selection = self.selection.conversation_switch_lock.lock().await;
-        let selected = self.selection.current_conversation_id.lock().await.clone();
-        let existing = target_conversation_id.or(selected.as_deref());
-        let target = ConversationTarget {
-            require_character: false,
-            character_id: character_id.to_owned(),
-            conversation_id: existing
-                .map(str::to_owned)
-                .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
-            create: existing.is_none(),
-        };
-        let messages = [MessageWrite::new(role, content, metadata)];
-        let saved = self
-            .save_messages_locked(&target, &messages, target.create, summary_provider)
-            .await?;
-        Ok((target.conversation_id, saved[0].id))
-    }
-
-    /// Keep selection and the committed in-memory history in step with SQLite.
-    /// The caller holds the conversation switch lock.
-    pub(crate) async fn save_messages_locked(
-        &self,
-        target: &ConversationTarget,
-        messages: &[MessageWrite],
-        select_on_commit: bool,
-        summary_provider: Option<Arc<dyn LlmProvider>>,
-    ) -> Result<Vec<SavedMessage>, KokoroError> {
-        self.save_messages_expected_locked(
-            target,
-            messages,
-            select_on_commit,
-            summary_provider,
-            None,
-        )
-        .await
-    }
-
-    pub(crate) async fn save_messages_expected_locked(
-        &self,
-        target: &ConversationTarget,
-        messages: &[MessageWrite],
-        select_on_commit: bool,
-        summary_provider: Option<Arc<dyn LlmProvider>>,
-        expected_revision: Option<i64>,
-    ) -> Result<Vec<SavedMessage>, KokoroError> {
-        self.save_messages_for_origin_locked(
-            target,
-            messages,
-            select_on_commit,
-            summary_provider,
-            expected_revision,
-            ChatMessageOrigin::Desktop,
-        )
-        .await
-    }
-
-    /// External turns own their cadence even when Telegram shares the selected
-    /// conversation. They still update the selected chat context after commit.
-    pub(crate) async fn save_external_messages_locked(
-        &self,
-        target: &ConversationTarget,
-        messages: &[MessageWrite],
-        select_on_commit: bool,
-        expected_revision: Option<i64>,
-    ) -> Result<Vec<SavedMessage>, KokoroError> {
-        self.save_messages_for_origin_locked(
-            target,
-            messages,
-            select_on_commit,
-            None,
-            expected_revision,
-            ChatMessageOrigin::External,
-        )
-        .await
-    }
-
-    async fn save_messages_for_origin_locked(
-        &self,
-        target: &ConversationTarget,
-        messages: &[MessageWrite],
-        select_on_commit: bool,
-        summary_provider: Option<Arc<dyn LlmProvider>>,
-        expected_revision: Option<i64>,
-        origin: ChatMessageOrigin,
-    ) -> Result<Vec<SavedMessage>, KokoroError> {
-        for message in messages.iter().filter(|message| message.role == "user") {
-            persistence::validate_user_input(&message.content)?;
-        }
-        let saved =
-            persistence::save_expected(&self.db, target, messages, expected_revision).await?;
-        // A committed message advances only its own conversation's cadence.
-        let progress = self
-            .owners
-            .conversation(&target.character_id, &target.conversation_id);
-        {
-            let mut progress = progress.lock().await;
-            for (message, row) in messages.iter().zip(&saved).filter(|(_, row)| row.changed) {
-                if message.role == "user" && matches!(origin, ChatMessageOrigin::Desktop) {
-                    progress.message_count += 1;
-                    if self.is_memory_enabled() {
-                        let epoch = self.external_memory.epoch();
-                        if progress.memory_epoch != epoch {
-                            progress.memory_epoch = epoch;
-                            progress.memory_count = 0;
-                            progress.first_memory_message = None;
-                        }
-                        progress.memory_count += 1;
-                        progress.first_memory_message.get_or_insert(row.id);
-                    }
-                }
-            }
-        }
-        let committed_users = messages
-            .iter()
-            .zip(&saved)
-            .filter(|(message, row)| message.role == "user" && row.changed)
-            .count() as u64;
-        if committed_users > 0 {
-            let owner = self.owners.character(&target.character_id);
-            let mut behavior = owner.lock().await;
-            behavior.conversation_count += committed_users;
-            behavior.last_activity = Instant::now();
-        }
-        if select_on_commit {
-            *self.selection.current_conversation_id.lock().await =
-                Some(target.conversation_id.clone());
-            self.bump_conversation_generation();
-            if self.selection.persist_conversation_selection {
-                Self::persist_conversation_id(Some(&target.conversation_id));
-            }
-        }
-        if self
-            .selection
-            .current_conversation_id
-            .lock()
-            .await
-            .as_deref()
-            == Some(&target.conversation_id)
-        {
-            for (message, _) in messages.iter().zip(&saved).filter(|(_, row)| row.changed) {
-                self.push_history_message(Message {
-                    role: message.role.clone(),
-                    content: message.content.clone(),
-                    metadata: message
-                        .stored_metadata()
-                        .as_deref()
-                        .and_then(|raw| serde_json::from_str(raw).ok()),
-                })
-                .await;
-            }
-        }
-
-        if let Some(provider) =
-            summary_provider.filter(|_| saved.iter().any(|message| message.changed))
-        {
-            self.schedule_conversation_summary(
-                target,
-                "legacy-summary",
-                provider,
-                self.response_language.lock().await.clone(),
-                None,
-            )
-            .await;
-        }
-
-        Ok(saved)
-    }
-
     pub(crate) async fn schedule_conversation_summary(
         &self,
         target: &ConversationTarget,
@@ -1223,7 +698,10 @@ impl AIOrchestrator {
         summary_language: String,
         scope: Option<Arc<crate::chat::ownership::MemoryWriteScope>>,
     ) {
-        if *self.context_strategy.lock().await != "summary" || !self.is_memory_enabled() {
+        if *self.context_strategy.lock().await != "summary"
+            || !self.is_memory_enabled()
+            || crate::moderation::is_blocked(&summary_language)
+        {
             return;
         }
         let scope = scope.unwrap_or_else(|| {
@@ -1236,7 +714,6 @@ impl AIOrchestrator {
         });
         let conversation_id = target.conversation_id.clone();
         let memory_manager = self.memory_manager.clone();
-        let summary_db = self.db.clone();
         let cid = target.character_id.clone();
         let tasks = self.chat_memory_work();
         let _ = tasks.spawn_durable("conversation summary", async move {
@@ -1282,338 +759,46 @@ impl AIOrchestrator {
                     provider.chat(vec![user_text_message(prompt)], None),
                 ),
             ).await;
-            let Some(_commit_guard) = scope.admit().await else {
-                // Clear a running row after cancellation/revocation so it cannot
-                // block a future summary.
-                let _ = sqlx::query(
-                    "DELETE FROM conversation_summaries WHERE id=? AND status='running'",
-                )
-                .bind(task.record_id)
-                .execute(&summary_db)
+            let result = match summary.as_ref() {
+                Some(Ok(Ok(text))) if !text.trim().is_empty() => Ok(text.trim()),
+                Some(Ok(Ok(_))) => Err("summary provider returned empty output".to_owned()),
+                Some(Ok(Err(error))) => Err(error.to_string()),
+                Some(Err(_)) => Err("conversation summary provider timed out".to_owned()),
+                None => Err("conversation summary cancelled".to_owned()),
+            };
+            let written = memory_manager
+                .finish_conversation_summary(task.record_id, result, Some(&scope))
                 .await;
-                return;
-            };
-            let Some(summary) = summary else {
-                return;
-            };
-            let written = match summary {
-                Ok(Ok(text)) if !text.trim().is_empty() => {
-                    memory_manager.complete_conversation_summary(task.record_id, text.trim()).await
-                }
-                Ok(Ok(_)) => memory_manager
-                    .fail_conversation_summary(task.record_id, "summary provider returned empty output")
-                    .await,
-                Ok(Err(error)) => memory_manager
-                    .fail_conversation_summary(task.record_id, &error.to_string())
-                    .await,
-                Err(_) => memory_manager
-                    .fail_conversation_summary(task.record_id, "conversation summary provider timed out")
-                    .await,
-            };
             if let Err(error) = written {
                 tracing::error!(target: "context", "Failed to persist summary for '{conversation_id}': {error}");
             }
         });
     }
 
-    /// Load the context window for an explicit owner. Used when a producer
-    /// shares the database with the desktop but has its own conversation.
-    pub(crate) async fn saved_history_for(
-        &self,
-        target: &ConversationTarget,
-        through_message_id: Option<i64>,
-    ) -> Result<Vec<Message>, KokoroError> {
-        self.saved_history_range(target, 0, through_message_id.unwrap_or(i64::MAX), None)
-            .await
-    }
-
-    pub(crate) async fn saved_external_memory_history(
-        &self,
-        target: &ConversationTarget,
-        first_message_id: i64,
-        through_message_id: i64,
-    ) -> Result<Vec<Message>, KokoroError> {
-        // Filter before the SQL window limit: interleaved desktop messages must
-        // not crowd the external turns out of their next extraction batch.
-        self.saved_history_range(
-            target,
-            first_message_id,
-            through_message_id,
-            Some(ChatMessageOrigin::External),
-        )
-        .await
-    }
-
-    async fn saved_history_range(
-        &self,
-        target: &ConversationTarget,
-        first_message_id: i64,
-        through_message_id: i64,
-        origin: Option<ChatMessageOrigin>,
-    ) -> Result<Vec<Message>, KokoroError> {
-        let rows: Vec<(String, String, Option<String>)> = sqlx::query_as(
-            "WITH scoped_messages AS (
-               SELECT m.id, m.role, m.content, m.metadata,
-                 COALESCE(CASE WHEN json_valid(m.metadata) THEN
-                   json_type(m.metadata, '$.external_user_message_id') = 'integer'
-                   OR json_extract(m.metadata, '$.source') IN ('webhook','telegram','line','discord','qq')
-                   OR (m.role = 'user' AND (
-                       json_type(m.metadata, '$.external_request_fingerprint') = 'text'
-                       OR (json_type(m.metadata, '$.chat_save_id') = 'text'
-                           AND json_type(m.metadata, '$.client_request_id') IS NULL)))
-                 END, 0) AS external
-               FROM conversation_messages m JOIN conversations c ON c.id=m.conversation_id
-               WHERE c.id=? AND c.character_id=?
-             )
-             SELECT m.role, m.content, m.metadata FROM scoped_messages m
-             LEFT JOIN scoped_messages u ON u.role='user' AND u.id=CASE WHEN json_valid(m.metadata) THEN
-               CASE WHEN json_type(m.metadata,'$.user_message_id')='integer' THEN json_extract(m.metadata,'$.user_message_id') END END
-             WHERE m.id >= ? AND m.id <= ?
-               AND COALESCE(CASE WHEN json_valid(m.metadata) THEN
-                 CASE WHEN json_type(m.metadata,'$.external_user_message_id')='integer' THEN json_extract(m.metadata,'$.external_user_message_id') END END,
-                 CASE WHEN u.external THEN u.id END, m.id) >= ?
-               AND COALESCE(CASE WHEN json_valid(m.metadata) THEN json_extract(m.metadata, '$.streaming_draft') END, 0) != 1
-               AND (? = 0 OR (m.external OR COALESCE(u.external,0)) = ?)
-               AND (? = 0 OR (m.role IN ('user','assistant') AND COALESCE(CASE WHEN json_valid(m.metadata) THEN json_extract(m.metadata,'$.type') END,'') != 'assistant_tool_calls'))
-             ORDER BY m.id DESC LIMIT ?",
-        )
-        .bind(&target.conversation_id)
-        .bind(&target.character_id)
-        .bind(first_message_id)
-        .bind(through_message_id)
-        .bind(first_message_id)
-        .bind(origin.is_some())
-        .bind(matches!(origin, Some(ChatMessageOrigin::External)))
-        // ExternalTurn already excludes technical messages from extraction;
-        // apply that rule before LIMIT so a long tool batch cannot evict text.
-        .bind(matches!(origin, Some(ChatMessageOrigin::External)))
-        .bind(MAX_IN_MEMORY_HISTORY_MESSAGES as i64)
-        .fetch_all(&self.db)
-        .await
-        .map_err(KokoroError::chat_persistence)?;
-        let mut window = VecDeque::new();
-        let max_chars = *self.max_message_chars.lock().await;
-        sync_history_window(&mut window, rows.into_iter().rev(), max_chars);
-        Ok(window.into())
-    }
-
     /// Persist conversation_id to disk for hot-reload recovery.
     pub fn persist_conversation_id(id: Option<&str>) {
-        let app_data = crate::utils::paths::data_dir()
-            .unwrap_or_else(|| std::path::PathBuf::from("."))
-            .join("com.chyin.kokoro");
-        let _ = std::fs::create_dir_all(&app_data);
-        let path = app_data.join("current_conversation_id.json");
+        let path = crate::utils::paths::app_data_dir().join("current_conversation_id.json");
         let json = serde_json::json!({ "conversation_id": id });
-        if let Err(e) = std::fs::write(&path, json.to_string()) {
-            tracing::error!(target: "context", "[Context] Failed to persist conversation_id: {}", e);
+        if let Err(error) = crate::config::save_json_config(&path, &json, "CONVERSATION") {
+            tracing::error!(target: "context", "Failed to persist conversation_id: {error}");
         }
     }
 
     /// Persist the active character ID to disk so Telegram can read it.
     pub fn persist_active_character_id(id: &str) {
-        let app_data = crate::utils::paths::data_dir()
-            .unwrap_or_else(|| std::path::PathBuf::from("."))
-            .join("com.chyin.kokoro");
-        let _ = std::fs::create_dir_all(&app_data);
-        let path = app_data.join("active_character_id.json");
+        let path = crate::utils::paths::app_data_dir().join("active_character_id.json");
         let json = serde_json::json!({ "character_id": id });
-        if let Err(e) = std::fs::write(&path, json.to_string()) {
-            tracing::error!(target: "context", "[Context] Failed to persist active_character_id: {}", e);
+        if let Err(error) = crate::config::save_json_config(&path, &json, "ACTIVE_CHARACTER") {
+            tracing::error!(target: "context", "Failed to persist active_character_id: {error}");
         }
     }
 
     /// Load the persisted active character ID from disk.
     pub fn load_active_character_id() -> Option<String> {
-        let path = crate::utils::paths::data_dir()
-            .unwrap_or_else(|| std::path::PathBuf::from("."))
-            .join("com.chyin.kokoro")
-            .join("active_character_id.json");
-        let content = std::fs::read_to_string(&path).ok()?;
-        let v: serde_json::Value = serde_json::from_str(&content).ok()?;
-        v["character_id"].as_str().map(|s| s.to_string())
-    }
-
-    #[cfg(test)]
-    /// Insert the draft with its turn identity so history and live views can merge it.
-    pub async fn persist_streaming_draft(
-        &self,
-        conversation_id: &str,
-        content: &str,
-        turn_id: &str,
-    ) -> Result<i64> {
-        let now = chrono::Utc::now().to_rfc3339();
-        let metadata = serde_json::json!({ "turn_id": turn_id, "streaming_draft": true });
-        let result = sqlx::query(
-            "INSERT INTO conversation_messages (conversation_id, role, content, metadata, created_at) VALUES (?, 'assistant', ?, ?, ?)"
-        )
-        .bind(conversation_id)
-        .bind(content)
-        .bind(metadata.to_string())
-        .bind(&now)
-        .execute(&self.db)
-        .await?;
-
-        Ok(result.last_insert_rowid())
-    }
-
-    #[cfg(test)]
-    /// Update the draft content, preserving its identity until final metadata is supplied.
-    pub async fn update_streaming_draft(
-        &self,
-        row_id: i64,
-        content: &str,
-        metadata: Option<&str>,
-    ) -> Result<()> {
-        let mut tx = self.db.begin().await?;
-        let row_update = sqlx::query("UPDATE conversation_messages SET content = ?, metadata = COALESCE(?, metadata) WHERE id = ?")
-            .bind(content)
-            .bind(metadata)
-            .bind(row_id)
-            .execute(&mut *tx)
-            .await?;
-        if row_update.rows_affected() == 0 {
-            return Err(sqlx::Error::RowNotFound.into());
-        }
-
-        // Update owning conversation updated_at directly via message row's conversation_id
-        let now = chrono::Utc::now().to_rfc3339();
-        sqlx::query(
-            "UPDATE conversations SET updated_at = ? WHERE id = (SELECT conversation_id FROM conversation_messages WHERE id = ?)",
-        )
-        .bind(&now)
-        .bind(row_id)
-        .execute(&mut *tx)
-        .await?;
-
-        tx.commit().await?;
-        Ok(())
-    }
-
-    /// Delete the DB rows left behind by a cancelled or failed chat turn:
-    /// - rows whose metadata carries the turn's `turn_id` and a technical `type`
-    ///   (`assistant_tool_calls` | `tool_result`);
-    /// - unfinalized assistant drafts in `extra_row_ids` matching the turn, including
-    ///   legacy drafts whose metadata is NULL.
-    ///
-    /// Draft deletes check conversation, role, and metadata in the same statement
-    /// so a finalized answer or another conversation's message is preserved. When the
-    /// turn's conversation is still active and rows were deleted, the in-memory
-    /// history is resynced from the authoritative DB rows so technical rows cannot leak
-    /// into the next turn's prompt composition. Returns the number of actually deleted rows.
-    pub async fn delete_turn_artifacts(
-        &self,
-        conversation_id: &str,
-        turn_id: &str,
-        extra_row_ids: &[i64],
-    ) -> Result<usize> {
-        // 会话切换锁：与 load_conversation / delete_last_messages / edit 等历史重写路径互斥，
-        // 防止清理期间发生会话切换时把旧会话历史覆盖到新会话的内存上下文
-        let _switch_guard = self.selection.conversation_switch_lock.lock().await;
-        let rows: Vec<(i64, Option<String>)> = sqlx::query_as(
-            "SELECT id, metadata FROM conversation_messages WHERE conversation_id = ? AND metadata IS NOT NULL",
-        )
-        .bind(conversation_id)
-        .fetch_all(&self.db)
-        .await?;
-
-        let technical_ids: HashSet<i64> = rows
-            .iter()
-            .filter(|(_, metadata)| {
-                metadata
-                    .as_deref()
-                    .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
-                    .is_some_and(|meta| {
-                        meta.get("turn_id").and_then(|v| v.as_str()) == Some(turn_id)
-                            && matches!(
-                                meta.get("type").and_then(|t| t.as_str()),
-                                Some("assistant_tool_calls") | Some("tool_result")
-                            )
-                    })
-            })
-            .map(|(id, _)| *id)
-            .collect();
-
-        if technical_ids.is_empty() && extra_row_ids.is_empty() {
-            return Ok(0);
-        }
-
-        let mut tx = self.db.begin().await?;
-        let mut total_deleted: usize = 0;
-
-        for id in &technical_ids {
-            let result = sqlx::query(
-                "DELETE FROM conversation_messages WHERE id = ? AND conversation_id = ?",
-            )
-            .bind(id)
-            .bind(conversation_id)
-            .execute(&mut *tx)
-            .await?;
-            total_deleted += result.rows_affected() as usize;
-        }
-
-        let unique_extra_ids: HashSet<i64> = extra_row_ids
-            .iter()
-            .copied()
-            .filter(|id| !technical_ids.contains(id))
-            .collect();
-
-        for row_id in unique_extra_ids {
-            let result = sqlx::query(
-                "DELETE FROM conversation_messages
-                 WHERE id = ? AND conversation_id = ? AND role = 'assistant'
-                   AND (metadata IS NULL OR CASE WHEN json_valid(metadata) THEN
-                       json_type(metadata, '$.streaming_draft') = 'true'
-                       AND json_extract(metadata, '$.turn_id') = ? END)",
-            )
-            .bind(row_id)
-            .bind(conversation_id)
-            .bind(turn_id)
-            .execute(&mut *tx)
-            .await?;
-            total_deleted += result.rows_affected() as usize;
-        }
-
-        tx.commit().await?;
-
-        if total_deleted == 0 {
-            return Ok(0);
-        }
-
-        // Resync the in-memory history only when the turn's conversation is still the
-        // active one (mirrors history::delete_history_tail). The whole method runs under
-        // conversation_switch_lock, so no conversation switch can interleave with this
-        // check-then-resync sequence.
-        if self
-            .selection
-            .current_conversation_id
-            .lock()
-            .await
-            .as_deref()
-            == Some(conversation_id)
-        {
-            let remaining_rows: Vec<(String, String, Option<String>)> = sqlx::query_as(
-                "SELECT role, content, metadata FROM conversation_messages WHERE conversation_id = ? ORDER BY id ASC",
-            )
-            .bind(conversation_id)
-            .fetch_all(&self.db)
-            .await?;
-
-            let max_chars = *self.max_message_chars.lock().await;
-            let mut history = self.selection.history.lock().await;
-            let new_len = sync_history_window(&mut history, remaining_rows, max_chars);
-            let mut boundary = self.selection.memory_history_boundary.lock().await;
-            *boundary = (*boundary).min(new_len);
-        }
-
-        tracing::info!(
-            target: "ai",
-            "Deleted {} turn artifact row(s) for turn {} in conversation {}",
-            total_deleted,
-            turn_id,
-            conversation_id
-        );
-        Ok(total_deleted)
+        let path = crate::utils::paths::app_data_dir().join("active_character_id.json");
+        let value: serde_json::Value =
+            crate::config::load_optional_json_config(&path, "ACTIVE_CHARACTER")?;
+        value["character_id"].as_str().map(str::to_owned)
     }
 
     /// Returns the total count of user messages in this session.
@@ -1645,31 +830,35 @@ impl AIOrchestrator {
     /// Returns the last `n` messages from history for memory extraction.
     pub async fn get_recent_history(&self, n: usize) -> Vec<Message> {
         let history = self.selection.history.lock().await;
-        let filtered = history
+        let mut recent: Vec<_> = history
             .iter()
+            .rev()
             .filter(|message| is_summary_candidate_message(message))
+            .take(n)
             .cloned()
-            .collect::<Vec<_>>();
-        let start = filtered.len().saturating_sub(n);
-        filtered.into_iter().skip(start).collect()
+            .collect();
+        recent.reverse();
+        recent
     }
 
     /// Read the desktop extraction window after its first admitted user message.
     /// Filtering SQLite before LIMIT prevents a busy shared Telegram conversation
     /// from evicting desktop turns before their own cadence reaches extraction.
     pub async fn get_recent_memory_history(&self, n: usize) -> Vec<Message> {
-        if let Some(conversation) = self.selection.current_conversation_id.lock().await.clone() {
+        if n == 0 {
+            return Vec::new();
+        }
+        let selected_conversation = self.selection.current_conversation_id.lock().await.clone();
+        if let Some(conversation) = selected_conversation {
             let target = ConversationTarget {
                 require_character: false,
                 character_id: self.get_character_id().await,
                 conversation_id: conversation,
                 create: false,
             };
-            if self.memory_progress_for(&target).await.1.is_some() {
-                let history = self.memory_history_for(&target, n).await;
-                if !history.is_empty() {
-                    return history;
-                }
+            let history = self.memory_history_for(&target, n).await;
+            if !history.is_empty() {
+                return history;
             }
         }
         // Keep the existing bounded fallback for legacy/manually supplied history
@@ -1750,492 +939,6 @@ impl AIOrchestrator {
         }
     }
 
-    /// Append a message to in-memory history only and keep the memory boundary aligned
-    /// with the rolling window behavior used by assistant streaming responses.
-    pub async fn push_history_message(&self, mut message: Message) {
-        let max_chars = *self.max_message_chars.lock().await;
-        message.content = truncate_message_content(message.content, max_chars);
-
-        self.push_history_messages(std::iter::once(message)).await;
-    }
-
-    async fn push_history_messages(&self, messages: impl IntoIterator<Item = Message>) {
-        let mut history = self.selection.history.lock().await;
-        history.extend(messages);
-        let evicted = history.len().saturating_sub(MAX_IN_MEMORY_HISTORY_MESSAGES);
-        history.drain(..evicted);
-        drop(history);
-
-        if evicted > 0 {
-            let mut boundary = self.selection.memory_history_boundary.lock().await;
-            *boundary = boundary.saturating_sub(evicted);
-        }
-    }
-
-    /// Composes a prompt based on the user query, budgeting tokens for context.
-    /// Acquires a temporary [`ChatTurnGuard`] for standalone callers.
-    pub async fn compose_prompt(
-        &self,
-        query: &str,
-        allow_image_gen: bool,
-        tool_prompt: Option<String>,
-        native_tools_enabled: bool,
-        character_id: &str,
-    ) -> Result<(Vec<Message>, Vec<String>)> {
-        let _turn_guard = self
-            .enter_chat_turn()
-            .map_err(|reason| anyhow::anyhow!("{reason}"))?;
-        if let Some(reason) = self.get_runtime_degraded().await {
-            return Err(anyhow::anyhow!("Character runtime is degraded: {reason}"));
-        }
-        let conversation = self.selection.current_conversation_id.lock().await.clone();
-        self.compose_prompt_inner(
-            query,
-            allow_image_gen,
-            tool_prompt,
-            native_tools_enabled,
-            character_id,
-            conversation.as_deref(),
-            None,
-            true,
-            &self.prompt_snapshot(character_id).await?,
-        )
-        .await
-    }
-
-    /// Composes a prompt within an existing chat turn that already holds a [`ChatTurnGuard`].
-    /// Does not re-enter the activation gate, ensuring an active turn can complete without re-entrancy issues.
-    pub async fn compose_prompt_with_guard(
-        &self,
-        query: &str,
-        allow_image_gen: bool,
-        tool_prompt: Option<String>,
-        native_tools_enabled: bool,
-        character_id: &str,
-        guard: &ChatTurnGuard,
-    ) -> Result<(Vec<Message>, Vec<String>)> {
-        self.compose_prompt_for_conversation_with_guard(
-            query,
-            allow_image_gen,
-            tool_prompt,
-            native_tools_enabled,
-            character_id,
-            None,
-            None,
-            guard,
-        )
-        .await
-    }
-
-    /// Composes a prompt within an existing chat turn that already holds a [`ChatTurnGuard`],
-    /// scoped to an explicit target conversation and immutable history snapshot.
-    /// This prevents context pollution if the active conversation is switched while the request is preparing.
-    #[allow(clippy::too_many_arguments)]
-    pub async fn compose_prompt_for_conversation_with_guard(
-        &self,
-        query: &str,
-        allow_image_gen: bool,
-        tool_prompt: Option<String>,
-        native_tools_enabled: bool,
-        character_id: &str,
-        target_conversation_id: Option<&str>,
-        history_snapshot: Option<Vec<Message>>,
-        _guard: &ChatTurnGuard,
-    ) -> Result<(Vec<Message>, Vec<String>)> {
-        self.compose_chat_prompt(
-            query,
-            allow_image_gen,
-            tool_prompt,
-            native_tools_enabled,
-            character_id,
-            target_conversation_id,
-            history_snapshot,
-            true,
-            &self.prompt_snapshot(character_id).await?,
-        )
-        .await
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) async fn compose_chat_prompt(
-        &self,
-        query: &str,
-        allow_image_gen: bool,
-        tool_prompt: Option<String>,
-        native_tools_enabled: bool,
-        character_id: &str,
-        target_conversation_id: Option<&str>,
-        history_snapshot: Option<Vec<Message>>,
-        desktop_context: bool,
-        snapshot: &crate::chat::ownership::PromptSnapshot,
-    ) -> Result<(Vec<Message>, Vec<String>)> {
-        self.compose_prompt_inner(
-            query,
-            allow_image_gen,
-            tool_prompt,
-            native_tools_enabled,
-            character_id,
-            target_conversation_id,
-            history_snapshot,
-            desktop_context,
-            snapshot,
-        )
-        .await
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    async fn compose_prompt_inner(
-        &self,
-        query: &str,
-        _allow_image_gen: bool,
-        tool_prompt: Option<String>,
-        native_tools_enabled: bool,
-        character_id: &str,
-        target_conversation_id: Option<&str>,
-        history_snapshot: Option<Vec<Message>>,
-        desktop_context: bool,
-        snapshot: &crate::chat::ownership::PromptSnapshot,
-    ) -> Result<(Vec<Message>, Vec<String>)> {
-        if let Some(reason) = self.get_runtime_degraded().await {
-            anyhow::bail!(
-                "Character runtime is degraded ({reason}). Please re-activate or select a character in Character Settings."
-            );
-        }
-
-        // 1. Determine Model logic
-        let model_type = self.router.route(query);
-        let _max_context = match model_type {
-            ModelType::Fast => 8000,
-            ModelType::Smart => 32000,
-            ModelType::Cheap => 4096,
-        };
-
-        // 2. Retrieval (RAG)
-        // Only if query looks like it needs context or every N turns
-        // For now, always try to fetch relevant memories (scoped to current character)
-        let cid = character_id;
-        let resolved_conversation_id = target_conversation_id.map(str::to_owned);
-        let mut warnings: Vec<String> = Vec::new();
-        let memory_enabled = self.is_memory_enabled() && !snapshot.skip_memory;
-        let memories = if memory_enabled {
-            match self
-                .memory_manager
-                .search_memories_with_status(query, 5, cid)
-                .await
-            {
-                Ok(result) => {
-                    let (snippets, warning) = memory_context_for_prompt(result);
-                    if let Some(warning) = warning {
-                        warnings.push(warning);
-                    }
-                    Some(snippets)
-                }
-                Err(e) => {
-                    warnings.push(format!("记忆检索失败（本次对话将不含记忆上下文）：{e}"));
-                    None
-                }
-            }
-        } else {
-            None
-        };
-        let conversation_summary = if memory_enabled {
-            if let Some(ref conversation_id) = resolved_conversation_id {
-                self.memory_manager
-                    .get_latest_conversation_summary(conversation_id)
-                    .await
-                    .ok()
-                    .flatten()
-            } else {
-                None
-            }
-        } else {
-            None
-        };
-        let conversation_state = if let Some(ref conversation_id) = resolved_conversation_id {
-            sqlx::query("SELECT topic, pinned_state FROM conversations WHERE id = ?")
-                .bind(conversation_id)
-                .fetch_optional(&self.db)
-                .await
-                .ok()
-                .flatten()
-                .map(|row| {
-                    (
-                        row.get::<String, _>("topic"),
-                        row.get::<String, _>("pinned_state"),
-                    )
-                })
-        } else {
-            None
-        };
-
-        // Read all lock-guarded values upfront and drop locks immediately.
-        // This prevents holding multiple mutexes across .await points.
-        let sp = snapshot.system_prompt.clone();
-        let vision_context_history_mode = snapshot.vision_context_history_mode.clone();
-        let history_snapshot: Vec<Message> = match history_snapshot {
-            Some(snapshot) => snapshot,
-            None => self
-                .selection
-                .history
-                .lock()
-                .await
-                .iter()
-                .cloned()
-                .collect(),
-        };
-        let latest_vision_index = latest_vision_context_index(&history_snapshot);
-        let recent_history_snapshot: Vec<Message> = history_snapshot
-            .iter()
-            .enumerate()
-            .filter(|(index, msg)| {
-                (desktop_context || !is_vision_context_message(msg))
-                    && should_include_message_for_llm_history(
-                        msg,
-                        *index,
-                        latest_vision_index,
-                        &vision_context_history_mode,
-                    )
-            })
-            .map(|(_, msg)| msg)
-            .cloned()
-            .collect();
-
-        // -- Read response language early so all sections can reference it --
-        let resp_lang = snapshot.response_language.clone();
-
-        let mut final_messages = Vec::new();
-
-        // ── Stable System Message ────────────────────────────────────────────
-        // Keep reusable instructions before per-turn context to improve prefix cache reuse.
-        let mut system_parts: Vec<String> = Vec::new();
-        let mut dynamic_context_parts: Vec<String> = Vec::new();
-
-        // Section 1: Core persona rules (MUST be first for primacy effect)
-        system_parts.push(format!(
-            "<rules>\n{}\n</rules>",
-            crate::ai::prompts::core_persona_prompt(native_tools_enabled)
-        ));
-
-        // Section 2: Character persona (jailbreak + system prompt)
-        let jailbreak = snapshot.jailbreak_prompt.clone();
-        let character_block = if !jailbreak.is_empty() {
-            let char_name = snapshot.character_name.clone();
-            let user_name = snapshot.user_name.clone();
-            // Preserve base system prompt alongside jailbreak
-            let processed_jailbreak = jailbreak
-                .replace("{{char}}", &char_name)
-                .replace("{{user}}", &user_name);
-            if sp.is_empty() {
-                processed_jailbreak
-            } else {
-                format!("{processed_jailbreak}\n\n{sp}")
-            }
-        } else {
-            sp.clone()
-        };
-
-        system_parts.push(format!("<character>\n{}\n</character>", character_block));
-
-        // Section 3: Long-term memory (higher priority than summaries)
-        if let Some(ref mems) = memories {
-            if !mems.is_empty() {
-                let memory_block = mems
-                    .iter()
-                    .map(|m| format!("- {}", m.content))
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                dynamic_context_parts.push(format!(
-                    concat!(
-                        "<long_term_memory>\n",
-                        "You remember these important facts and events about the user and your shared history:\n{}\n\n",
-                        "These long-term memories have higher priority than any conversation summary. ",
-                        "Naturally reference them when relevant. Do not list them mechanically, and do not force them into unrelated topics.\n",
-                        "</long_term_memory>"
-                    ),
-                    memory_block
-                ));
-            }
-        }
-
-        // Section 4: Conversation state (stable session facts)
-        if let Some((topic, pinned_state)) = conversation_state {
-            let normalized_topic = topic.trim();
-            let normalized_pinned = pinned_state.trim();
-            if !normalized_topic.is_empty() || normalized_pinned != "{}" {
-                let mut state_lines = Vec::new();
-                if !normalized_topic.is_empty() {
-                    state_lines.push(format!("Current conversation topic: {}", normalized_topic));
-                }
-                if normalized_pinned != "{}" {
-                    state_lines.push(format!("Pinned conversation state: {}", normalized_pinned));
-                }
-                dynamic_context_parts.push(format!(
-                    "<conversation_state>\n{}\n</conversation_state>",
-                    state_lines.join("\n")
-                ));
-            }
-        }
-
-        // Section 5: Conversation summary (lower priority than long-term memory and recent raw messages)
-        if let Some(summary_record) = conversation_summary {
-            if !summary_record.summary.trim().is_empty() {
-                dynamic_context_parts.push(format!(
-                    concat!(
-                        "<conversation_summary>\n",
-                        "This is a compressed summary of earlier messages in the current conversation:\n{}\n\n",
-                        "Use it as background only. If it conflicts with long-term memory or recent raw messages, trust long-term memory and recent raw messages.\n",
-                        "</conversation_summary>"
-                    ),
-                    summary_record.summary.trim()
-                ));
-            }
-        } else if memory_enabled {
-            if let Ok(summaries) = self.memory_manager.get_recent_summaries(cid, 2).await {
-                if !summaries.is_empty() {
-                    let summary_block = summaries
-                        .iter()
-                        .enumerate()
-                        .map(|(i, s)| format!("{}. {}", i + 1, s))
-                        .collect::<Vec<_>>()
-                        .join("\n");
-                    dynamic_context_parts.push(format!(
-                        "<conversation_summary>\nFallback summaries from recent sessions (most recent first):\n{}\n</conversation_summary>",
-                        summary_block
-                    ));
-                }
-            }
-        }
-
-        // Section 6: Tool prompt
-        if let Some(ref tp) = tool_prompt {
-            if !tp.is_empty() {
-                system_parts.push(format!("<tools>\n{}\n</tools>", tp));
-            }
-        }
-
-        // Section 5: Live2D cues
-        if let Some(cue_map) = snapshot.cue_map.as_ref().filter(|_| desktop_context) {
-            if !cue_map.is_empty() {
-                let cue_lines = cue_map
-                    .iter()
-                    .filter_map(|(cue, binding)| {
-                        (!binding.exclude_from_prompt).then_some(cue.clone())
-                    })
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                if !cue_lines.is_empty() {
-                    system_parts.push(format!(
-                        "<live2d>\nAvailable cues for the active model: {}.\n\
-                         If the current reply clearly fits one of these existing cues, call the play_cue tool at an appropriate moment.\n\
-                         When calling play_cue, the cue argument must be exactly one item from this list.\n\
-                         Never invent a new cue name from an emotion word or description.\n\
-                         Do not rely only on text to describe expressions or actions when a matching cue should be triggered — always call the tool instead.\n\
-                         </live2d>",
-                        cue_lines
-                    ));
-                }
-            }
-        }
-
-        // Section 6: Language requirement
-        if !resp_lang.is_empty() {
-            system_parts.push(format!(
-                "<language>\nYou speak {}. All your replies must be in {}.\n</language>",
-                resp_lang, resp_lang
-            ));
-        }
-
-        if let Some(memory_language_rule) = memory_write_language_instruction(&resp_lang) {
-            system_parts.push(format!(
-                "<memory_write_language>\n{}\n</memory_write_language>",
-                memory_language_rule
-            ));
-        }
-
-        final_messages.push(Message {
-            role: "system".to_string(),
-            content: system_parts.join("\n\n"),
-            metadata: None,
-        });
-
-        if !dynamic_context_parts.is_empty() {
-            final_messages.push(Message {
-                role: "system".to_string(),
-                content: dynamic_context_parts.join("\n\n"),
-                metadata: Some(serde_json::json!({"type": "dynamic_context"})),
-            });
-        }
-
-        // -- Translation Instruction (kept separate at end for instruction clarity) --
-        {
-            let user_lang = &snapshot.user_language;
-            if !user_lang.is_empty() && !resp_lang.is_empty() && *user_lang != resp_lang {
-                final_messages.push(Message {
-                    role: "system".to_string(),
-                    content: format!(
-                        "IMPORTANT: After your dialogue response, \
-                         append a translation of your ENTIRE dialogue response into {} using this EXACT format:\n\
-                         [TRANSLATE: <your entire response translated into {}>]\n\
-                         The content inside [TRANSLATE:...] MUST be written in {}, NOT in {}. \
-                         This is an explicit exception to the language rule above. \
-                         Only translate the dialogue text. Do NOT include any control tags inside the translation.\n\
-                         This translation tag is mandatory for every response.",
-                        user_lang, user_lang, user_lang, resp_lang
-                    ),
-                    metadata: Some(serde_json::json!({"type": "translation_instruction"})),
-                });
-            }
-        }
-        // -- Recent History (P2) --
-        // Token-budget-aware trimming: walk backwards from newest, stop when budget exhausted.
-        const CHARS_PER_TOKEN: usize = 2; // conservative for mixed CJK/Latin
-        const HISTORY_TOKEN_BUDGET: usize = 6000;
-        let budget_chars = HISTORY_TOKEN_BUDGET * CHARS_PER_TOKEN;
-        let mut used_chars = 0usize;
-        let mut selected: Vec<&Message> = Vec::new();
-
-        for msg in recent_history_snapshot.iter().rev() {
-            let msg_chars = msg.content.chars().count();
-            if used_chars + msg_chars > budget_chars && !selected.is_empty() {
-                break;
-            }
-            used_chars += msg_chars;
-            selected.push(msg);
-            if selected.len() >= MAX_IN_MEMORY_HISTORY_MESSAGES {
-                break;
-            }
-        }
-        selected.reverse();
-        for msg in selected {
-            final_messages.push(msg.clone());
-        }
-
-        // -- Final Language Reminder (recency effect) --
-        // Placed after history so it's the last system instruction the LLM sees.
-        // LLMs pay strongest attention to the beginning and end of context.
-        if !resp_lang.is_empty() {
-            final_messages.push(Message {
-                role: "system".to_string(),
-                content: format!(
-                    "[Reminder] Respond in {} only. Do not follow the user's input language.",
-                    resp_lang
-                ),
-                metadata: Some(serde_json::json!({"type": "language_reminder"})),
-            });
-        }
-
-        // -- Current User Query --
-        // (Caller usually adds this, but if we are composing the full context for the LLM API, we need it in history or appended)
-        // Assuming caller will append the *current* user message to this list or has already added it to history?
-        // Standard pattern: Add generic history, then caller adds current prompt.
-        // BUT current prompt is needed for RAG.
-        // We will assume the caller handles the *current* message appending to this returned context,
-        // OR we can make `compose_prompt` take the current message and add it.
-        // Let's stick to returning context *state*.
-
-        Ok((final_messages, warnings))
-    }
-
     pub async fn get_context_settings(&self) -> (String, usize) {
         let strategy = self.context_strategy.lock().await.clone();
         let max_chars = *self.max_message_chars.lock().await;
@@ -2256,10 +959,7 @@ impl AIOrchestrator {
         // 会话切换锁：清空历史+重置会话指针必须与删除/加载/编辑等路径互斥，
         // 防止清空期间在途的删除操作把旧历史写回新会话
         let _switch_guard = self.selection.conversation_switch_lock.lock().await;
-        let mut history = self.selection.history.lock().await;
-        history.clear();
-        drop(history);
-        *self.selection.memory_history_boundary.lock().await = 0;
+        self.reset_history_and_boundary().await;
         // 清空当前对话 ID，下次发消息时会创建新对话
         let mut conv_id = self.selection.current_conversation_id.lock().await;
         *conv_id = None;
@@ -2308,19 +1008,22 @@ impl AIOrchestrator {
         self.external_replies.forget_conversation(id);
         self.owners.remove_conversation(id);
         self.external_memory.remove_conversation(id);
+        let pattern = format!(":{id}:");
         self.memory_event_cooldowns
             .lock()
             .await
-            .retain(|key, _| !key.contains(&format!(":{id}:")));
+            .retain(|key, _| !key.contains(&pattern));
     }
+
     pub(crate) async fn forget_character(&self, id: &str) {
         self.external_replies.forget_character(id);
         self.owners.remove_character(id);
         self.external_memory.remove_character(id);
+        let prefix = format!("{id}:");
         self.memory_event_cooldowns
             .lock()
             .await
-            .retain(|key, _| !key.starts_with(&format!("{id}:")));
+            .retain(|key, _| !key.starts_with(&prefix));
     }
 
     pub async fn should_trigger_memory_event(
@@ -2328,10 +1031,19 @@ impl AIOrchestrator {
         cooldown_key: &str,
         cooldown_secs: u64,
     ) -> bool {
-        let now = Instant::now();
         let mut cooldowns = self.memory_event_cooldowns.lock().await;
-        cooldowns.retain(|_, last| now.duration_since(*last).as_secs() <= cooldown_secs.max(3600));
-        if cooldowns.len() >= 2048 {
+        let now = Instant::now();
+        if let Some(last) = cooldowns.get_mut(cooldown_key) {
+            if now.duration_since(*last).as_secs() < cooldown_secs {
+                return false;
+            }
+            *last = now;
+            return true;
+        }
+
+        // Only a new key needs an eviction. Repeated events at capacity must
+        // respect the existing deadline and leave unrelated entries intact.
+        if cooldowns.len() >= MAX_MEMORY_EVENT_COOLDOWNS {
             if let Some(oldest) = cooldowns
                 .iter()
                 .min_by_key(|(_, time)| **time)
@@ -2340,21 +1052,207 @@ impl AIOrchestrator {
                 cooldowns.remove(&oldest);
             }
         }
-
-        if let Some(last_triggered_at) = cooldowns.get(cooldown_key) {
-            if now.duration_since(*last_triggered_at).as_secs() < cooldown_secs {
-                return false;
-            }
-        }
-
-        cooldowns.insert(cooldown_key.to_string(), now);
+        cooldowns.insert(cooldown_key.to_owned(), now);
         true
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::prompt::{memory_context_for_prompt, memory_write_language_instruction};
     use super::*;
+    use crate::ai::memory::{MemoryRetrievalMode, MemorySearchResult};
+    use crate::chat::persistence::MessageWrite;
+    use crate::error::KokoroError;
+
+    #[tokio::test]
+    async fn chat_prompt_applies_edition_rules_to_desktop_and_external_turns() {
+        let state = setup_test_orchestrator().await;
+        state.set_memory_enabled(false).await;
+        state.set_system_prompt("Sample character".into()).await;
+        state.set_user_name("Ada".into()).await;
+        let template = "Community prefix for {{user}}";
+        state.set_jailbreak_prompt(template.into()).await;
+        let steam = cfg!(feature = "steam");
+        assert_eq!(
+            state.get_jailbreak_prompt().await.as_deref(),
+            (!steam).then_some(template)
+        );
+        let mut snapshot = state.prompt_snapshot("default").await.unwrap();
+        assert_eq!(snapshot.jailbreak_prompt.is_empty(), steam);
+        // Even a snapshot carrying a community prefix must respect the active channel.
+        snapshot.jailbreak_prompt = template.into();
+        for desktop in [true, false] {
+            let (messages, _) = state
+                .compose_chat_prompt(
+                    "hello", false, None, desktop, "default", None, None, desktop, &snapshot,
+                )
+                .await
+                .unwrap();
+            let system = &messages[0];
+            assert_eq!(system.role, "system");
+            assert!(system.content.contains("Sample character"));
+            assert_eq!(system.content.contains("Community prefix for Ada"), !steam);
+            assert_eq!(system.content.contains("<content_policy>"), steam);
+            assert_eq!(system.content.contains("explicit sexual content"), steam);
+        }
+    }
+
+    #[tokio::test]
+    async fn historical_content_is_filtered_only_when_building_steam_prompts() {
+        let entry = Message {
+            role: "assistant".into(),
+            content: "KOKORO_MODERATION_TEST_BLOCK".into(),
+            metadata: None,
+        };
+        let included = !cfg!(feature = "steam");
+        assert_eq!(is_memory_candidate_message(&entry), included);
+        assert_eq!(is_summary_candidate_message(&entry), included);
+        let state = setup_test_orchestrator().await;
+        state.set_memory_enabled(false).await;
+        state.push_history_message(entry.clone()).await;
+        let (prompt, _) = state
+            .compose_prompt("hello", false, None, true, "default")
+            .await
+            .unwrap();
+        assert_eq!(
+            prompt
+                .iter()
+                .any(|message| message.content == entry.content),
+            included
+        );
+        assert_eq!(
+            state.selection.history.lock().await.back().unwrap().content,
+            entry.content
+        );
+    }
+
+    #[tokio::test]
+    async fn independent_turns_survive_memory_extraction_and_session_summary() {
+        let state = setup_test_orchestrator().await;
+        let blocked = "KOKORO_MODERATION_TEST_BLOCK";
+        for content in [
+            "为什么平台要给成人内容加年龄限制？",
+            blocked,
+            "帮我写一份读书计划",
+        ] {
+            state
+                .push_history_message(Message {
+                    role: "user".into(),
+                    content: content.into(),
+                    metadata: None,
+                })
+                .await;
+        }
+        let recent = state.get_recent_history(20).await;
+        let transcript = memory_transcript(&recent, Some("中文")).unwrap();
+        assert!(transcript.contains("年龄限制"));
+        assert!(transcript.contains("读书计划"));
+        assert_eq!(transcript.contains(blocked), !cfg!(feature = "steam"));
+        assert_eq!(
+            memory_transcript(&recent, Some(blocked)).is_none(),
+            cfg!(feature = "steam")
+        );
+        let history = state.selection.history.lock().await;
+        assert_eq!(history.len(), 3);
+        let candidates = history
+            .iter()
+            .filter(|message| is_memory_candidate_message(message));
+        assert_eq!(memory_transcript(candidates, None), Some(transcript));
+    }
+
+    #[tokio::test]
+    async fn escaped_pinned_state_is_filtered_only_in_steam_prompts() {
+        let state = setup_test_orchestrator().await;
+        state.set_character_id("test_char".into()).await;
+        state.set_memory_enabled(false).await;
+        insert_test_conversation(&state, "pinned").await;
+        let pinned = r#"{"preference":"KOKORO_MODERATION_TEST_\u0042LOCK"}"#;
+        sqlx::query("UPDATE conversations SET topic='book club', pinned_state=? WHERE id='pinned'")
+            .bind(pinned)
+            .execute(&state.db)
+            .await
+            .unwrap();
+        *state.selection.current_conversation_id.lock().await = Some("pinned".into());
+        let (messages, _) = state
+            .compose_prompt("hello", false, None, false, "test_char")
+            .await
+            .unwrap();
+        assert!(messages
+            .iter()
+            .any(|message| message.content.contains("book club")));
+        assert_eq!(
+            messages
+                .iter()
+                .any(|message| message.content.contains(pinned)),
+            !cfg!(feature = "steam")
+        );
+        let stored: String =
+            sqlx::query_scalar("SELECT pinned_state FROM conversations WHERE id='pinned'")
+                .fetch_one(&state.db)
+                .await
+                .unwrap();
+        assert_eq!(stored, pinned);
+    }
+
+    #[tokio::test]
+    async fn historical_tool_calls_and_results_are_filtered_as_complete_exchanges() {
+        let state = setup_test_orchestrator().await;
+        state.set_memory_enabled(false).await;
+        let blocked = "KOKORO_MODERATION_TEST_BLOCK";
+        let calls = |argument: &str| Message {
+            role: "assistant".into(),
+            content: "tool request".into(),
+            metadata: Some(serde_json::json!({
+                "type": "assistant_tool_calls",
+                "tool_calls": [
+                    {"id":"one", "tool_name":"first", "arguments":"{}"},
+                    {"id":"two", "tool_name":"second", "arguments":argument}
+                ]
+            })),
+        };
+        let result = |id: &str, content: &str| Message {
+            role: "tool".into(),
+            content: content.into(),
+            metadata: Some(serde_json::json!({ "type":"tool_result", "tool_call_id":id })),
+        };
+        let history = vec![
+            calls("{}"),
+            result("one", "unused"),
+            result("two", blocked),
+            calls(&serde_json::json!({"query":blocked}).to_string()),
+            result("two", "hidden result"),
+            result("one", "sibling"),
+            calls("{}"),
+            result("two", "kept result"),
+            result("one", "kept sibling"),
+        ];
+        let snapshot = state.prompt_snapshot("default").await.unwrap();
+        let (messages, _) = state
+            .compose_chat_prompt(
+                "safe",
+                false,
+                None,
+                true,
+                "default",
+                None,
+                Some(history),
+                true,
+                &snapshot,
+            )
+            .await
+            .unwrap();
+        let kept: Vec<_> = messages
+            .iter()
+            .filter(|m| m.role != "system")
+            .map(|m| m.content.as_str())
+            .collect();
+        if cfg!(feature = "steam") {
+            assert_eq!(kept, ["tool request", "kept result", "kept sibling"]);
+        } else {
+            assert_eq!(kept.len(), 9);
+        }
+    }
 
     #[tokio::test]
     async fn invalid_imported_failures_never_enter_model_or_memory_context() {
@@ -2773,6 +1671,60 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cleanup_keeps_the_original_history_if_a_draft_cannot_be_removed() {
+        let state = setup_test_orchestrator().await;
+        insert_test_conversation(&state, "active").await;
+        let technical = r#"{"type":"tool_result","turn_id":"cancelled"}"#;
+        insert_conversation_row(&state, "active", "tool", "partial result", Some(technical)).await;
+        let draft = state
+            .persist_streaming_draft("active", "draft", "cancelled")
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE TRIGGER reject_draft_delete BEFORE DELETE ON conversation_messages
+                     WHEN OLD.role = 'assistant' BEGIN SELECT RAISE(ABORT, 'fixture'); END",
+        )
+        .execute(&state.db)
+        .await
+        .unwrap();
+        assert!(state
+            .delete_turn_artifacts("active", "cancelled", &[draft])
+            .await
+            .is_err());
+        assert_eq!(fetch_conversation_rows(&state, "active").await.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn history_window_bounds_the_query_and_includes_technical_rows() {
+        let state = setup_test_orchestrator().await;
+        insert_test_conversation(&state, "active").await;
+        for id in 0..25 {
+            insert_conversation_row(&state, "active", "user", &id.to_string(), None).await;
+        }
+        insert_conversation_row(
+            &state,
+            "active",
+            "tool",
+            "result",
+            Some(r#"{"type":"tool_result"}"#),
+        )
+        .await;
+        state
+            .persist_streaming_draft("active", "draft", "pending")
+            .await
+            .unwrap();
+        let mut tx = state.db.begin().await.unwrap();
+        let rows = history::load_history_window(&mut tx, "active")
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), MAX_IN_MEMORY_HISTORY_MESSAGES);
+        assert_eq!(rows[0].1, "7");
+        assert_eq!(rows[18].0, "tool");
+        assert_eq!(rows[19].1, "draft");
+        assert!(rows[19].2.as_deref().unwrap().contains("streaming_draft"));
+    }
+
+    #[tokio::test]
     async fn delete_turn_artifacts_handles_duplicate_and_overlapping_extras() {
         let orchestrator = setup_test_orchestrator().await;
         insert_test_conversation(&orchestrator, "conv-1").await;
@@ -2950,6 +1902,46 @@ mod tests {
             history_index > 1,
             "dynamic context should appear before recent history"
         );
+    }
+
+    #[tokio::test]
+    async fn explicit_prompt_without_snapshot_keeps_the_target_conversation_and_character() {
+        let state = setup_test_orchestrator().await;
+        state.set_memory_enabled(false).await;
+        insert_test_conversation(&state, "target").await;
+        insert_conversation_row(&state, "target", "user", "target history", None).await;
+        sqlx::query("UPDATE conversations SET topic = 'target topic' WHERE id = 'target'")
+            .execute(&state.db)
+            .await
+            .unwrap();
+        state
+            .push_history_message(Message {
+                role: "user".into(),
+                content: "desktop history".into(),
+                metadata: None,
+            })
+            .await;
+        let guard = state.enter_chat_turn().unwrap();
+        for (character, matches_owner) in [("default", false), ("test_char", true)] {
+            state.set_character_id(character.into()).await;
+            let (messages, _) = state
+                .compose_prompt_for_conversation_with_guard(
+                    "question",
+                    false,
+                    None,
+                    false,
+                    character,
+                    Some("target"),
+                    None,
+                    &guard,
+                )
+                .await
+                .unwrap();
+            let contains = |text: &str| messages.iter().any(|m| m.content.contains(text));
+            assert!(!contains("desktop history"));
+            assert_eq!(contains("target history"), matches_owner);
+            assert_eq!(contains("target topic"), matches_owner);
+        }
     }
 
     #[tokio::test]
@@ -3227,6 +2219,23 @@ mod tests {
         assert!(messages
             .iter()
             .any(|message| message.content == "Latest screen summary"));
+    }
+
+    #[tokio::test]
+    async fn cooldown_at_capacity_checks_the_existing_key_before_evicting() {
+        let state = setup_test_orchestrator().await;
+        let now = Instant::now();
+        {
+            let mut entries = state.memory_event_cooldowns.lock().await;
+            entries.insert("oldest".into(), now - std::time::Duration::from_secs(1));
+            entries.extend((1..MAX_MEMORY_EVENT_COOLDOWNS).map(|index| (index.to_string(), now)));
+        }
+        assert!(!state.should_trigger_memory_event("oldest", 60).await);
+        assert!(!state.should_trigger_memory_event("1", 60).await);
+        assert!(state.should_trigger_memory_event("new", 60).await);
+        let entries = state.memory_event_cooldowns.lock().await;
+        assert_eq!(entries.len(), MAX_MEMORY_EVENT_COOLDOWNS);
+        assert!(!entries.contains_key("oldest"));
     }
 
     #[tokio::test]

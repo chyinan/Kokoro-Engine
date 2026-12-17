@@ -3,6 +3,7 @@ import { motion, AnimatePresence } from "framer-motion";
 import { clsx } from "clsx";
 import { AlertCircle, Edit2, RefreshCw, Check, X, Languages, CornerDownLeft, ChevronDown, Wrench, Eye, Maximize2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { moderationMessage } from "@/lib/moderation";
 import type { ToolTraceItem } from "../../lib/kokoro-bridge";
 import type { EditMessageResult } from "../../lib/chat/application";
 import type { ChatPanelMessage } from "../../lib/chat/turn-state";
@@ -78,6 +79,8 @@ function getToolStatusClassName(tool: ToolTraceItem): string {
 }
 
 function renderToolDetail(tool: ToolTraceItem, t: TranslateFn): string {
+    const blocked = tool.isError && moderationMessage(tool.text, t);
+    if (blocked) return blocked;
     if (tool.approvalStatus === "requested") {
         return `${tool.text}\n${t("chat.tools.detail.waiting_approval", { defaultValue: "等待用户审批后继续。" })}`;
     }
@@ -410,7 +413,7 @@ export const ChatMessage = memo(function ChatMessage({
                             <X size={14} />
                         </button>
                     </div>
-                    {editError && <div role="alert" className="break-words text-xs text-red-300">{editError}</div>}
+                    {editError && <div role="alert" className="break-words text-xs text-red-300">{moderationMessage(editError, t) ?? editError}</div>}
                 </div>
             ) : (
                 <>
@@ -486,7 +489,7 @@ export const ChatMessage = memo(function ChatMessage({
                 <div role="alert" className="mt-2 flex items-start gap-1.5 text-xs text-red-300">
                     <AlertCircle size={12} className="mt-0.5 shrink-0" />
                     <span className="min-w-0 break-words [overflow-wrap:anywhere]">
-                        {t("chat.speech_failed", { error: msg.speechError })}
+                        {moderationMessage(msg.speechError, t) ?? t("chat.speech_failed", { error: msg.speechError })}
                     </span>
                 </div>
             )}

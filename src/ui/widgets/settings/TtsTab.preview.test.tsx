@@ -10,6 +10,10 @@ import { getLatestTtsRequestId, type TtsSystemConfig } from "@/lib/kokoro-bridge
 import TtsTab from "./TtsTab";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+vi.mock("@/lib/kokoro-bridge", async importOriginal => ({
+    ...await importOriginal<typeof import("@/lib/kokoro-bridge")>(),
+    getAlignmentStatus: async () => "missing",
+}));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
 vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 
@@ -69,6 +73,21 @@ describe("Test Voice feedback", () => {
         }
     });
 
+    it("cancels just the pending preview when the panel closes", async () => {
+        const requests = vi.fn();
+        window.addEventListener("kokoro-tts-stop", requests);
+        try {
+            await click("test");
+            const preview = getLatestTtsRequestId();
+            await act(async () => root.render(null));
+            expect(requests).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+                detail: { request_id: preview },
+            }));
+        } finally {
+            window.removeEventListener("kokoro-tts-stop", requests);
+        }
+    });
+
     it("only displays playback failures for its current preview", async () => {
         playbackError("chat_turn");
         expect(container.querySelector('[role="alert"]')).toBeNull();
@@ -100,34 +119,92 @@ describe("Test Voice feedback", () => {
         gpt_models: [`GPT_weights/${id}.ckpt`], sovits_models: [`SoVITS_weights/${id}.pth`],
     });
 
-    async function openModelSettings() {
+    async function openProvider(provider: TtsSystemConfig["providers"][number], activeId: string, voice = "") {
         vi.stubGlobal("scrollTo", vi.fn()); // Framer Motion measures the expanded form in jsdom.
+        const onVoiceChange = vi.fn();
+        const onChange = vi.fn<(config: TtsSystemConfig) => void>();
         function Settings() {
             const [config, setConfig] = useState<TtsSystemConfig>({
                 cache: { enabled: false, max_entries: 1, ttl_secs: 60 }, queue: { max_concurrent: 1 },
-                providers: [{ id: "local", enabled: true, provider_type: "gpt_sovits",
-                    extra: { install_path: "D:/A", gpt_weights: "manual.ckpt" } }],
+                providers: [provider],
             });
-            return <TtsTab ttsConfig={config} onTtsConfigChange={setConfig} providers={[]} voices={[]}
+            return <TtsTab ttsConfig={config} onTtsConfigChange={next => { onChange(next); setConfig(next); }} providers={[]} voices={[]}
                 isTtsLoading={false} onRefresh={vi.fn()} ttsEnabled onTtsEnabledChange={vi.fn()}
-                ttsProviderId="local" onTtsProviderIdChange={vi.fn()} ttsVoice="" onTtsVoiceChange={vi.fn()}
+                ttsProviderId={activeId} onTtsProviderIdChange={vi.fn()} ttsVoice={voice} onTtsVoiceChange={onVoiceChange}
                 ttsSpeed="1" onTtsSpeedChange={vi.fn()} ttsPitch="1" onTtsPitchChange={vi.fn()} />;
         }
         await act(async () => root.render(<Settings />));
         const edit = Array.from(container.querySelectorAll("button"))
             .find(button => button.textContent === "settings.tts.manage_providers.edit")!;
         await act(async () => edit.click());
+        return { onVoiceChange, provider: () => onChange.mock.lastCall![0].providers[0] };
+    }
+
+    function editInput(input: HTMLInputElement, value: string) {
+        return act(async () => {
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+            input.dispatchEvent(new Event("input", { bubbles: true }));
+        });
+    }
+
+    it("keeps optional OmniVoice settings typed and preserves unrelated fields", async () => {
+        const ui = await openProvider({
+            id: "voice", enabled: true, provider_type: "omnivoice",
+            extra: { speed: "1.1", denoise: "off", retained: true },
+        }, "voice");
+        const speed = container.querySelector<HTMLInputElement>('input[placeholder="1.0"]')!;
+        const denoise = container.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+        expect(speed.value).toBe("1.1");
+        expect(denoise.checked).toBe(false);
+        await act(async () => denoise.click());
+        await editInput(speed, "1.2");
+        expect(ui.provider().extra).toEqual({ speed: 1.2, denoise: true, retained: true });
+        await editInput(speed, "");
+        await editInput(container.querySelector('input[placeholder="D:/path/to/reference.wav"]')!, "C:/voice.wav");
+        expect(ui.provider().extra).toEqual({ denoise: true, retained: true, ref_audio_path: "C:/voice.wav" });
+    });
+
+    it.each([true, false])("applies legacy speech model fallback to the correct voice (active: %s)", async active => {
+        const ui = await openProvider({
+            id: "voice", enabled: true, provider_type: "openai",
+            model: "gpt-4o-mini-tts", default_voice: "voice_marin", extra: {},
+        }, active ? "voice" : "browser", "marin");
+        await editInput(container.querySelector('[list="tts-models-voice"]')!, "tts-1");
+        expect(ui.provider().model).toBe("tts-1");
+        if (active) expect(ui.onVoiceChange).toHaveBeenCalledExactlyOnceWith("alloy");
+        else expect(ui.onVoiceChange).not.toHaveBeenCalled();
+        expect(ui.provider().default_voice).toBe(active ? "voice_marin" : "alloy");
+    });
+
+    async function openModelSettings() {
+        await openProvider({ id: "local", enabled: true, provider_type: "gpt_sovits",
+            extra: { install_path: "D:/A", gpt_weights: "manual.ckpt" } }, "local");
         const scan = container.querySelector<HTMLButtonElement>('button[title="Scan for models"]')!;
         const input = scan.parentElement!.querySelector("input")!;
         return {
-            change: (path: string) => act(async () => {
-                Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, path);
-                input.dispatchEvent(new Event("input", { bubbles: true }));
-            }),
+            change: (path: string) => editInput(input, path),
             scan: () => act(async () => scan.click()),
             options: () => Array.from(container.querySelectorAll<HTMLOptionElement>("datalist option"), option => option.value),
         };
     }
+
+    it("drops a removed provider's scan even when the replacement reuses the same ID and path", async () => {
+        const old = deferred<ReturnType<typeof models>>();
+        vi.mocked(invoke).mockReturnValueOnce(old.promise);
+        const ui = await openProvider({
+            id: "gpt_sovits", enabled: true, provider_type: "gpt_sovits", extra: { install_path: "D:/A" },
+        }, "browser");
+        const buttons = Array.from(container.querySelectorAll("button"));
+        const done = buttons.find(button => button.textContent === "settings.tts.manage_providers.done")!;
+        const add = buttons.find(button => button.textContent === "settings.tts.manage_providers.add gpt sovits")!;
+        await act(async () => (done.nextElementSibling as HTMLButtonElement).click());
+        await act(async () => add.click());
+        await editInput(container.querySelector('input[placeholder="D:/Software/GPT-SoVITS-1007-cu124"]')!, "D:/A");
+        expect(ui.provider().id).toBe("gpt_sovits");
+        expect(invoke).toHaveBeenCalledExactlyOnceWith("list_gpt_sovits_models", { installPath: "D:/A" }, undefined);
+        await act(async () => old.resolve(models("old")));
+        expect(container.querySelector("datalist option")).toBeNull();
+    });
 
     it("clears model suggestions on a directory edit without clearing manual weights", async () => {
         vi.mocked(invoke).mockResolvedValueOnce(models("a"));
@@ -165,29 +242,12 @@ describe("Test Voice feedback", () => {
     });
 
     async function openSpeechModels(type: "openai" | "openai_realtime") {
-        vi.stubGlobal("scrollTo", vi.fn());
-        function Settings() {
-            const [config, setConfig] = useState<TtsSystemConfig>({
-                cache: { enabled: false, max_entries: 1, ttl_secs: 60 }, queue: { max_concurrent: 1 },
-                providers: [{ id: "voice", enabled: true, provider_type: type, extra: {},
-                    base_url: "https://a.example/v1", model: "manual-model" }],
-            });
-            return <TtsTab ttsConfig={config} onTtsConfigChange={setConfig} providers={[]} voices={[]}
-                isTtsLoading={false} onRefresh={vi.fn()} ttsEnabled onTtsEnabledChange={vi.fn()}
-                ttsProviderId="browser" onTtsProviderIdChange={vi.fn()} ttsVoice="" onTtsVoiceChange={vi.fn()}
-                ttsSpeed="1" onTtsSpeedChange={vi.fn()} ttsPitch="1" onTtsPitchChange={vi.fn()} />;
-        }
-        await act(async () => root.render(<Settings />));
-        const edit = Array.from(container.querySelectorAll("button"))
-            .find(button => button.textContent === "settings.tts.manage_providers.edit")!;
-        await act(async () => edit.click());
+        await openProvider({ id: "voice", enabled: true, provider_type: type, extra: {},
+            base_url: "https://a.example/v1", model: "manual-model" }, "browser");
         const button = container.querySelector<HTMLButtonElement>('[aria-label="settings.tts.fields.fetch_models"]')!;
         const input = container.querySelector<HTMLInputElement>('[placeholder="https://api.openai.com/v1"]')!;
         return {
-            change: () => act(async () => {
-                Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "https://b.example/v1");
-                input.dispatchEvent(new Event("input", { bubbles: true }));
-            }),
+            change: () => editInput(input, "https://b.example/v1"),
             button,
             fetch: () => act(async () => button.click()),
             options: () => Array.from(container.querySelectorAll<HTMLOptionElement>("#tts-models-voice option"), o => o.value),

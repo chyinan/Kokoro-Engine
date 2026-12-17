@@ -21,6 +21,7 @@ export type FrontendTtsRuntime = {
 export type FrontendRuntimeState = {
   activeCharacterId: string | null;
   live2dModel: string | null;
+  vrmModel?: string | null;
   /** Identifies whether the current value is a user override or character asset. */
   live2dModelSource?: FrontendAssetSource;
   background: string | null;
@@ -53,6 +54,7 @@ export function snapshotFrontendRuntime(
   return {
     activeCharacterId: state.activeCharacterId,
     live2dModel: state.live2dModel,
+    ...(state.vrmModel === undefined ? {} : { vrmModel: state.vrmModel }),
     ...(state.live2dModelSource === undefined ? {} : { live2dModelSource: state.live2dModelSource }),
     background: state.background,
     ...(state.backgroundSource === undefined ? {} : { backgroundSource: state.backgroundSource }),
@@ -111,6 +113,7 @@ export function resolveFrontendRuntimeProfile(
   return {
     activeCharacterId: runtime.character_id,
     live2dModel: live2d.value,
+    ...(runtime.vrm_model ? { vrmModel: runtime.vrm_model } : {}),
     live2dModelSource: live2d.source,
     background: background.value,
     backgroundSource: background.source,

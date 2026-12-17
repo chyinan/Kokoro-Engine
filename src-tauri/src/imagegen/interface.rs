@@ -11,6 +11,7 @@ pub enum ImageGenError {
     Timeout(String),
     ConfigError(String),
     Unavailable(String),
+    ContentBlocked(String),
 }
 
 impl fmt::Display for ImageGenError {
@@ -21,6 +22,7 @@ impl fmt::Display for ImageGenError {
             ImageGenError::Timeout(msg) => write!(f, "Timeout: {}", msg),
             ImageGenError::ConfigError(msg) => write!(f, "Config error: {}", msg),
             ImageGenError::Unavailable(msg) => write!(f, "Unavailable: {}", msg),
+            ImageGenError::ContentBlocked(code) => f.write_str(code),
         }
     }
 }
@@ -43,12 +45,12 @@ pub struct ImageGenParams {
     #[serde(default)]
     pub negative_prompt: Option<String>,
     #[serde(default)]
-    pub size: Option<String>,    // e.g. "1024x1024"
+    pub size: Option<String>, // e.g. "1024x1024"
     #[serde(default)]
     pub quality: Option<String>, // e.g. "standard", "hd"
     #[serde(default)]
-    pub style: Option<String>,   // e.g. "vivid", "natural"
-    pub n: usize,                // Number of images to generate (default 1)
+    pub style: Option<String>, // e.g. "vivid", "natural"
+    pub n: usize, // Number of images to generate (default 1)
 }
 
 impl Default for ImageGenParams {

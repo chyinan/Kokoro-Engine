@@ -1,13 +1,54 @@
 import path from "path";
+import { cp } from "node:fs/promises";
 import { defineConfig } from "vitest/config";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 
 const host = process.env.TAURI_DEV_HOST;
+const desktopBuild = Boolean(process.env.TAURI_ENV_PLATFORM);
 
 // https://vite.dev/config/
-export default defineConfig(async () => ({
-  plugins: [react(), tailwindcss()],
+export default defineConfig(async ({ mode }) => ({
+  define: {
+    "import.meta.env.KOKORO_HAS_HIYORI": JSON.stringify(mode !== "steam" ||
+      (process.env.KOKORO_STEAM_NO_LIVE2D !== "1" && process.env.KOKORO_STEAM_NO_HIYORI !== "1")),
+    "import.meta.env.KOKORO_HAS_DEFAULT_VRM": JSON.stringify(mode !== "steam" || process.env.KOKORO_STEAM_NO_DEFAULT_VRM !== "1"),
+  },
+  plugins: [
+    mode === "steam" && process.env.KOKORO_STEAM_NO_LIVE2D === "1" && {
+      name: "omit-cubism",
+      enforce: "pre" as const,
+      load(id) {
+        if (id.endsWith("/live2d/Live2DViewerLoader.tsx")) return "export default function Disabled(){return null}";
+      },
+    },
+    react(),
+    tailwindcss(),
+    mode === "steam" && {
+      name: "steam-locales",
+      enforce: "pre" as const,
+      transform(source, id) {
+        if (!/\/src\/ui\/locales\/[^/]+\.json$/.test(id)) return;
+        const catalog = JSON.parse(source);
+        delete catalog.settings.jailbreak;
+        delete catalog.settings.tabs.jailbreak;
+        return JSON.stringify(catalog);
+      },
+    },
+    (desktopBuild || mode === "steam") && {
+      name: "desktop-public-assets",
+      apply: "build" as const,
+      async writeBundle({ dir }) {
+        if (!dir) return;
+        // The live2d:// handler reads these from Tauri's resource directory.
+        // Keep the web build standalone without embedding models twice on desktop.
+        const publicDir = path.resolve(__dirname, "public");
+        const models = path.join(publicDir, "live2d");
+        await cp(publicDir, dir, { recursive: true, filter: source => source !== models &&
+          !(mode === "steam" && process.env.KOKORO_STEAM_NO_LIVE2D === "1" && path.basename(source) === "live2dcubismcore.min.js") });
+      },
+    },
+  ],
   resolve: {
     alias: {
       "@": path.resolve(__dirname, "./src"),
@@ -36,6 +77,7 @@ export default defineConfig(async () => ({
     },
   },
   build: {
+    copyPublicDir: !desktopBuild && mode !== "steam",
     rollupOptions: {
       input: {
         main: path.resolve(__dirname, "index.html"),
@@ -44,6 +86,11 @@ export default defineConfig(async () => ({
       },
       output: {
         entryFileNames: 'assets/[name]-[hash].js',
+        // Keep both halves of Three.js behind the VRM viewer's lazy import.
+        manualChunks(id) {
+          if (id.endsWith("/three/build/three.core.js")) return "three-core";
+          if (id.endsWith("/three/build/three.module.js")) return "three-webgl";
+        },
       },
     },
   },

@@ -155,6 +155,25 @@ describe("ChatPanel draft preservation", () => {
         expect(button).not.toBeNull();
         await act(async () => button!.click());
     }
+    it("keeps the draft, attachments and voice session while the composer is collapsed", async () => {
+        await loadImageDraft();
+        record();
+        const interruptListeners = () => vi.mocked(listen).mock.calls.filter(([name]) => name === "voice-interrupt-stt");
+        const before = interruptListeners().length;
+        const click = (label: string) => act(() => {
+            container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!.click();
+        });
+        click("chat.actions.collapse");
+        expect(container.querySelector("textarea")).toBeNull();
+        await act(async () => chat.set({ conversation_id: "another", generation: 2 }));
+        await finish("spoken while closed");
+        click("chat.actions.open");
+        expect(chat.send).not.toHaveBeenCalled();
+        expect(container.querySelector("textarea")?.value).toContain(draftText.trim());
+        expect(container.querySelector("textarea")?.value).toContain("spoken while closed");
+        expect(container.querySelector('img[alt="pending"]')?.getAttribute("src")).toBe(draftImage);
+        expect(interruptListeners()).toHaveLength(before);
+    });
     it("keeps the unsent text and image when another window wins admission", async () => {
         await loadImageDraft();
         chat.send.mockRejectedValueOnce({ code: "Chat", message: "chat_turn_busy: A chat turn is already in progress" });

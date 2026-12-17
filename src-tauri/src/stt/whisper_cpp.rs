@@ -11,13 +11,19 @@ use serde::Deserialize;
 use std::time::Duration;
 
 pub struct WhisperCppProvider {
+    provider_id: String,
     base_url: String,
     client: reqwest::Client,
 }
 
 impl WhisperCppProvider {
     pub fn new(base_url: Option<String>) -> Self {
+        Self::with_id("whisper_cpp".into(), base_url)
+    }
+
+    pub(super) fn with_id(provider_id: String, base_url: Option<String>) -> Self {
         Self {
+            provider_id,
             base_url: base_url.unwrap_or_else(|| "http://127.0.0.1:8080".to_string()),
             client: reqwest::Client::new(),
         }
@@ -43,7 +49,7 @@ struct WhisperCppSegment {
 #[async_trait]
 impl SttEngine for WhisperCppProvider {
     fn id(&self) -> String {
-        "whisper_cpp".to_string()
+        self.provider_id.clone()
     }
 
     async fn is_available(&self) -> bool {

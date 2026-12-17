@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act } from "react";
+import { act, StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
@@ -24,7 +24,56 @@ vi.mock("./lib/db", () => ({ db: { getAllImages: async () => [] }, characterDb: 
 
 afterEach(() => {
   localStorage.clear();
+  vi.mocked(listen).mockReset();
   vi.clearAllMocks();
+});
+
+it("releases the first progress listener when StrictMode remounts before registration completes", async () => {
+  const initial = deferred<() => void>();
+  const stopInitial = vi.fn();
+  const stopCurrent = vi.fn();
+  let registrations = 0;
+  vi.mocked(invoke).mockImplementation(() => new Promise(() => {}));
+  vi.mocked(listen).mockImplementation(async name => {
+    if (name !== "memory:embedding-model-progress") return () => {};
+    return ++registrations === 1 ? initial.promise : stopCurrent;
+  });
+
+  const root = createRoot(document.createElement("div"));
+  try {
+    await act(async () => root.render(<StrictMode><App /></StrictMode>));
+    expect(registrations).toBe(2);
+    await act(async () => initial.resolve(stopInitial));
+    expect(stopInitial).toHaveBeenCalledOnce();
+    expect(stopCurrent).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => root.unmount());
+  }
+  expect(stopCurrent).toHaveBeenCalledOnce();
+});
+
+it("shows provider settings even when another startup request fails and others are pending", async () => {
+  localStorage.setItem("kokoro_onboarding_draft", serializeOnboardingDraft({
+    ...createOnboardingDraft(), step: "provider", characterId: "kai", language: "en",
+  }));
+  vi.mocked(invoke).mockImplementation(async command => {
+    if (command === "get_bot_status") throw new Error("Unavailable");
+    if (command === "list_characters" || command === "list_character_templates") return [];
+    if (command === "get_committed_character_runtime" || command === "get_user_profile_settings") return null;
+    if (command === "get_llm_config") return { active_provider: "test", providers: [{
+      id: "test", provider_type: "ollama", base_url: "http://127.0.0.1:11434", model: "saved-model",
+    }] };
+    return new Promise(() => {});
+  });
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(<App />));
+    expect(host.querySelector<HTMLInputElement>("#onboarding-provider-model")?.value).toBe("saved-model");
+    expect(vi.mocked(invoke).mock.calls.map(([name]) => name)).not.toContain("get_memory_embedding_model_status");
+  } finally {
+    act(() => root.unmount());
+  }
 });
 
 it.each(["downloading", "verifying"])("keeps the failed %s attempt retryable even when model files already exist", async stage => {
@@ -58,6 +107,12 @@ it.each(["downloading", "verifying"])("keeps the failed %s attempt retryable eve
   const root = createRoot(host);
   try {
     await act(async () => root.render(<App />));
+    expect(download).not.toHaveBeenCalled();
+    expect(host.querySelector("[data-onboarding-chat-input]")).not.toBeNull();
+    const startupCommands = vi.mocked(invoke).mock.calls.map(([command]) => command);
+    expect(startupCommands).not.toContain("list_tts_voices");
+    expect(startupCommands).not.toContain("list_tts_providers");
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-onboarding-action="memory-model"]')!.click());
     expect(download).toHaveBeenCalledOnce();
     const handler = vi.mocked(listen).mock.calls.find(([name]) => name === "memory:embedding-model-progress")![1];
     const report = (stageName: string = stage) => act(async () => handler({ event: "memory:embedding-model-progress", id: 1, payload: {

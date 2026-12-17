@@ -7,7 +7,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { characterDb } from "@/lib/db";
-import { listCharacters, type CharacterRecord } from "@/lib/kokoro-bridge";
+import { getProactiveEnabled, listCharacters, type CharacterRecord } from "@/lib/kokoro-bridge";
+import { deferred } from "@/lib/chat/__tests__/harness";
 import CharacterManager, { type CharacterManagerRef } from "./CharacterManager";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -32,6 +33,7 @@ vi.mock("@/lib/db", () => ({
 }));
 
 const mockUpdateCharacter = vi.fn();
+const mockUpdateCharacterWithAvatar = vi.fn();
 const mockCreateCharacter = vi.fn();
 const mockCreateCharacterWithAvatar = vi.fn();
 const mockDeleteCharacter = vi.fn(async (_id?: string) => undefined);
@@ -42,6 +44,7 @@ vi.mock("@/lib/kokoro-bridge", async (importOriginal) => {
     ...actual,
     listCharacters: vi.fn(async () => [char1, char2, char3]),
     updateCharacter: (c: CharacterRecord) => mockUpdateCharacter(c),
+    updateCharacterWithAvatar: (c: CharacterRecord, bytes: Uint8Array) => mockUpdateCharacterWithAvatar(c, bytes),
     createCharacter: (c: CharacterRecord) => mockCreateCharacter(c),
     createCharacterWithAvatar: (c: CharacterRecord, bytes: Uint8Array) => mockCreateCharacterWithAvatar(c, bytes),
     deleteCharacter: (id: string) => mockDeleteCharacter(id),
@@ -203,18 +206,20 @@ describe("CharacterManager lifecycle and draft management", () => {
     expect(removeAvatar()).toBeUndefined();
   });
 
-  async function mountEditor(first = char1, activate?: (id: string) => Promise<void>) {
+  async function mountEditor(first = char1, activate?: (id: string) => Promise<void>, updateRuntime = vi.fn(async () => {})) {
     const ref = createRef<CharacterManagerRef>();
     const publish = vi.fn();
+    let replaceCatalog!: (catalog: CharacterRecord[]) => void;
     vi.mocked(listCharacters).mockResolvedValueOnce([first, char2]);
     function Parent() {
       const [active, setActive] = useState(first.id);
       const [characters, setCharacters] = useState([first, char2]);
+      replaceCatalog = setCharacters;
       return createElement(CharacterManager, {
         ref, characters, activeCharacterId: active,
         onActivateCharacter: async id => { await activate?.(id); setActive(id); },
         onCharactersChanged: next => { publish(next); setCharacters(Array.from(next)); },
-        onCharacterRuntimeChange: async () => {},
+        onCharacterRuntimeChange: updateRuntime,
         responseLanguage: "", onResponseLanguageChange: vi.fn(),
         userLanguage: "", onUserLanguageChange: vi.fn(),
       });
@@ -232,7 +237,8 @@ describe("CharacterManager lifecycle and draft management", () => {
       container.querySelectorAll<HTMLButtonElement>(".group.relative > button")[index].click();
     });
     const save = () => ref.current!.saveDraft();
-    return { name, typeName, select, save, publish };
+    const refresh = (first: CharacterRecord) => act(async () => replaceCatalog([first, char2]));
+    return { name, typeName, select, save, publish, refresh };
   }
 
   async function importCard() {
@@ -364,8 +370,104 @@ describe("CharacterManager lifecycle and draft management", () => {
     expect(publish.mock.lastCall![0][0]).toMatchObject({ name: char1.name, avatar_path: null });
     await act(async () => { await save(); });
     expect(mockUpdateCharacter).toHaveBeenNthCalledWith(2, expect.objectContaining({
-      id: char1.id, name: "After remove", avatar_path: null,
+      id: char1.id, name: "After remove",
     }));
+    expect(mockUpdateCharacter.mock.calls[1][0]).not.toHaveProperty("avatar_path");
+    expect(publish.mock.lastCall![0][0]).toMatchObject({ name: "After remove", avatar_path: null });
+  });
+
+  it("keeps untouched fields from the latest catalog when saving a name", async () => {
+    const { name, typeName, refresh, save, publish } = await mountEditor();
+    await typeName("Local name");
+    const current = { ...char1, user_nickname: "New nickname", persona: "New persona", runtime_profile_json: '{"proactive_enabled":false}' };
+    await refresh(current);
+    expect(name().value).toBe("Local name");
+    const persona = container.querySelector<HTMLTextAreaElement>('textarea[placeholder="settings.persona.edit.persona_placeholder"]')!;
+    expect(persona.value).toBe(current.persona);
+    await act(async () => { await save(); });
+    const request = mockUpdateCharacter.mock.calls[0][0];
+    expect(request).toMatchObject({ name: "Local name", persona: current.persona, user_nickname: current.user_nickname });
+    expect(request).not.toHaveProperty("runtime_profile_json");
+    expect(request).not.toHaveProperty("avatar_path");
+    expect(publish.mock.lastCall![0][0]).toMatchObject({ name: "Local name", runtime_profile_json: current.runtime_profile_json });
+  });
+
+  it("does not republish an older startup catalog after an external refresh or unmount", async () => {
+    const pending = deferred<CharacterRecord[]>();
+    vi.mocked(listCharacters).mockReturnValueOnce(pending.promise);
+    const publish = vi.fn();
+    const render = (characters: CharacterRecord[]) => act(async () => {
+      root.render(createElement(CharacterManager, {
+        characters, activeCharacterId: char1.id, onCharactersChanged: publish,
+        onActivateCharacter: vi.fn(async () => {}), onCharacterRuntimeChange: vi.fn(async () => {}),
+        responseLanguage: "", onResponseLanguageChange: vi.fn(),
+        userLanguage: "", onUserLanguageChange: vi.fn(),
+      }));
+    });
+    await render([char1]);
+    await render([{ ...char1, name: "Refreshed" }]);
+    await act(async () => pending.resolve([char1, char2]));
+    expect(publish).not.toHaveBeenCalled();
+    expect(container.querySelector<HTMLInputElement>('input[placeholder="settings.persona.edit.name_placeholder"]')?.value).toBe("Refreshed");
+    await act(async () => root.render(null));
+    const late = deferred<CharacterRecord[]>();
+    vi.mocked(listCharacters).mockReturnValueOnce(late.promise);
+    await render([char1]);
+    await act(async () => root.render(null));
+    await act(async () => late.resolve([char1]));
+    expect(publish).not.toHaveBeenCalled();
+  });
+
+  it("merges a committed edit into the latest catalog while a different field is still being edited", async () => {
+    const { typeName, refresh, save, publish } = await mountEditor();
+    const pending = deferred<void>();
+    mockUpdateCharacter.mockReturnValueOnce(pending.promise);
+    await typeName("Submitted");
+    let saving!: ReturnType<typeof save>;
+    await act(async () => { saving = save(); });
+    const nickname = container.querySelector<HTMLInputElement>('input[placeholder="settings.persona.edit.nickname_placeholder"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(nickname, "Edited later");
+      nickname.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const updated = { ...char1, avatar_path: "new.png", runtime_profile_json: '{"response_language":"中文"}' };
+    await refresh(updated);
+    await act(async () => { pending.resolve(); await saving; });
+    expect(publish.mock.lastCall![0][0]).toMatchObject({ ...updated, name: "Submitted", updated_at: expect.any(Number) });
+    await refresh({ ...updated, name: "New external name" });
+    await act(async () => { await save(); });
+    expect(mockUpdateCharacter.mock.lastCall![0]).toMatchObject({ name: "New external name", user_nickname: "Edited later" });
+  });
+
+  it("binds a delayed avatar read to its original character and the latest saved text", async () => {
+    const { refresh, select, name } = await mountEditor();
+    const pending = deferred<ArrayBuffer>();
+    const input = container.querySelector<HTMLInputElement>('input[type="file"]')!;
+    Object.defineProperty(input, "files", { value: [{ arrayBuffer: () => pending.promise }] });
+    await act(async () => { input.dispatchEvent(new Event("change", { bubbles: true })); });
+    await refresh({ ...char1, name: "New name", persona: "New persona" });
+    await select(1);
+    await act(async () => pending.resolve(new Uint8Array([1, 2, 3]).buffer));
+    expect(mockUpdateCharacterWithAvatar).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      id: char1.id, name: "New name", persona: "New persona",
+    }), new Uint8Array([1, 2, 3]));
+    expect(name().value).toBe(char2.name);
+  });
+
+  it.each(["read", "save"])("ignores a delayed proactive %s after switching characters", async operation => {
+    const pending = deferred<boolean>();
+    if (operation === "read") vi.mocked(getProactiveEnabled).mockReturnValueOnce(pending.promise);
+    const save = vi.fn(async () => { await pending.promise; });
+    const { select } = await mountEditor(char1, undefined, save);
+    const toggle = () => container.querySelector<HTMLButtonElement>("button[aria-pressed]")!;
+    if (operation === "save") {
+      await act(async () => toggle().click());
+      expect(save).toHaveBeenCalledWith({ proactiveEnabled: false });
+    }
+    await select(1);
+    expect(toggle().getAttribute("aria-pressed")).toBe("true");
+    await act(async () => pending.resolve(false));
+    expect(toggle().getAttribute("aria-pressed")).toBe("true");
   });
 
   it("serializes an immediate global save behind avatar removal on the original character", async () => {
@@ -388,8 +490,10 @@ describe("CharacterManager lifecycle and draft management", () => {
     await act(async () => { finish(); await saving; });
     expect(mockUpdateCharacter).toHaveBeenCalledTimes(2);
     expect(mockUpdateCharacter).toHaveBeenNthCalledWith(2, expect.objectContaining({
-      id: char1.id, name: "Draft before remove", avatar_path: null,
+      id: char1.id, name: "Draft before remove",
     }));
+    expect(mockUpdateCharacter.mock.calls[1][0]).not.toHaveProperty("avatar_path");
+    expect(publish.mock.lastCall![0][0].avatar_path).toBeNull();
     expect(name().value).toBe("B draft");
     expect(publish.mock.lastCall![0][1].name).toBe(char2.name);
     await select(0);

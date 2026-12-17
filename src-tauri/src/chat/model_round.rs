@@ -121,6 +121,12 @@ where
                 match event {
                     LlmStreamEvent::Text(content) => {
                         result.text.push_str(&content);
+                        // On Steam the complete response is the review unit: a
+                        // provider can split a word across any number of chunks.
+                        // Never send unchecked chunks to the desktop or the journal.
+                        if crate::distribution::RESTRICT_EXPLICIT_CONTENT {
+                            continue;
+                        }
                         result.remainder.push_str(&content);
                         let safe = find_safe_emit_boundary(&result.remainder);
                         if safe > 0 {
@@ -140,6 +146,13 @@ where
                     }),
                 }
             }
+        }
+    }
+    if crate::distribution::RESTRICT_EXPLICIT_CONTENT {
+        crate::moderation::check_text(&result.text)?;
+        crate::moderation::check_text(&result.reasoning)?;
+        for data in &result.provider_data {
+            crate::moderation::check_json(data)?;
         }
     }
     if result.failure.is_some() {

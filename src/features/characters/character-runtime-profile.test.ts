@@ -68,6 +68,15 @@ function preparedRuntime(
 }
 
 describe("character runtime profile", () => {
+  it("retains the VRM selection for rollback without giving it to a legacy character", () => {
+    const id = "b".repeat(64);
+    const selected = resolveFrontendRuntimeProfile(preparedRuntime({ vrm_model: id }), frontendState());
+    const saved = snapshotFrontendRuntime(selected);
+    expect(saved.vrmModel).toBe(id);
+    expect(resolveFrontendRuntimeProfile(preparedRuntime(), saved).vrmModel).toBeUndefined();
+    expect(saved.vrmModel).toBe(id);
+  });
+
   it("snapshots the complete frontend runtime without sharing nested state", () => {
     const current = frontendState();
 

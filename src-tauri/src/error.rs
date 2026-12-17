@@ -50,6 +50,9 @@ pub enum KokoroError {
     #[error("聊天保存失败: {0}")]
     ChatPersistence(String),
 
+    #[error("{0}")]
+    ContentBlocked(String),
+
     #[error("校验错误: {0}")]
     Validation(String),
 }
@@ -172,6 +175,7 @@ impl From<KokoroError> for FailureEvent {
             KokoroError::Internal(_) => ("INTERNAL_ERROR", false),
             KokoroError::Chat(_) => ("CHAT_ERROR", true),
             KokoroError::ChatPersistence(_) => ("CHAT_PERSISTENCE_ERROR", false),
+            KokoroError::ContentBlocked(_) => (KokoroError::CONTENT_BLOCKED_CODE, false),
             KokoroError::Validation(_) => ("VALIDATION_ERROR", false),
         };
 
@@ -187,6 +191,7 @@ impl From<KokoroError> for FailureEvent {
 }
 
 impl KokoroError {
+    pub(crate) const CONTENT_BLOCKED_CODE: &'static str = "CONTENT_BLOCKED";
     pub(crate) const CHAT_PERSISTENCE_CODE: &'static str = "CHAT_PERSISTENCE_ERROR";
 
     pub(crate) fn chat_persistence(error: impl std::fmt::Display) -> Self {
@@ -250,70 +255,6 @@ impl ChatErrorEvent {
         event.character_id = character_id;
         event.context = context;
         event
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{ChatErrorEvent, FailureEvent, FailureEventOptions, KokoroError};
-
-    #[test]
-    fn failure_event_contains_required_fields() {
-        let event = FailureEvent::new(FailureEventOptions::new(
-            "chat",
-            "llm_stream",
-            "CHAT_STREAM_ERROR",
-            "failed to stream",
-            true,
-            "turn-1",
-        ));
-
-        assert!(!event.event_id.is_empty());
-        assert!(!event.timestamp.is_empty());
-        assert_eq!(event.stage, "llm_stream");
-        assert_eq!(event.retryable, true);
-        assert_eq!(event.trace_id, "turn-1");
-    }
-
-    #[test]
-    fn kokoro_error_maps_to_failure_event() {
-        let event = KokoroError::Validation("invalid cue".to_string()).into_failure_event(
-            "play_cue",
-            "turn-2",
-            None,
-            Some("turn-2".to_string()),
-            None,
-            None,
-        );
-
-        assert_eq!(event.code, "VALIDATION_ERROR");
-        assert_eq!(event.stage, "play_cue");
-        assert_eq!(event.retryable, false);
-        assert_eq!(event.trace_id, "turn-2");
-    }
-
-    #[test]
-    fn chat_error_event_maps_to_failure_event() {
-        let chat_error = ChatErrorEvent {
-            code: "CHAT_STREAM_ERROR".to_string(),
-            stage: "llm_stream".to_string(),
-            retryable: true,
-            trace_id: "turn-3".to_string(),
-            message: "provider timeout".to_string(),
-        };
-
-        let event = chat_error.into_failure_event(
-            Some("conv-1".to_string()),
-            Some("turn-3".to_string()),
-            Some("char-1".to_string()),
-            None,
-        );
-
-        assert_eq!(event.code, "CHAT_STREAM_ERROR");
-        assert_eq!(event.stage, "llm_stream");
-        assert_eq!(event.retryable, true);
-        assert_eq!(event.trace_id, "turn-3");
-        assert_eq!(event.conversation_id, Some("conv-1".to_string()));
     }
 }
 
@@ -386,7 +327,12 @@ impl From<crate::stt::interface::SttError> for KokoroError {
 /// 自动转换 ImageGenError
 impl From<crate::imagegen::interface::ImageGenError> for KokoroError {
     fn from(e: crate::imagegen::interface::ImageGenError) -> Self {
-        KokoroError::ExternalService(e.to_string())
+        match e {
+            crate::imagegen::interface::ImageGenError::ContentBlocked(code) => {
+                Self::ContentBlocked(code)
+            }
+            other => Self::ExternalService(other.to_string()),
+        }
     }
 }
 
@@ -394,5 +340,69 @@ impl From<crate::imagegen::interface::ImageGenError> for KokoroError {
 impl From<String> for KokoroError {
     fn from(e: String) -> Self {
         KokoroError::Internal(e)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ChatErrorEvent, FailureEvent, FailureEventOptions, KokoroError};
+
+    #[test]
+    fn failure_event_contains_required_fields() {
+        let event = FailureEvent::new(FailureEventOptions::new(
+            "chat",
+            "llm_stream",
+            "CHAT_STREAM_ERROR",
+            "failed to stream",
+            true,
+            "turn-1",
+        ));
+
+        assert!(!event.event_id.is_empty());
+        assert!(!event.timestamp.is_empty());
+        assert_eq!(event.stage, "llm_stream");
+        assert!(event.retryable);
+        assert_eq!(event.trace_id, "turn-1");
+    }
+
+    #[test]
+    fn kokoro_error_maps_to_failure_event() {
+        let event = KokoroError::Validation("invalid cue".to_string()).into_failure_event(
+            "play_cue",
+            "turn-2",
+            None,
+            Some("turn-2".to_string()),
+            None,
+            None,
+        );
+
+        assert_eq!(event.code, "VALIDATION_ERROR");
+        assert_eq!(event.stage, "play_cue");
+        assert!(!event.retryable);
+        assert_eq!(event.trace_id, "turn-2");
+    }
+
+    #[test]
+    fn chat_error_event_maps_to_failure_event() {
+        let chat_error = ChatErrorEvent {
+            code: "CHAT_STREAM_ERROR".to_string(),
+            stage: "llm_stream".to_string(),
+            retryable: true,
+            trace_id: "turn-3".to_string(),
+            message: "provider timeout".to_string(),
+        };
+
+        let event = chat_error.into_failure_event(
+            Some("conv-1".to_string()),
+            Some("turn-3".to_string()),
+            Some("char-1".to_string()),
+            None,
+        );
+
+        assert_eq!(event.code, "CHAT_STREAM_ERROR");
+        assert_eq!(event.stage, "llm_stream");
+        assert!(event.retryable);
+        assert_eq!(event.trace_id, "turn-3");
+        assert_eq!(event.conversation_id, Some("conv-1".to_string()));
     }
 }

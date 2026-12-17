@@ -6,7 +6,10 @@
 use crate::error::KokoroError;
 use serde::de::DeserializeOwned;
 use serde::Serialize;
-use std::path::Path;
+use std::collections::HashMap;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// Helper to find candidate backup files for a config path in order of preference
 fn find_backup_candidates(path: &Path) -> Vec<std::path::PathBuf> {
@@ -54,61 +57,56 @@ fn find_backup_candidates(path: &Path) -> Vec<std::path::PathBuf> {
     candidates
 }
 
-/// Attempt to recover a missing or corrupted config from backup files.
-pub fn try_recover_from_backup<T: DeserializeOwned>(path: &Path, label: &str) -> Option<T> {
-    let candidates = find_backup_candidates(path);
-    for candidate in candidates {
-        if let Ok(content) = std::fs::read_to_string(&candidate) {
-            if let Ok(config) = serde_json::from_str::<T>(&content) {
-                tracing::warn!(
-                    target: "config",
-                    "[{}] Recovered valid config from backup file {} to {}",
-                    label,
-                    candidate.display(),
-                    path.display()
-                );
-                let _ = std::fs::copy(&candidate, path);
-                return Some(config);
-            }
-        }
-    }
-    None
+fn read_json<T: DeserializeOwned>(path: &Path) -> io::Result<T> {
+    serde_json::from_slice(&std::fs::read(path)?)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
 
-/// Generic load for any Serde config type with a `Default` implementation.
-/// Falls back to `T::default()` if the file is missing or unparsable.
-pub fn load_json_config<T: DeserializeOwned + Default>(path: &Path, label: &str) -> T {
-    match std::fs::read_to_string(path) {
-        Ok(content) => match serde_json::from_str::<T>(&content) {
-            Ok(config) => {
-                tracing::debug!(target: "config", "[{}] Loaded config from {}", label, path.display());
-                config
-            }
-            Err(e) => {
-                tracing::warn!(
-                    target: "config",
-                    "[{}] Failed to parse config {}: {} — searching for backup",
-                    label,
-                    path.display(),
-                    e
-                );
-                try_recover_from_backup::<T>(path, label).unwrap_or_default()
-            }
-        },
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            try_recover_from_backup::<T>(path, label).unwrap_or_default()
+// Recheck under the writer lock. A save may have completed since the initial read failed.
+fn read_or_recover_locked<T: DeserializeOwned>(path: &Path, label: &str) -> io::Result<T> {
+    let error = match read_json(path) {
+        Ok(config) => return Ok(config),
+        Err(error) => error,
+    };
+    for candidate in find_backup_candidates(path) {
+        let Ok(bytes) = std::fs::read(&candidate) else {
+            continue;
+        };
+        let Ok(config) = serde_json::from_slice(&bytes) else {
+            continue;
+        };
+        // Restore exactly the validated bytes and leave the working backup intact.
+        if let Err(error) = replace_config(path, &bytes, None) {
+            tracing::warn!(target: "config", "[{label}] Failed to restore {}: {error}", path.display());
         }
-        Err(e) => {
-            tracing::warn!(
-                target: "config",
-                "[{}] Failed to read config {}: {} — searching for backup",
-                label,
-                path.display(),
-                e
-            );
-            try_recover_from_backup::<T>(path, label).unwrap_or_default()
-        }
+        tracing::warn!(target: "config", "[{label}] Loaded backup {}", candidate.display());
+        return Ok(config);
     }
+    if error.kind() != io::ErrorKind::NotFound {
+        tracing::warn!(target: "config", "[{label}] Failed to load {}: {error}", path.display());
+    }
+    Err(error)
+}
+
+/// Recover a missing or corrupted config, keeping any newer successful save.
+pub fn try_recover_from_backup<T: DeserializeOwned>(path: &Path, label: &str) -> Option<T> {
+    let file_lock = get_config_path_lock(path);
+    let _guard = file_lock.lock().unwrap();
+    read_or_recover_locked(path, label).ok()
+}
+
+pub(crate) fn load_optional_json_config<T: DeserializeOwned>(
+    path: &Path,
+    label: &str,
+) -> Option<T> {
+    read_json(path)
+        .ok()
+        .or_else(|| try_recover_from_backup(path, label))
+}
+
+/// Falls back to `T::default()` if the config and backups are missing or unparsable.
+pub fn load_json_config<T: DeserializeOwned + Default>(path: &Path, label: &str) -> T {
+    load_optional_json_config(path, label).unwrap_or_default()
 }
 
 #[derive(Debug, Clone, Serialize, serde::Deserialize, Default, PartialEq, Eq)]
@@ -119,55 +117,24 @@ pub struct JailbreakConfig {
 
 /// Load jailbreak prompt from disk with automatic backup recovery if missing or corrupted.
 pub fn load_jailbreak_prompt(path: &Path) -> Option<String> {
-    if !path.exists() {
-        if let Some(recovered) = try_recover_from_backup::<JailbreakConfig>(path, "JAILBREAK") {
-            return Some(recovered.prompt);
-        }
+    // Recovery can write to the profile shared with the community build.
+    if !crate::distribution::ALLOW_JAILBREAK {
         return None;
     }
-
-    match std::fs::read_to_string(path) {
-        Ok(content) => match serde_json::from_str::<JailbreakConfig>(&content) {
-            Ok(val) => Some(val.prompt),
-            Err(e) => {
-                tracing::warn!(
-                    target: "config",
-                    "[JAILBREAK] Failed to parse {}: {} — searching for backup",
-                    path.display(),
-                    e
-                );
-                try_recover_from_backup::<JailbreakConfig>(path, "JAILBREAK").map(|c| c.prompt)
-            }
-        },
-        Err(e) => {
-            tracing::warn!(
-                target: "config",
-                "[JAILBREAK] Failed to read {}: {} — searching for backup",
-                path.display(),
-                e
-            );
-            try_recover_from_backup::<JailbreakConfig>(path, "JAILBREAK").map(|c| c.prompt)
-        }
-    }
+    load_optional_json_config::<JailbreakConfig>(path, "JAILBREAK").map(|config| config.prompt)
 }
-
-use std::collections::HashMap;
-use std::io::Write;
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex, OnceLock};
-use uuid::Uuid;
 
 static CONFIG_LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
 
 fn normalize_path_for_lock(path: &Path) -> PathBuf {
-    if let Ok(canon) = path.canonicalize() {
-        return canon;
-    }
-    if let Some(parent) = path.parent() {
-        if let Ok(canon_parent) = parent.canonicalize() {
-            if let Some(name) = path.file_name() {
-                return canon_parent.join(name);
-            }
+    // On Windows canonical paths have a different prefix. Use the nearest existing
+    // ancestor so the key stays the same when a first save creates the directory.
+    for ancestor in path.ancestors() {
+        if let Ok(base) = ancestor.canonicalize() {
+            return match path.strip_prefix(ancestor) {
+                Ok(rest) if !rest.as_os_str().is_empty() => base.join(rest),
+                _ => base,
+            };
         }
     }
     if path.is_absolute() {
@@ -292,7 +259,35 @@ pub fn save_json_config<T: Serialize>(
 ) -> Result<(), KokoroError> {
     let file_lock = get_config_path_lock(path);
     let _guard = file_lock.lock().unwrap();
+    save_json_config_locked(path, config, label)
+}
 
+/// Serialize partial updates with saves so independently edited fields survive.
+pub(crate) fn update_json_config<T: DeserializeOwned + Default + Serialize>(
+    path: &Path,
+    label: &str,
+    update: impl FnOnce(&mut T),
+) -> Result<(), KokoroError> {
+    let file_lock = get_config_path_lock(path);
+    let _guard = file_lock.lock().unwrap();
+    let mut config = match read_or_recover_locked(path, label) {
+        Ok(config) => config,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => T::default(),
+        Err(error) => {
+            return Err(KokoroError::Config(format!(
+                "Failed to load {label}: {error}"
+            )))
+        }
+    };
+    update(&mut config);
+    save_json_config_locked(path, &config, label)
+}
+
+fn save_json_config_locked<T: Serialize>(
+    path: &Path,
+    config: &T,
+    label: &str,
+) -> Result<(), KokoroError> {
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
     std::fs::create_dir_all(parent)
         .map_err(|e| KokoroError::Config(format!("Failed to create config directory: {}", e)))?;
@@ -303,37 +298,35 @@ pub fn save_json_config<T: Serialize>(
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("config.json");
-    let temporary = parent.join(format!(".{file_name}.{}.tmp", Uuid::new_v4()));
     let backup = parent.join(format!(".{file_name}.backup"));
-
-    // Write and fsync temporary file to ensure data is durable before replacement
-    {
-        let mut file = std::fs::File::create(&temporary).map_err(|e| {
-            KokoroError::Config(format!("Failed to create temporary config file: {}", e))
-        })?;
-        file.write_all(json.as_bytes()).map_err(|e| {
-            let _ = std::fs::remove_file(&temporary);
-            KokoroError::Config(format!("Failed to write temporary config file: {}", e))
-        })?;
-        file.sync_all().map_err(|e| {
-            let _ = std::fs::remove_file(&temporary);
-            KokoroError::Config(format!("Failed to sync temporary config file: {}", e))
-        })?;
-    }
-
-    if path.exists() {
-        let _ = std::fs::copy(path, &backup);
-    }
-
-    if let Err(replace_err) = atomic_replace_file(&temporary, path) {
-        let _ = std::fs::remove_file(&temporary);
-        return Err(KokoroError::Config(format!(
-            "Failed to atomically persist config file: {replace_err}"
-        )));
-    }
-
-    let _ = std::fs::remove_file(&backup);
+    replace_config(path, json.as_bytes(), Some(&backup))?;
     tracing::info!(target: "config", "[{}] Saved config to {}", label, path.display());
+    Ok(())
+}
+
+fn replace_config(path: &Path, bytes: &[u8], backup: Option<&Path>) -> Result<(), KokoroError> {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    // The Windows replacement helper needs a normal file without FILE_ATTRIBUTE_TEMPORARY.
+    let mut temporary = tempfile::Builder::new()
+        .make_in(parent, |path| std::fs::File::create_new(path))
+        .map_err(|e| KokoroError::Config(format!("Failed to create temporary config file: {e}")))?;
+    temporary
+        .write_all(bytes)
+        .and_then(|()| temporary.as_file().sync_all())
+        .map_err(|e| KokoroError::Config(format!("Failed to write temporary config file: {e}")))?;
+    let temporary = temporary.into_temp_path();
+
+    if let Some(backup) = backup {
+        if path.is_file() && !backup.exists() {
+            let _ = std::fs::copy(path, backup);
+        }
+    }
+    atomic_replace_file(&temporary, path).map_err(|e| {
+        KokoroError::Config(format!("Failed to atomically persist config file: {e}"))
+    })?;
+    if let Some(backup) = backup {
+        let _ = std::fs::remove_file(backup);
+    }
     Ok(())
 }
 
@@ -445,7 +438,7 @@ mod tests {
     fn memory_upgrade_config_defaults_include_event_cooldown() {
         let config = MemoryUpgradeConfig::default();
 
-        assert_eq!(config.event_trigger_enabled, true);
+        assert!(config.event_trigger_enabled);
         assert_eq!(config.event_cooldown_secs, 120);
         assert_eq!(
             config,
@@ -622,6 +615,44 @@ mod tests {
     }
 
     #[test]
+    fn recovery_keeps_a_newer_save_that_finished_after_an_initial_read_failed() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let path = temp_dir.path().join("app_config.json");
+        std::fs::write(temp_dir.path().join("app_config.json.backup"), "1").unwrap();
+        assert!(std::fs::read(&path).is_err());
+        save_json_config(&path, &2, "TEST").unwrap();
+
+        assert_eq!(try_recover_from_backup::<u32>(&path, "TEST"), Some(2));
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "2");
+    }
+
+    #[test]
+    fn recovery_replaces_the_config_without_modifying_an_open_reader() {
+        use std::io::Read;
+
+        let temp_dir = tempfile::tempdir().unwrap();
+        let path = temp_dir.path().join("app_config.json");
+        std::fs::write(&path, "{").unwrap();
+        std::fs::write(temp_dir.path().join(".app_config.json.backup"), "9").unwrap();
+        let mut reader = std::fs::File::open(&path).unwrap();
+
+        assert_eq!(load_json_config::<u32>(&path, "TEST"), 9);
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "9");
+        let mut original = String::new();
+        reader.read_to_string(&mut original).unwrap();
+        assert_eq!(original, "{");
+    }
+
+    #[test]
+    fn first_save_keeps_the_same_lock_after_creating_the_directory() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let path = temp_dir.path().join("settings/profile.json");
+        let before = get_config_path_lock(&path);
+        save_json_config(&path, &42, "TEST").unwrap();
+        assert!(Arc::ptr_eq(&before, &get_config_path_lock(&path)));
+    }
+
+    #[test]
     fn save_json_config_concurrent_writes_produce_valid_json() {
         let temp_dir = tempfile::tempdir().expect("temp dir");
         let path = temp_dir.path().join("concurrent_config.json");
@@ -676,18 +707,12 @@ mod tests {
     fn save_json_config_preserves_target_when_replace_blocked() {
         let temp_dir = tempfile::tempdir().expect("temp dir");
         let path = temp_dir.path().join("preserved_config.json");
+        std::fs::create_dir(&path).unwrap();
+        let existing = path.join("existing");
+        std::fs::write(&existing, "original").unwrap();
 
-        #[derive(Debug, Default, Serialize, serde::Deserialize, PartialEq, Eq)]
-        struct TestData {
-            val: String,
-        }
-
-        let initial = TestData {
-            val: "ORIGINAL_INTACT".into(),
-        };
-        save_json_config(&path, &initial, "PRESERVE").expect("initial save");
-
-        let loaded: TestData = load_json_config(&path, "PRESERVE");
-        assert_eq!(loaded, initial);
+        assert!(save_json_config(&path, &42, "PRESERVE").is_err());
+        assert_eq!(std::fs::read_to_string(existing).unwrap(), "original");
+        assert_eq!(std::fs::read_dir(temp_dir.path()).unwrap().count(), 1);
     }
 }

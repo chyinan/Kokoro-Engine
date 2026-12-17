@@ -15,6 +15,48 @@ function backupCharacter(id: string, name: string): BackupCharacterSummary {
 }
 
 describe("backup character mapping", () => {
+    it("prefers the saved ID when the character was renamed or several characters share a name", () => {
+        const targets = defaultCharacterTargets(
+            [backupCharacter("a", "Kokoro"), backupCharacter("b", "Pico")],
+            [
+                { id: "a", name: "Renamed" },
+                { id: "other-kokoro", name: "Kokoro" },
+                { id: "b", name: "Pico" },
+                { id: "other-pico", name: "Pico" },
+            ],
+        );
+        expect(targets).toEqual({ a: "a", b: "b" });
+    });
+
+    it("leaves existing IDs to the conflict strategy while routing other characters", () => {
+        expect(buildCharacterPlan({
+            "1": "1",
+            stable: "stable",
+            remote: "local",
+            omitted: IGNORE_CHARACTER_TARGET,
+        })).toEqual({
+            merges: [{ imported_id: "remote", target_id: "local" }],
+            ignored: ["omitted"],
+        });
+    });
+
+    it("keeps same-named backup instances separate even if there is only one local match", () => {
+        const targets = defaultCharacterTargets(
+            [backupCharacter("one", "Kokoro"), backupCharacter("two", " kokoro ")],
+            [{ id: "local", name: "Kokoro" }],
+        );
+        expect(buildCharacterPlan(targets).merges).toEqual([]);
+        expect(targets).toEqual({ one: NEW_CHARACTER_TARGET, two: NEW_CHARACTER_TARGET });
+    });
+
+    it("reserves the target of an exact ID match even after a rename", () => {
+        const targets = defaultCharacterTargets(
+            [backupCharacter("one", "Kokoro"), backupCharacter("two", "Pico")],
+            [{ id: "two", name: "Kokoro" }],
+        );
+        expect(targets).toEqual({ one: NEW_CHARACTER_TARGET, two: "two" });
+    });
+
     it("suggests a merge only for an unambiguous same-name match", () => {
         const targets = defaultCharacterTargets(
             [backupCharacter("remote-kokoro", "Kokoro")],

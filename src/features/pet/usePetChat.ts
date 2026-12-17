@@ -1,5 +1,7 @@
 import { commands } from "@/lib/generated/ipc";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useTranslation } from "react-i18next";
+import { moderationMessage } from "@/lib/moderation";
 import { chatApplication } from "../../lib/chat/application";
 import { isActiveTurn } from "../../lib/chat/projection";
 import { getKokoroErrorMessage } from "../../lib/kokoro-bridge";
@@ -14,6 +16,7 @@ const replyRevision = (turn: ChatTurnSnapshot) => turn.completion_revision ?? tu
 
 /** The hook owns bubble presentation only. Admission/execution live in Rust. */
 export function usePetChat(): PetChatState {
+    const { t } = useTranslation();
     const view = useSyncExternalStore(chatApplication.subscribe, chatApplication.getSnapshot);
     const sending = useRef(false);
     const [request, setRequest] = useState<{ id: string; characterId: string }>();
@@ -52,8 +55,9 @@ export function usePetChat(): PetChatState {
         undefined);
     const revision = turn ? replyRevision(turn) : 0;
     const replyRequestId = turn?.client_request_id;
-    const text = turn?.text;
-    const error = turn?.error;
+    const blocked = turn?.status === "error" ? moderationMessage(turn, t) : undefined;
+    const text = blocked ? "" : turn?.text;
+    const error = blocked ?? turn?.error;
     const active = turn ? isActiveTurn(turn) : false;
     useEffect(() => {
         if (!replyRequestId) return;
@@ -100,7 +104,7 @@ export function usePetChat(): PetChatState {
         }
         catch (error) {
             if (scope.current === sendingScope && chatApplication.getSnapshot().character_id === view.character_id) {
-                void commands.showBubbleWindow(getKokoroErrorMessage(error)).catch(() => {});
+                void commands.showBubbleWindow(moderationMessage(error, t) ?? getKokoroErrorMessage(error)).catch(() => {});
                 scheduleHide();
             }
         } finally { sending.current = false; }

@@ -12,7 +12,6 @@ use std::io::BufReader;
 use std::path::PathBuf;
 use tar::Archive;
 
-const APP_DIR_NAME: &str = "com.chyin.kokoro";
 const RECOMMENDED_MODEL_ID: &str = "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09";
 const RECOMMENDED_ARCHIVE_NAME: &str =
     "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09.tar.bz2";
@@ -40,9 +39,7 @@ pub struct SenseVoiceLocalDownloadProgress {
 }
 
 pub fn app_data_dir() -> PathBuf {
-    crate::utils::paths::data_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join(APP_DIR_NAME)
+    crate::utils::paths::app_data_dir()
 }
 
 fn recommended_root_dir() -> PathBuf {

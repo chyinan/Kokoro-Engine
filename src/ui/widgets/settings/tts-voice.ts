@@ -15,8 +15,7 @@ function getProviderConfig(providerId: string, ttsConfig?: TtsSystemConfig | nul
     return ttsConfig?.providers.find(provider => provider.id === providerId);
 }
 
-function isReferenceCloneProvider(providerId: string, ttsConfig?: TtsSystemConfig | null): boolean {
-    const providerType = getProviderConfig(providerId, ttsConfig)?.provider_type;
+export function isReferenceCloneProviderType(providerType?: string): boolean {
     return providerType === "gpt_sovits" || providerType === "omnivoice";
 }
 
@@ -25,10 +24,41 @@ export function stripTtsProviderVoiceId(providerId: string, voiceId: string): st
 }
 
 export function usesShortTtsVoiceId(providerId: string, ttsConfig?: TtsSystemConfig | null): boolean {
-    const providerType = getProviderConfig(providerId, ttsConfig)?.provider_type;
+    return usesShortVoiceIds(getProviderConfig(providerId, ttsConfig)?.provider_type);
+}
+
+function usesShortVoiceIds(providerType?: string): boolean {
     return providerType === "edge_tts"
+        || providerType === "headtts"
         || providerType === "openai"
         || providerType === "openai_realtime";
+}
+
+/** Playback and provider defaults use the same IDs and language ordering. */
+export function getTtsVoiceOptions(providerType: string | undefined, voices: readonly VoiceProfile[]) {
+    const languages = new Set(voices.map(v => v.language).filter(lang => lang && lang !== "unknown"));
+    const grouped = providerType === "edge_tts" || languages.size > 1;
+    const option = (voice: VoiceProfile) => ({
+        value: usesShortVoiceIds(providerType)
+            ? stripTtsProviderVoiceId(voice.provider_id, voice.voice_id)
+            : voice.voice_id,
+        label: voice.name,
+        description: grouped
+            ? `${voice.gender} · ${voice.engine}`
+            : voice.language ? `${voice.gender} · ${voice.language}` : voice.gender,
+    });
+    if (!grouped) return voices.map(option);
+
+    const groups = new Map<string, VoiceProfile[]>();
+    for (const voice of voices) {
+        const language = voice.language || "Other";
+        const group = groups.get(language);
+        if (group) group.push(voice);
+        else groups.set(language, [voice]);
+    }
+    return [...groups]
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([language, items]) => ({ label: language.toUpperCase(), options: items.map(option) }));
 }
 
 function getDefaultTtsVoice(
@@ -39,6 +69,7 @@ function getDefaultTtsVoice(
     if (providerId === "browser") return "";
 
     const provider = getProviderConfig(providerId, ttsConfig);
+    if (provider?.provider_type === "headtts") return provider.default_voice || "af_bella";
     if (provider?.provider_type === "openai" || provider?.provider_type === "openai_realtime") {
         const defaultVoice = provider.default_voice || (provider.provider_type === "openai_realtime" ? "marin" : "alloy");
         const normalizedVoice = stripTtsProviderVoiceId(providerId, defaultVoice);
@@ -57,9 +88,8 @@ export function normalizeTtsVoice(
     voices: ReadonlyArray<VoiceProfile>,
     ttsConfig?: TtsSystemConfig | null,
 ): string {
-    if (isReferenceCloneProvider(providerId, ttsConfig)) return "";
-
     const provider = getProviderConfig(providerId, ttsConfig);
+    if (isReferenceCloneProviderType(provider?.provider_type)) return "";
     if (!voice) {
         if (provider?.provider_type === "openai" || provider?.provider_type === "openai_realtime") {
             return getDefaultTtsVoice(providerId, voices, ttsConfig);

@@ -35,59 +35,7 @@ import {
     getToolSwitchThumbX,
     getToolToggleTitle,
 } from "./mcpToolDisplay";
-
-// ── Helpers ─────────────────────────────────────────────
-
-/**
- * Parse standard `mcpServers` JSON format into our McpServerConfig[].
- *
- * Accepts either:
- * 1. Full `{ "mcpServers": { "name": { ... } } }` structure
- * 2. Just the inner `{ "name": { ... }, "name2": { ... } }` object
- * 3. A single server entry `"name": { ... }` (wrapped in braces automatically)
- */
-function parseMcpJson(raw: string): McpServerConfig[] {
-    let trimmed = raw.trim();
-
-    // If user pasted something like `"name": { ... }` without outer braces, wrap it
-    if (trimmed.startsWith('"') && !trimmed.startsWith('{')) {
-        trimmed = `{${trimmed}}`;
-    }
-
-    // Remove trailing comma if present (common copy-paste issue)
-    trimmed = trimmed.replace(/,\s*$/, '');
-    // Re-wrap if we stripped a comma from a single entry
-    if (trimmed.startsWith('"') && !trimmed.startsWith('{')) {
-        trimmed = `{${trimmed}}`;
-    }
-
-    const parsed = JSON.parse(trimmed);
-
-    // Case 1: { "mcpServers": { ... } }
-    const servers = parsed.mcpServers || parsed;
-
-    // Convert to our format
-    const configs: McpServerConfig[] = [];
-    for (const [name, entry] of Object.entries(servers)) {
-        const e = entry as any;
-        let transportType = e.type || e.transportType || "stdio";
-        // Auto-detect: url-only config without explicit type (Cursor-compatible)
-        if (transportType === "stdio" && !e.command && e.url) {
-            transportType = e.url.replace(/\/+$/, '').endsWith('/sse') ? 'sse' : 'streamable_http';
-        }
-        configs.push({
-            name,
-            type: transportType,
-            command: e.command || "",
-            args: e.args || [],
-            env: e.env || {},
-            url: e.url || undefined,
-            enabled: e.disabled === true ? false : true,
-        });
-    }
-
-    return configs;
-}
+import { parseMcpJson } from "@/lib/mcp-server-config";
 
 // ── Example placeholder ─────────────────────────────────
 const EXAMPLE_JSON = `"my-server": {

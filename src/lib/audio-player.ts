@@ -1,13 +1,18 @@
 // pattern: Imperative Shell
 import type { TtsAudioFormat } from "../core/types/mod";
+import { readVisemes, visemeAt, type Viseme } from "./speech-visemes";
+import type { createVisemeDetector } from "./viseme-detector";
 
 export interface AudioAnalysis {
+    viseme?: Viseme;
     /** RMS volume amplitude (0-1) */
     amplitude: number;
     /** Low-frequency energy ~200-800Hz (0-1) — wider/rounder mouth shapes */
     lowFreqEnergy: number;
     /** High-frequency energy ~1500-4000Hz (0-1) — narrower/tighter mouth shapes */
     highFreqEnergy: number;
+    /** Energy between the two existing bands, for VRM vowel blending. */
+    midFreqEnergy?: number;
 }
 
 export type AudioContainer = "mp3" | "wav" | "pcm_s16_le" | "unknown";
@@ -47,7 +52,11 @@ export class AudioStreamManager {
     private mediaElementSource: MediaElementAudioSourceNode;
     private appendQueue: Uint8Array[] = [];
     // Decoding may finish out of order; retain the arrival sequence until playback.
-    private wavQueue = new Map<number, AudioBuffer>();
+    private wavQueue = new Map<number, { buffer: AudioBuffer; cues: ReturnType<typeof readVisemes> }>();
+    private timedSource?: { start: number; cues: NonNullable<ReturnType<typeof readVisemes>> };
+    private visemeUsers = 0;
+    private detector?: Awaited<ReturnType<typeof createVisemeDetector>>;
+    private detectorRequested = false;
     private nextWavSequence = 0;
     private nextWavPlaybackSequence = 0;
     private mediaSource: MediaSource | null = null;
@@ -173,6 +182,23 @@ export class AudioStreamManager {
         this.tryEndStream();
     }
 
+    public useSpeechVisemes() {
+        this.visemeUsers++;
+        if (!this.detectorRequested && this.audioContext.audioWorklet && typeof AudioWorkletNode !== "undefined") {
+            this.detectorRequested = true;
+            void import("./viseme-detector")
+                .then(({ createVisemeDetector }) => createVisemeDetector(this.audioContext, this.analyser))
+                .then(node => { this.detector = node; this.syncDetector(); })
+                .catch(() => console.warn("[VRM] Using spectrum-based mouth animation"));
+        }
+        this.syncDetector();
+        return () => { this.visemeUsers--; this.syncDetector(); };
+    }
+
+    private syncDetector() {
+        this.detector?.enable(this.visemeUsers > 0 && this.analysisActive && !this.timedSource);
+    }
+
     public addAmplitudeListener(callback: (data: AudioAnalysis) => void) {
         this.analysisListeners.push(callback);
     }
@@ -251,6 +277,7 @@ export class AudioStreamManager {
         this.sourceBuffer = null;
         this.appendQueue = [];
         this.wavQueue.clear();
+        this.timedSource = undefined;
         this.nextWavSequence = 0;
         this.nextWavPlaybackSequence = 0;
         this.streamEnded = false;
@@ -312,7 +339,7 @@ export class AudioStreamManager {
             return;
         }
         if (generation !== this.playbackGeneration) return;
-        this.wavQueue.set(sequence, decoded);
+        this.wavQueue.set(sequence, { buffer: decoded, cues: readVisemes(chunk) });
         this.playNextWav();
     }
 
@@ -405,10 +432,11 @@ export class AudioStreamManager {
             return;
         }
 
-        const buffer = this.wavQueue.get(this.nextWavPlaybackSequence);
-        if (!buffer) {
+        const item = this.wavQueue.get(this.nextWavPlaybackSequence);
+        if (!item) {
             return;
         }
+        const { buffer, cues } = item;
         this.wavQueue.delete(this.nextWavPlaybackSequence);
         this.nextWavPlaybackSequence++;
 
@@ -417,6 +445,8 @@ export class AudioStreamManager {
         source.connect(this.analyser);
 
         this.currentSource = source;
+        this.timedSource = cues ? { start: this.audioContext.currentTime, cues } : undefined;
+        this.syncDetector();
         this._isPlaying = true;
         this.broadcastPlayState(true);
         this.startAnalysis();
@@ -424,6 +454,7 @@ export class AudioStreamManager {
         source.onended = () => {
             if (this.currentSource !== source) return;
             this.currentSource = null;
+            this.timedSource = undefined;
             if (this.wavQueue.has(this.nextWavPlaybackSequence)) {
                 this.playNextWav();
                 return;
@@ -509,6 +540,7 @@ export class AudioStreamManager {
         }
 
         this.analysisActive = true;
+        this.syncDetector();
         const timeDomain = new Uint8Array(this.analyser.frequencyBinCount);
         const freqDomain = new Uint8Array(this.analyser.frequencyBinCount);
         const sampleRate = this.audioContext.sampleRate;
@@ -559,7 +591,14 @@ export class AudioStreamManager {
             const lowFreqEnergy = lowCount > 0 ? Math.min((lowSum / lowCount) / 180, 1.0) : 0;
             const highFreqEnergy = highCount > 0 ? Math.min((highSum / highCount) / 180, 1.0) : 0;
 
-            this.broadcastAnalysis({ amplitude, lowFreqEnergy, highFreqEnergy });
+            let midSum = 0;
+            for (let i = lowEnd + 1; i < highStart; i++) midSum += freqDomain[i];
+            const midFreqEnergy = Math.min(midSum / (180 * Math.max(1, highStart - lowEnd - 1)), 1);
+            const timing = this.timedSource;
+            const viseme = timing
+                ? visemeAt(timing.cues, (this.audioContext.currentTime - timing.start) * 1000)
+                : this.detector?.read();
+            this.broadcastAnalysis({ amplitude, lowFreqEnergy, midFreqEnergy, highFreqEnergy, viseme });
             this.animationFrameId = requestAnimationFrame(update);
         };
 
@@ -568,6 +607,7 @@ export class AudioStreamManager {
 
     private stopAnalysis() {
         this.analysisActive = false;
+        this.syncDetector();
 
         if (this.animationFrameId !== undefined) {
             cancelAnimationFrame(this.animationFrameId);

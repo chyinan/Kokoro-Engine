@@ -1,4 +1,6 @@
 import type { ChatTurnSnapshot, ChatViewSnapshot } from "../kokoro-bridge";
+import { distribution } from "../distribution";
+import { moderationCode } from "../moderation";
 import { buildChatMessagesFromConversation } from "./history";
 import { buildToolTraceItem, getToolEventStateUpdate, mergeToolTraceItems, stripStreamingControlMarkup, type ChatFailureScope, type ChatPanelMessage, type PendingTurnState } from "./turn-state";
 
@@ -40,13 +42,6 @@ const replyRevision = (turn: ChatTurnSnapshot) => turn.completion_revision ?? tu
 function isTurnAwaitingHistory(view: ChatViewSnapshot, turn: ChatTurnSnapshot): boolean {
   return turn.status === "completed" && (turn.conversation_generation === undefined || turn.conversation_generation === view.generation) && replyRevision(turn) > view.revision && turn.character_id === view.character_id
     && turn.conversation_id !== null && turn.conversation_id === view.conversation_id;
-}
-
-/** Full snapshots replace older revisions; deltas are never replayed by views. */
-export function mergeTurnSnapshot(turns: ReadonlyMap<string, ChatTurnSnapshot>, next: ChatTurnSnapshot): Map<string, ChatTurnSnapshot> {
-  const previous = turns.get(next.client_request_id);
-  if (previous && previous.revision >= next.revision) return new Map(turns);
-  return new Map(turns).set(next.client_request_id, next);
 }
 
 export function projectSavedMessages(view: ChatViewSnapshot): ChatPanelMessage[] {
@@ -105,9 +100,8 @@ export function findFailurePromptIndex(view: ChatViewSnapshot, messages: readonl
 }
 
 export function projectMessages(view: ChatViewSnapshot): ChatPanelMessage[] {
-  const conversationTurns = view.turns.filter(turn => turnMatchesView(view, turn));
   // Stable identity survives selection changes; reserved IDs stay scoped to admission.
-  const turns = conversationTurns.filter(turn => turn.status === "completed" || turnMatchesView(view, turn));
+  const turns = view.turns.filter(turn => turnMatchesView(view, turn));
   const shownFailures = new Set<string>();
   let messages = projectSavedMessages(view).flatMap((message, index, saved) => {
     const scope = message.failureScope;
@@ -119,7 +113,7 @@ export function projectMessages(view: ChatViewSnapshot): ChatPanelMessage[] {
       canRetryFailure: findFailurePromptIndex(view, saved, index) >= 0 }];
   });
   const latestTurnByUser = new Map<number, ChatTurnSnapshot>();
-  for (const turn of conversationTurns) {
+  for (const turn of turns) {
     if (turn.user_message_id === null) continue;
     const previous = latestTurnByUser.get(turn.user_message_id);
     if (!previous || replyRevision(turn) > replyRevision(previous)) latestTurnByUser.set(turn.user_message_id, turn);
@@ -129,15 +123,17 @@ export function projectMessages(view: ChatViewSnapshot): ChatPanelMessage[] {
     // Keep it scoped to the selection where preparation took place.
     const preparationFailure = turn.preparation_timed_out && turn.conversation_generation === view.generation;
     const legacyFailure = turn.client_request_id.startsWith("mod_") && turn.user_message_id !== null;
-    const persistenceFailure = turn.error_code === "CHAT_PERSISTENCE_ERROR"
+    const blocked = turn.status === "error" ? moderationCode(turn) : undefined;
+    const errorText = blocked ?? turn.error;
+    const persistenceFailure = !blocked && turn.error_code === "CHAT_PERSISTENCE_ERROR"
       && (turn.conversation_id !== null || turn.conversation_generation === view.generation);
-    if (turn.status === "error" && turn.error && (!turn.hidden || persistenceFailure) && (preparationFailure || legacyFailure || persistenceFailure)
-      && turn.turn_id && turnMatchesView(view, turn) && !shownFailures.has(turn.turn_id)) {
+    if (turn.status === "error" && errorText && (!turn.hidden || persistenceFailure) && (blocked || preparationFailure || legacyFailure || persistenceFailure)
+      && turn.turn_id && !shownFailures.has(turn.turn_id)) {
       const promptIndex = turn.user_message_id !== null && latestTurnByUser.get(turn.user_message_id) === turn
         ? messages.findIndex(message => message.role === "user" && message.id === turn.user_message_id) : -1;
       // Hidden instructions have no user row. Saved conversations retain their
       // identity across selection changes; reserved conversations use admission generation.
-      const unanchoredSaveFailure = persistenceFailure && turn.user_message_id === null && turnMatchesView(view, turn);
+      const unanchoredSaveFailure = persistenceFailure && turn.user_message_id === null;
       if (promptIndex >= 0 || unanchoredSaveFailure || (preparationFailure && turn.user_message_id === null)) {
         let replyIndex = messages.findIndex(message => message.role === "kokoro" && message.turnId === turn.turn_id);
         const partial = persistenceFailure && stripStreamingControlMarkup(turn.text).trim();
@@ -148,7 +144,7 @@ export function projectMessages(view: ChatViewSnapshot): ChatPanelMessage[] {
         const precedingIndex = Math.max(promptIndex, replyIndex);
         const index = precedingIndex >= 0 ? precedingIndex + 1 : messages.length;
         messages.splice(index, 0, {
-          role: "kokoro", text: turn.error, isError: true, announceError: false, clientRequestId: turn.client_request_id,
+          role: "kokoro", text: errorText, isError: true, announceError: false, clientRequestId: turn.client_request_id,
           ...(persistenceFailure ? { persistenceFailure: true } : {}),
           ...(persistenceFailure && turn.persistence_retryable ? { canRetryPersistence: true } : {}),
           failureScope: { character_id: view.character_id, conversation_id: turn.conversation_id, turn_id: turn.turn_id },
@@ -159,9 +155,11 @@ export function projectMessages(view: ChatViewSnapshot): ChatPanelMessage[] {
     const active = isActiveTurn(turn);
     // Completion can arrive before the history read. Keep the assistant row
     // mounted until a snapshot at or beyond that event takes over.
-    const live = active || (turnMatchesView(view, turn) && isTurnAwaitingHistory(view, turn));
+    const live = active || isTurnAwaitingHistory(view, turn);
     if (!live && (turn.status !== "completed" || turn.conversation_id !== view.conversation_id || !turn.tools.length)) continue;
-    if (active && !turn.hidden && !turn.reusing_saved_prompt && !messages.some(message => message.id === turn.user_message_id && turn.user_message_id !== null)) {
+    // Until the native input check and save succeed, keep the draft in the composer only.
+    const awaitingReview = distribution.restrictExplicitContent && turn.user_message_id == null;
+    if (active && !awaitingReview && !turn.hidden && !turn.reusing_saved_prompt && !messages.some(message => message.id === turn.user_message_id && turn.user_message_id !== null)) {
       messages.push({ role: "user", text: turn.message, images: turn.images, clientRequestId: turn.client_request_id });
     }
     const index = messages.findIndex(message => message.role === "kokoro" && (message.turnId === turn.turn_id || (turn.assistant_message_id !== null && message.id === turn.assistant_message_id)));

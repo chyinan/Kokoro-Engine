@@ -5,6 +5,7 @@ import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ImageGenSystemConfig } from "@/lib/kokoro-bridge";
 import ImageGenSettings from "./ImageGenSettings";
+import * as channel from "@/lib/distribution";
 
 vi.mock("react-i18next", () => ({
     useTranslation: () => ({ t: (key: string) => key }),
@@ -65,6 +66,17 @@ afterEach(async () => {
     host.remove();
     clearMocks();
     vi.restoreAllMocks();
+});
+
+it("explains an unavailable image check in Steam without showing the command payload", async () => {
+    vi.spyOn(channel, "distribution", "get").mockReturnValue({
+        ...channel.distribution, channel: "steam", restrictExplicitContent: true,
+    });
+    mockIPC(() => Promise.reject({ code: "ContentBlocked", message: "image_moderation_unavailable" }));
+    await click(prefix + "test_gen.button");
+    expect(host.textContent).toContain("chat.errors.image_moderation_unavailable");
+    expect(host.textContent).not.toContain("ContentBlocked");
+    expect(host.querySelector("img")).toBeNull();
 });
 
 it("drops the old connection result and checkpoint list when the endpoint changes", async () => {

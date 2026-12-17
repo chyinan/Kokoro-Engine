@@ -6,7 +6,7 @@
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": "npm run build",
+    "beforeBuildCommand": "npm run prepare:core && npm run build",
     "frontendDist": "../dist"
   },
   "app": {
@@ -39,6 +39,11 @@
       "../characters/kokoro": "characters/kokoro",
       "../characters/pico": "characters/pico",
       "../characters/seren": "characters/seren",
+      "../LICENSE": "LICENSE",
+      "resources/EULA.txt": "EULA.txt",
+      "resources/vrm/NOTICE.md": "licenses/vrm/NOTICE.md",
+      "resources/licenses/avatars/NOTICE.md": "licenses/avatars/NOTICE.md",
+      "resources/licenses/avatars/runtime-licenses.txt": "licenses/avatars/runtime-licenses.txt",
       "../mods": "mods",
       "../public/live2d": "live2d"
     },

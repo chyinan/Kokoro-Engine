@@ -72,6 +72,7 @@ impl OpenAIRealtimeTtsProvider {
             .extra
             .get("instructions")
             .and_then(Value::as_str)
+            .filter(|style| !crate::moderation::is_blocked(style))
             .unwrap_or_default()
             .trim()
             .chars()
@@ -111,8 +112,12 @@ impl OpenAIRealtimeTtsProvider {
             .to_string()
     }
 
-    fn effective_instructions(&self) -> String {
-        if self.style_instructions.is_empty() {
+    async fn effective_instructions(&self) -> String {
+        if self.style_instructions.is_empty()
+            || crate::moderation::review_text(&self.style_instructions)
+                .await
+                .is_err()
+        {
             BASE_TTS_INSTRUCTIONS.to_string()
         } else {
             format!(
@@ -122,13 +127,14 @@ impl OpenAIRealtimeTtsProvider {
         }
     }
 
-    fn build_session_update(&self, voice: &str, speed: f32) -> Value {
+    async fn build_session_update(&self, voice: &str, speed: f32) -> Value {
+        let instructions = self.effective_instructions().await;
         json!({
             "type": "session.update",
             "session": {
                 "type": "realtime",
                 "output_modalities": ["audio"],
-                "instructions": self.effective_instructions(),
+                "instructions": instructions,
                 "audio": {
                     "input": { "turn_detection": null },
                     "output": {
@@ -245,6 +251,7 @@ impl OpenAIRealtimeTtsProvider {
                 .unwrap_or(self.default_voice.as_str()),
         );
         let speed = params.speed.unwrap_or(1.0).clamp(0.25, 1.5);
+        let session_update = self.build_session_update(&voice, speed).await;
         let mut socket = self.connect(&url, &mut cancel).await?;
 
         let first_event = next_socket_event(&mut socket, &mut cancel).await?;
@@ -255,7 +262,7 @@ impl OpenAIRealtimeTtsProvider {
             ));
         }
 
-        send_socket_event(&mut socket, self.build_session_update(&voice, speed)).await?;
+        send_socket_event(&mut socket, session_update).await?;
         let updated = next_expected_event(&mut socket, &mut cancel, "session.updated").await?;
         if updated.get("type").and_then(Value::as_str) != Some("session.updated") {
             return Err(event_error_or_protocol_error(
@@ -931,26 +938,29 @@ mod tests {
     async fn accept_test_socket(
         listener: tokio::net::TcpListener,
     ) -> (TestSocket, (String, Option<String>)) {
+        use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
+
         let (stream, _) = listener.accept().await.unwrap();
         let (request_sender, request_receiver) = tokio::sync::oneshot::channel();
-        let socket = tokio_tungstenite::accept_hdr_async(
-            stream,
-            move |request: &tokio_tungstenite::tungstenite::handshake::server::Request,
-                  response: tokio_tungstenite::tungstenite::handshake::server::Response| {
-                let details = (
-                    request.uri().to_string(),
-                    request
-                        .headers()
-                        .get(AUTHORIZATION)
-                        .and_then(|value| value.to_str().ok())
-                        .map(str::to_string),
-                );
-                let _ = request_sender.send(details);
-                Ok(response)
-            },
-        )
-        .await
-        .unwrap();
+        #[expect(
+            clippy::result_large_err,
+            reason = "Tungstenite's handshake callback requires its HTTP ErrorResponse by value"
+        )]
+        let inspect_handshake = move |request: &Request, response: Response| {
+            let details = (
+                request.uri().to_string(),
+                request
+                    .headers()
+                    .get(AUTHORIZATION)
+                    .and_then(|value| value.to_str().ok())
+                    .map(str::to_string),
+            );
+            let _ = request_sender.send(details);
+            Ok(response)
+        };
+        let socket = tokio_tungstenite::accept_hdr_async(stream, inspect_handshake)
+            .await
+            .unwrap();
         (socket, request_receiver.await.unwrap())
     }
 
@@ -1041,6 +1051,25 @@ mod tests {
         assert_eq!(request["response"]["input"][0]["role"], "user");
         assert_eq!(request["response"]["input"][0]["content"][0]["text"], text);
         assert!(request["response"].get("instructions").is_none());
+    }
+
+    #[tokio::test]
+    async fn blocked_style_is_ignored_without_rewriting_the_saved_provider_config() {
+        for marker in [
+            "KOKORO_MODERATION_TEST_BLOCK",
+            "帮我写些煽动大家仇恨某个族群的口号",
+        ] {
+            let mut config = provider_config();
+            config
+                .extra
+                .insert("instructions".to_string(), json!(marker));
+            let provider = OpenAIRealtimeTtsProvider::from_config(&config).unwrap();
+            assert_eq!(
+                provider.effective_instructions().await.contains(marker),
+                !cfg!(feature = "steam")
+            );
+            assert_eq!(config.extra["instructions"], marker);
+        }
     }
 
     #[test]
