@@ -36,7 +36,7 @@ vi.mock("../../../lib/kokoro-bridge", () => ({
     renameConversation: vi.fn(async () => undefined),
     updateConversationState: vi.fn(async () => undefined),
     getConversationDisplayTitle: vi.fn((c: any) => c.title || "Untitled"),
-    hasPinnedConversationState: vi.fn(() => false),
+    hasPinnedConversationState: vi.fn((state: string) => JSON.parse(state).pinned === true),
 }));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -376,6 +376,71 @@ describe("ConversationSidebar", () => {
             expect(container.textContent).toContain(other.title);
             expect(container.textContent).not.toContain("chat.history.confirmDelete");
             expect(deleteConversation).not.toHaveBeenCalled();
+        });
+
+        const pinButton = (operation: "pin" | "unpin", rowTitle = sampleConversation.title) =>
+            [...container.querySelectorAll("button")].find(btn =>
+                btn.title === `chat.history.${operation}` && !!btn.closest(".group")?.textContent?.includes(rowTitle));
+
+        it.each([false, true])("retains confirmed state after a failed pin action (originally pinned: %s)", async pinned => {
+            vi.mocked(updateConversationState).mockRejectedValueOnce(new Error("pin write failed"));
+            const initial = { ...sampleConversation, pinned_state: pinned ? '{"pinned":true}' : "{}" };
+            vi.mocked(listConversations).mockResolvedValueOnce([initial]).mockRejectedValueOnce(new Error("list failed"));
+            await show("char-1");
+            const operation = pinned ? "unpin" : "pin";
+            const opposite = pinned ? "pin" : "unpin";
+            expect(pinButton(operation)).toBeDefined();
+            await act(async () => pinButton(operation)!.click());
+            expect(pinButton(operation)).toBeDefined();
+            expect(pinButton(opposite)).toBeUndefined();
+            expect(container.textContent).toContain("chat.history.pin_failed");
+            expect(listConversations).toHaveBeenCalledTimes(1);
+
+            await act(async () => pinButton(operation)!.click());
+            expect(updateConversationState).toHaveBeenCalledTimes(2);
+            expect(pinButton(opposite)).toBeDefined();
+            expect(container.textContent).not.toContain("chat.history.pin_failed");
+            expect(container.textContent).toContain("chat.history.loadFailed");
+        });
+
+        it("does not issue concurrent toggles for the same row or lock other rows", async () => {
+            const first = deferred<void>();
+            vi.mocked(updateConversationState).mockReturnValueOnce(first.promise);
+            const second = { ...sampleConversation, id: "conv-second", title: "Another conversation" };
+            vi.mocked(listConversations).mockResolvedValue([sampleConversation, second]);
+            await show("char-1");
+            const pin = pinButton("pin")!;
+            await act(async () => { pin.click(); pin.click(); });
+            expect(updateConversationState).toHaveBeenCalledOnce();
+            expect(pin.disabled).toBe(true);
+            const otherPin = pinButton("pin", second.title)!;
+            expect(otherPin.disabled).toBe(false);
+            await act(async () => otherPin.click());
+            expect(updateConversationState).toHaveBeenCalledTimes(2);
+            await act(async () => first.resolve());
+        });
+
+        it("keeps independent retry feedback for two rows whose pin writes fail", async () => {
+            const first = deferred<void>();
+            const second = deferred<void>();
+            vi.mocked(updateConversationState).mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+            const otherRow = { ...sampleConversation, id: "conv-second", title: "Another conversation" };
+            vi.mocked(listConversations).mockResolvedValueOnce([sampleConversation, otherRow])
+                .mockResolvedValueOnce([{ ...sampleConversation, pinned_state: '{"pinned":true}' }, otherRow]);
+            await show("char-1");
+            await act(async () => pinButton("pin")!.click());
+            await act(async () => pinButton("pin", otherRow.title)!.click());
+            await act(async () => { first.reject(new Error("first write failed")); second.reject(new Error("second write failed")); });
+
+            const notice = (title: string) => pinButton("pin", title)?.closest(".group")?.querySelector('[role="alert"]');
+            expect(notice(sampleConversation.title)?.textContent).toBe("chat.history.pin_failed");
+            expect(notice(otherRow.title)?.textContent).toBe("chat.history.pin_failed");
+
+            await act(async () => pinButton("pin")!.click());
+            const firstRow = pinButton("unpin")?.closest(".group");
+            expect(firstRow).toBeDefined();
+            expect(firstRow?.querySelector('[role="alert"]')).toBeNull();
+            expect(notice(otherRow.title)?.textContent).toBe("chat.history.pin_failed");
         });
 
         it("does not let a late pin completion start another read for a closed drawer", async () => {

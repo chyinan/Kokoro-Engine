@@ -44,6 +44,9 @@ export default function ConversationSidebar({
     const [editTitle, setEditTitle] = useState("");
     const [renameNotice, setRenameNotice] = useState<string | null>(null);
     const [renaming, setRenaming] = useState(false);
+    const pinPending = useRef(new Set<string>());
+    const [pinning, setPinning] = useState<ReadonlySet<string>>(new Set());
+    const [pinErrors, setPinErrors] = useState<ReadonlySet<string>>(new Set());
     const renamePending = useRef<symbol | null>(null);
     const editInputRef = useRef<HTMLInputElement>(null);
     const containerRef = useRef<HTMLDivElement>(null);
@@ -122,23 +125,36 @@ export default function ConversationSidebar({
 
     const handleTogglePin = async (e: React.MouseEvent, conv: Conversation) => {
         e.stopPropagation();
-        if (activeDrawer.current !== drawer) return;
+        if (activeDrawer.current !== drawer || pinPending.current.has(conv.id)) return;
+        pinPending.current.add(conv.id);
+        setPinning(new Set(pinPending.current));
+        setPinErrors(current => {
+            if (!current.has(conv.id)) return current;
+            const next = new Set(current);
+            next.delete(conv.id);
+            return next;
+        });
         const isCurrentlyPinned = hasPinnedConversationState(conv.pinned_state);
         const nextPinnedState = isCurrentlyPinned
             ? "{}"
             : JSON.stringify({ pinned: true, pinned_at: new Date().toISOString() });
 
-        // 乐观更新
-        setConversations(prev =>
-            prev.map(c => (c.id === conv.id ? { ...c, pinned_state: nextPinnedState } : c))
-        );
-
         try {
             await updateConversationState(conv.id, { pinned_state: nextPinnedState });
-            await refresh();
+            if (activeDrawer.current !== drawer) return;
+            // Keep the confirmed state if a subsequent list read fails.
+            setConversations(prev =>
+                prev.map(c => (c.id === conv.id ? { ...c, pinned_state: nextPinnedState } : c))
+            );
+            void refresh();
         } catch (err) {
             console.error("[ConversationSidebar] Failed to toggle pin:", err);
-            await refresh();
+            if (activeDrawer.current === drawer) setPinErrors(current => new Set([...current, conv.id]));
+        } finally {
+            if (activeDrawer.current === drawer) {
+                pinPending.current.delete(conv.id);
+                setPinning(new Set(pinPending.current));
+            }
         }
     };
 
@@ -149,6 +165,9 @@ export default function ConversationSidebar({
         setEditingId(null);
         setEditTitle("");
         setRenameNotice(null);
+        pinPending.current.clear();
+        setPinning(new Set());
+        setPinErrors(new Set());
         renamePending.current = null;
         setRenaming(false);
         setIsCreating(false);
@@ -411,13 +430,16 @@ export default function ConversationSidebar({
                                                         </span>
                                                     )}
                                                 </div>
+                                                {pinErrors.has(conv.id) && (
+                                                    <p role="alert" className="mt-1 text-xs text-red-300">{t("chat.history.pin_failed")}</p>
+                                                )}
                                             </>
                                         )}
                                     </div>
                                     {editingId !== conv.id && (
                                         <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity">
                                             <button
-                                                disabled={isActionBlocked}
+                                                disabled={isActionBlocked || pinning.has(conv.id)}
                                                 onClick={(e) => handleTogglePin(e, conv)}
                                                 className={clsx(
                                                     "p-1 rounded transition-colors",
