@@ -198,7 +198,7 @@ export const commands = {
 	respondQqAuthorization: (requestId: string, userOpenid: string, groupOpenid: string | null, approved: boolean, options?: InvokeOptions) => __TAURI_INVOKE<Response<QqAuthorizationApproved_Serialize>>("respond_qq_authorization", { requestId, userOpenid, groupOpenid, approved }, options),
 	startBotPlatform: (platform: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("start_bot_platform", { platform }, options),
 	stopBotPlatform: (platform: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("stop_bot_platform", { platform }, options),
-	getBotStatus: (options?: InvokeOptions) => __TAURI_INVOKE<BotStatus>("get_bot_status", undefined, options),
+	getBotStatus: (options?: InvokeOptions) => __TAURI_INVOKE<BotStatus_Serialize>("get_bot_status", undefined, options),
 	getTelegramConfig: (options?: InvokeOptions) => __TAURI_INVOKE<Response<TelegramConfigSnapshot_Serialize>>("get_telegram_config", undefined, options),
 	saveTelegramConfig: (expectedRevision: number, config: TelegramConfig_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<Response<BotConfig_Serialize>>("save_telegram_config", { expectedRevision, config }, options),
 	startTelegramBot: (options?: InvokeOptions) => __TAURI_INVOKE<null>("start_telegram_bot", undefined, options),
@@ -490,19 +490,40 @@ export type BotConfig_Serialize = {
 	webhook: WebhookBotConfig_Serialize,
 };
 
-export type BotPlatformStatus = {
+export type BotPlatformStatus = BotPlatformStatus_Serialize | BotPlatformStatus_Deserialize;
+
+export type BotPlatformStatus_Deserialize = {
 	enabled: boolean,
 	configured: boolean,
 	running: boolean,
 	connected: boolean,
+	connection_issue?: QQConnectionIssue | null,
 };
 
-export type BotStatus = {
-	telegram: BotPlatformStatus,
-	qq: BotPlatformStatus,
-	discord: BotPlatformStatus,
-	line: BotPlatformStatus,
-	webhook: BotPlatformStatus,
+export type BotPlatformStatus_Serialize = {
+	enabled: boolean,
+	configured: boolean,
+	running: boolean,
+	connected: boolean,
+	connection_issue?: QQConnectionIssue,
+};
+
+export type BotStatus = BotStatus_Serialize | BotStatus_Deserialize;
+
+export type BotStatus_Deserialize = {
+	telegram: BotPlatformStatus_Deserialize,
+	qq: BotPlatformStatus_Deserialize,
+	discord: BotPlatformStatus_Deserialize,
+	line: BotPlatformStatus_Deserialize,
+	webhook: BotPlatformStatus_Deserialize,
+};
+
+export type BotStatus_Serialize = {
+	telegram: BotPlatformStatus_Serialize,
+	qq: BotPlatformStatus_Serialize,
+	discord: BotPlatformStatus_Serialize,
+	line: BotPlatformStatus_Serialize,
+	webhook: BotPlatformStatus_Serialize,
 };
 
 export type BubbleTextUpdate = string;
@@ -1742,7 +1763,7 @@ export type JsonValue_Deserialize = boolean | number | null | string | JsonValue
 export type JsonValue_Serialize = boolean | number | null | string | JsonValue_Serialize[] | { [key in string]: JsonValue_Serialize };
 
 /**  统一的 Kokoro 错误类型，支持结构化序列化 */
-export type KokoroError = { code: "Config"; message: string } | { code: "BotConfigConflict"; message: string } | { code: "Database"; message: string } | { code: "Llm"; message: string } | { code: "Tts"; message: string } | { code: "Stt"; message: string } | { code: "Io"; message: string } | { code: "ExternalService"; message: string } | { code: "Mod"; message: string } | { code: "NotFound"; message: string } | { code: "Unauthorized"; message: string } | { code: "Internal"; message: string } | { code: "Chat"; message: string } | { code: "ChatPersistence"; message: string } | { code: "ContentBlocked"; message: string } | { code: "Validation"; message: string };
+export type KokoroError = { code: "Config"; message: string } | { code: "BotConfigConflict"; message: string } | { code: "DreamProposalStale"; message: string } | { code: "Database"; message: string } | { code: "Llm"; message: string } | { code: "Tts"; message: string } | { code: "Stt"; message: string } | { code: "Io"; message: string } | { code: "ExternalService"; message: string } | { code: "Mod"; message: string } | { code: "NotFound"; message: string } | { code: "Unauthorized"; message: string } | { code: "Internal"; message: string } | { code: "Chat"; message: string } | { code: "ChatPersistence"; message: string } | { code: "ContentBlocked"; message: string } | { code: "Validation"; message: string };
 
 export type LegacyChatError = string | ChatErrorEvent;
 
@@ -2648,6 +2669,8 @@ export type QQBotConfig_Serialize = {
 	allowed_group_openids: string[],
 	character_id: string | null,
 };
+
+export type QQConnectionIssue = "invalid_credentials" | "token" | "gateway" | "socket" | "login" | "disconnected";
 
 export type QqAuthorizationApproved = QqAuthorizationApproved_Serialize | QqAuthorizationApproved_Deserialize;
 

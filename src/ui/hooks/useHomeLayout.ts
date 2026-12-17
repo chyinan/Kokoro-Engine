@@ -38,6 +38,7 @@ function createLayout(options: {
   model: AvatarModel;
   gazeTracking: boolean;
   renderFps: number;
+  onModelLoaded?: () => void;
   idle?: boolean;
   chatPanelWidth: number;
   chatPanelInteractive: boolean;
@@ -66,6 +67,7 @@ function createLayout(options: {
             displayMode: options.mode,
             gazeTracking: options.gazeTracking,
             maxFps: options.renderFps,
+            onModelLoaded: options.onModelLoaded,
             enableHorizontalDrag: true,
             horizontalOffsetStorageKey: HOME_LIVE2D_HORIZONTAL_OFFSET_STORAGE_KEY,
           }
@@ -115,11 +117,12 @@ interface HomeLayoutOptions {
   runtimeReady: boolean;
   gazeTracking: boolean;
   renderFps: number;
+  onModelLoaded?: () => void;
   idle?: boolean;
   onboardingOpen: boolean;
 }
 
-export function useHomeLayout({ displayMode, customModelPath: savedModel, vrmModel, backgroundLight, runtimeReady, gazeTracking, renderFps, idle, onboardingOpen }: HomeLayoutOptions) {
+export function useHomeLayout({ displayMode, customModelPath: savedModel, vrmModel, backgroundLight, runtimeReady, gazeTracking, renderFps, idle, onModelLoaded, onboardingOpen }: HomeLayoutOptions) {
   const customModelPath = distribution.allowCustomLive2d ? savedModel : null;
   const [chatPanelWidth, setChatPanelWidth] = useState(CHAT_PANEL_MIN_WIDTH);
   const activeLive2dModelPath = customModelPath ?? BUILTIN_LIVE2D_MODEL_PATH;
@@ -175,12 +178,13 @@ export function useHomeLayout({ displayMode, customModelPath: savedModel, vrmMod
         : { kind: "live2d", url: modelUrl, path: activeLive2dModelPath, source: activeModelSource },
       gazeTracking,
       renderFps,
+      onModelLoaded,
       idle,
       chatPanelWidth,
       chatPanelInteractive: shouldEnableChatPanel(onboardingOpen),
       onChatPanelWidthPreview: applyChatPanelWidth,
       onChatPanelWidthChange: handleChatPanelWidthChange,
     }),
-    [displayMode, modelUrl, vrmModel, backgroundLight, activeLive2dModelPath, activeModelSource, gazeTracking, renderFps, idle, chatPanelWidth, onboardingOpen, handleChatPanelWidthChange]
+    [displayMode, modelUrl, vrmModel, backgroundLight, activeLive2dModelPath, activeModelSource, gazeTracking, renderFps, idle, onModelLoaded, chatPanelWidth, onboardingOpen, handleChatPanelWidthChange]
   );
 }

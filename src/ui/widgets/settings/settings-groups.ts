@@ -26,7 +26,7 @@ export const SETTINGS_TAB_IDS = [
 ] as const;
 
 export type SettingsTabId = typeof SETTINGS_TAB_IDS[number];
-export type SettingsGroupId = "basic" | "advanced";
+export type SettingsGroupId = "character" | "services" | "application";
 
 const SETTINGS_TAB_ID_SET = new Set<string>(SETTINGS_TAB_IDS);
 
@@ -41,18 +41,22 @@ export interface SettingsGroup {
 }
 
 export const SETTINGS_GROUPS: Readonly<Record<SettingsGroupId, SettingsGroup>> = {
-    basic: {
-        id: "basic",
-        tabs: ["persona", "model", "tts", "stt", "bg", "imagegen"],
-    },
-    advanced: {
-        id: "advanced",
-        tabs: [...privacyTabs, "vision", "memory", "mcp", "mods", "bot", "api", ...jailbreakTabs, "pet", "backup", "about"],
-    },
+    character: { id: "character", tabs: ["persona", "model", "tts", "memory"] },
+    services: { id: "services", tabs: ["api", ...jailbreakTabs, "stt", "vision", "imagegen", "bot", "mcp", "mods"] },
+    application: { id: "application", tabs: ["bg", "pet", ...privacyTabs, "backup", "about"] },
 };
 
-export function getSettingsGroupForTab(tab: string): SettingsGroupId {
-    return SETTINGS_GROUPS.basic.tabs.includes(tab as SettingsTabId) ? "basic" : "advanced";
+// Preserve the existing deep links and drafts. Closely related pages share one sidebar entry.
+const pairedPages: readonly SettingsTabId[][] = [
+    ["vision", "imagegen"], ["mcp", "mods"], ["bg", "pet"], ["api", ...jailbreakTabs],
+];
+
+export function relatedSettingsTabs(tab: SettingsTabId): readonly SettingsTabId[] {
+    return pairedPages.find(section => section.includes(tab)) ?? [tab];
+}
+
+export function getSettingsGroupForTab(tab: SettingsTabId): SettingsGroupId {
+    return Object.values(SETTINGS_GROUPS).find(group => group.tabs.includes(tab))!.id;
 }
 
 export function getSettingsTabIds(): readonly SettingsTabId[] {

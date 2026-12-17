@@ -775,7 +775,8 @@ describe("SettingsPanel persona lifecycle and isolation", () => {
       }
     });
     const remove = () => container.querySelector<HTMLButtonElement>('button[title="Delete Anna"]');
-    await act(async () => container.querySelector<HTMLButtonElement>('button[title="Refresh model list"]')!.click());
+    await clickBotButton("settings.model.preview.library");
+    await act(async () => container.querySelector<HTMLButtonElement>('.model-library:not([hidden]) button[title="common.actions.refresh"]')!.click());
     await act(async () => remove()!.click());
     expect(scans).toBe(3);
     // Wait for the old card's exit animation, not just the scan's completion.
@@ -1509,8 +1510,7 @@ describe("SettingsPanel persona lifecycle and isolation", () => {
     const enabled = container.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
     await act(async () => enabled.click());
     const switchTab = (tab: SettingsTabId) => act(async () => {
-      const button = Array.from(container.querySelectorAll<HTMLButtonElement>("[data-settings-group-tab]"))
-        .find(candidate => candidate.textContent === `settings.tabs.${tab}`);
+      const button = container.querySelector<HTMLButtonElement>(`[data-settings-tab="${tab}"]`);
       button!.click();
     });
     await switchTab("bg");
@@ -1524,12 +1524,47 @@ describe("SettingsPanel persona lifecycle and isolation", () => {
     expect(getAutoBackupConfig).toHaveBeenCalledOnce();
   });
 
+  it("opens sidebar search, reaches nested pages and dismisses the search first", async () => {
+    vi.mocked(invoke).mockImplementation(async cmd => cmd === "get_pet_config"
+      ? { enabled: false, shortcut: "CmdOrCtrl+Shift+Space", render_fps: 60 } : {});
+    const onClose = vi.fn();
+    await act(async () => root.render(createElement(SettingsPanel, {
+      isOpen: true, onClose,
+      backgroundControls: { ...dummyBackgroundControls(), config: DEFAULT_BACKGROUND_CONFIG },
+      displayMode: "full", onDisplayModeChange: vi.fn(), customModelPath: null,
+      onCustomModelChange: vi.fn(), renderFps: 60, onRenderFpsChange: vi.fn(),
+      onActivateCharacter: vi.fn(), onCharacterRuntimeChange: vi.fn(),
+    })));
+    const search = container.querySelector<HTMLInputElement>('input[type="search"]')!;
+    const press = (key: string, ctrlKey = false) => act(async () => {
+      document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key, ctrlKey, bubbles: true, cancelable: true }));
+    });
+    await press("k", true);
+    expect(document.activeElement).toBe(search);
+    const typeQuery = (value: string) => act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search, value);
+      search.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await typeQuery("VRM");
+    expect(container.querySelector("[data-settings-tab=model]")).not.toBeNull();
+    await press("Escape");
+    expect(search.value).toBe("");
+    expect(onClose).not.toHaveBeenCalled();
+    await press("k", true);
+    await typeQuery("shortcut_label");
+    await press("Enter");
+    expect(container.querySelector("[data-settings-subtab=pet]")?.getAttribute("aria-pressed")).toBe("true");
+    expect(search.value).toBe("");
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
   it("dismisses the language menu on Escape before cancelling unsaved settings", async () => {
     const onClose = vi.fn();
     const baseline = { enabled: false, backup_dir: "", interval_days: 1, auto_cleanup: false, keep_days: 30 };
     vi.mocked(getAutoBackupConfig).mockResolvedValueOnce(baseline).mockResolvedValueOnce(baseline);
+    localStorage.setItem(APP_SETTING_KEYS.settingsActiveTab, "backup");
     await act(async () => root.render(createElement(SettingsPanel, {
-      isOpen: true, onClose, activeTab: "backup",
+      isOpen: true, onClose,
       backgroundControls: { ...dummyBackgroundControls(), config: DEFAULT_BACKGROUND_CONFIG },
       displayMode: "full", onDisplayModeChange: vi.fn(), customModelPath: null,
       onCustomModelChange: vi.fn(), renderFps: 60, onRenderFpsChange: vi.fn(),
@@ -1538,6 +1573,7 @@ describe("SettingsPanel persona lifecycle and isolation", () => {
     const enabled = container.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
     await act(async () => enabled.click());
     expect(enabled.checked).toBe(true);
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-settings-tab="bg"]')!.click());
     const language = Array.from(container.querySelectorAll("button")).find(b => b.textContent === "English")!;
     language.focus();
     await act(async () => language.click());
@@ -2577,6 +2613,8 @@ describe("SettingsPanel persona lifecycle and isolation", () => {
     });
 
     // 4. Switch to Jailbreak tab and verify it loaded the resolved content instead of permanent loading
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-settings-tab="api"]')!.click());
+    await renderPanel("api");
     const jailbreakTabBtn = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
       (b) => b.textContent?.includes("settings.tabs.jailbreak") || b.textContent?.includes("Jailbreak")
     );
@@ -2865,6 +2903,7 @@ describe("SettingsPanel persona lifecycle and isolation", () => {
       await act(async () => finish(stored));
       await act(async () => button("settings.pet.record").click());
       await act(async () => { pressShortcut(); });
+      expect(document.activeElement).not.toBe(container.querySelector('input[type="search"]'));
       expect(writes().map(([, args]) => args)).toEqual([{ config: { ...current, shortcut: "CmdOrCtrl+K" } }]);
     });
 
@@ -2999,7 +3038,10 @@ describe("SettingsPanel persona lifecycle and isolation", () => {
       if (action === "switch tabs") await render("about");
       else if (action === "close") await render("pet", false);
       else await act(async () => root.render(null));
-      await act(async () => { expect(pressShortcut()).toBe(false); });
+      await act(async () => { expect(pressShortcut()).toBe(action === "switch tabs"); });
+      if (action === "switch tabs") {
+        expect(document.activeElement).toBe(container.querySelector('input[type="search"]'));
+      }
       expect(writes()).toEqual([]);
       if (action === "switch tabs") {
         await render();

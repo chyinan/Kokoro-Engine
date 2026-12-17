@@ -118,6 +118,8 @@ export default function BotTab({
         ? status?.running ?? false
         : Boolean(platform && botStatus?.[platform]?.running);
 
+    const qqIssue = platform === "qq" ? botStatus?.qq?.connection_issue : undefined;
+
     const runPlatformAction = async (id: BotPlatformId, action: "start" | "stop") => {
         setActionErrors(current => ({ ...current, [id]: undefined }));
         try {
@@ -194,6 +196,7 @@ export default function BotTab({
                         icon={selected.icon}
                         title={selected.label}
                         running={running}
+                        issueLabel={qqIssue ? t(qqIssue === "invalid_credentials" ? "bot.status.auth_failed" : "bot.status.reconnecting") : undefined}
                         connected={platform === "qq" ? botStatus?.qq?.connected ?? false : running}
                         stoppedLabel={platform === "telegram"
                             ? t("telegram.status.stopped")
@@ -203,6 +206,9 @@ export default function BotTab({
                         onStop={() => runPlatformAction(platform, "stop")}
                         onRefresh={loadStatus}
                     />
+                    {qqIssue && (
+                        <p role="alert" className="text-sm text-red-400">{t(`bot.qq_issue.${qqIssue}`)}</p>
+                    )}
                     {actionErrors[platform] && (
                         <p role="alert" className="text-sm text-red-400">
                             {t(actionErrors[platform] === "start" ? "bot.action_error.start" : "bot.action_error.stop")}

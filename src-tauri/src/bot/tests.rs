@@ -18,6 +18,7 @@ use super::webhook::{
 use super::*;
 use crate::chat::persistence::{self, ExternalTurn};
 use serde_json::{json, Value};
+use std::sync::atomic::Ordering;
 use warp::http::StatusCode;
 
 #[tokio::test]

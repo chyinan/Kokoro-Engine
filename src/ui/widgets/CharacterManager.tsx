@@ -644,264 +644,265 @@ const CharacterManager = forwardRef<CharacterManagerRef, CharacterManagerProps>(
     };
 
     return (
-        <div className="space-y-4">
-            {/* ── User Profile ── */}
-            <div>
-                <label className={labelClasses}>
-                    <User size={12} strokeWidth={2} className="inline-block mr-1.5 -mt-0.5" />
-                    {t("settings.persona.user_profile.title")}
-                </label>
-                <p className="text-[10px] text-[var(--color-text-muted)] mb-3 -mt-1">
-                    <Trans i18nKey="settings.persona.user_profile.desc" />
-                </p>
-                <div className="space-y-2">
-                    <input
-                        type="text"
-                        value={userProfile.name}
-                        onChange={e => handleUserProfileChange("name", e.target.value)}
-                        placeholder={t("settings.persona.user_profile.name_placeholder")}
-                        className={inputClasses}
-                    />
-                    <textarea
-                        value={userProfile.persona}
-                        onChange={e => handleUserProfileChange("persona", e.target.value)}
-                        placeholder={t("settings.persona.user_profile.persona_placeholder")}
-                        rows={3}
-                        className={clsx(inputClasses, "resize-y min-h-[60px]")}
-                    />
+        <div className="settings-profile">
+            <section className="min-w-0 space-y-4">
+                {/* ── User Profile ── */}
+                <div>
+                    <label className={labelClasses}>
+                        <User size={12} strokeWidth={2} className="inline-block mr-1.5 -mt-0.5" />
+                        {t("settings.persona.user_profile.title")}
+                    </label>
+                    <p className="text-[10px] text-[var(--color-text-muted)] mb-3 -mt-1">
+                        <Trans i18nKey="settings.persona.user_profile.desc" />
+                    </p>
+                    <div className="space-y-2">
+                        <input
+                            type="text"
+                            value={userProfile.name}
+                            onChange={e => handleUserProfileChange("name", e.target.value)}
+                            placeholder={t("settings.persona.user_profile.name_placeholder")}
+                            className={inputClasses}
+                        />
+                        <textarea
+                            value={userProfile.persona}
+                            onChange={e => handleUserProfileChange("persona", e.target.value)}
+                            placeholder={t("settings.persona.user_profile.persona_placeholder")}
+                            rows={3}
+                            className={clsx(inputClasses, "resize-y min-h-[60px]")}
+                        />
+                    </div>
                 </div>
-            </div>
 
-            <LanguageField kind="response_lang" value={responseLanguage} onChange={onResponseLanguageChange} />
-            <LanguageField kind="user_lang" value={userLanguage} onChange={onUserLanguageChange} />
-            <ProactiveMessages
-                key={activeId}
-                initialEnabled={readCharacterRuntimeProfile(characters.find(c => c.id === activeId)?.runtime_profile_json).proactive_enabled ?? true}
-                onChange={onCharacterRuntimeChange}
-            />
+                <LanguageField kind="response_lang" value={responseLanguage} onChange={onResponseLanguageChange} />
+                <LanguageField kind="user_lang" value={userLanguage} onChange={onUserLanguageChange} />
+                <ProactiveMessages
+                    key={activeId}
+                    initialEnabled={readCharacterRuntimeProfile(characters.find(c => c.id === activeId)?.runtime_profile_json).proactive_enabled ?? true}
+                    onChange={onCharacterRuntimeChange}
+                />
 
-            {/* ── Divider ── */}
-            <div className="border-t border-[var(--color-border)]" />
-
-            {/* ── Header row: label + action buttons ── */}
-            <div className="flex items-center justify-between">
-                <label className={labelClasses.replace("mb-2", "mb-0")}>{t("settings.persona.list.label")}</label>
-                <div className="flex gap-2">
-                    <motion.button
-                        whileHover={{ scale: 1.05 }}
-                        whileTap={{ scale: 0.95 }}
-                        onClick={handleCreate}
-                        className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[10px] font-heading font-semibold tracking-wider uppercase border border-[var(--color-border)] text-[var(--color-text-secondary)] hover:border-[var(--color-accent)] hover:text-[var(--color-accent)] transition-colors"
-                    >
-                        <Plus size={12} strokeWidth={2} />
-                        {t("settings.persona.list.new")}
-                    </motion.button>
-                    <motion.button
-                        whileHover={{ scale: 1.05 }}
-                        whileTap={{ scale: 0.95 }}
-                        onClick={handleImport}
-                        className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[10px] font-heading font-semibold tracking-wider uppercase border border-[var(--color-border)] text-[var(--color-text-secondary)] hover:border-[var(--color-accent)] hover:text-[var(--color-accent)] transition-colors"
-                    >
-                        <Upload size={12} strokeWidth={2} />
-                        {t("settings.persona.list.import")}
-                    </motion.button>
-                </div>
-            </div>
-
-            {/* ── Import feedback ── */}
-            <AnimatePresence>
-                {importFeedback && (
-                    <motion.div
-                        initial={{ opacity: 0, y: -8 }}
-                        animate={{ opacity: 1, y: 0 }}
-                        exit={{ opacity: 0, y: -8 }}
-                        className={clsx(
-                            "text-xs px-3 py-2 rounded-md",
-                            importFeedback.kind !== "success"
-                                ? "bg-[var(--color-error)]/10 text-[var(--color-error)]"
-                                : "bg-[var(--color-accent-subtle)] text-[var(--color-accent)]"
-                        )}
-                    >
-                        {importFeedback.message}
-                    </motion.div>
-                )}
-            </AnimatePresence>
-
-            {/* ── Character list ── */}
-            <div className="bg-black/30 border border-[var(--color-border)] rounded-lg overflow-hidden max-h-[180px] overflow-y-auto scrollable">
-                {characters.map(char => (
-                    <div key={char.id} className="group relative">
-                        {confirmDeleteId === char.id ? (
-                            <div className="space-y-2 bg-[var(--color-error)]/10 px-4 py-2.5">
-                                <p className="text-[11px] leading-snug text-[var(--color-error)]">
-                                    {t("settings.persona.list.delete_confirm", { name: drafts.get(char.id)?.name ?? char.name })}
-                                </p>
-                                <div className="flex items-center gap-1.5">
-                                    <motion.button
-                                        whileHover={{ scale: 1.05 }}
-                                        whileTap={{ scale: 0.95 }}
-                                        onClick={() => handleDelete(char.id)}
-                                        className="px-2.5 py-1 rounded text-[10px] font-heading font-semibold uppercase bg-[var(--color-error)]/20 text-[var(--color-error)] hover:bg-[var(--color-error)]/30 transition-colors"
-                                    >
-                                        {t("settings.persona.list.delete")}
-                                    </motion.button>
-                                    <motion.button
-                                        whileHover={{ scale: 1.1 }}
-                                        whileTap={{ scale: 0.9 }}
-                                        onClick={() => setConfirmDeleteId(null)}
-                                        className="p-1 rounded text-[var(--color-text-muted)] hover:text-[var(--color-text-secondary)] transition-colors"
-                                        title={t("common.actions.cancel")}
-                                    >
-                                        <X size={14} strokeWidth={2} />
-                                    </motion.button>
-                                </div>
-                            </div>
-                        ) : (
-                        <button
-                            onClick={() => selectCharacter(char)}
-                            className="w-full flex items-center gap-3 px-4 py-2.5 text-left text-[var(--color-text-secondary)] hover:bg-white/5 transition-colors"
+            </section>
+            <section className="min-w-0 space-y-4">
+                {/* ── Header row: label + action buttons ── */}
+                <div className="flex items-center justify-between">
+                    <label className={labelClasses.replace("mb-2", "mb-0")}>{t("settings.persona.list.label")}</label>
+                    <div className="flex gap-2">
+                        <motion.button
+                            whileHover={{ scale: 1.05 }}
+                            whileTap={{ scale: 0.95 }}
+                            onClick={handleCreate}
+                            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[10px] font-heading font-semibold tracking-wider uppercase border border-[var(--color-border)] text-[var(--color-text-secondary)] hover:border-[var(--color-accent)] hover:text-[var(--color-accent)] transition-colors"
                         >
-                            <AvatarPreview
-                                path={char.avatar_path ?? null}
-                                resolveAvatarUrl={resolveAvatarUrl}
-                                version={char.updated_at}
-                                alt={drafts.get(char.id)?.name ?? char.name}
-                                className="h-9 w-9 shrink-0 rounded-full"
-                            />
-                            <div className="flex-1 min-w-0">
-                                <span className="text-sm font-heading font-semibold tracking-wide truncate block">
-                                    {drafts.get(char.id)?.name ?? char.name}
-                                </span>
-                                {char.source_format && char.source_format !== "manual" && (
-                                    <span className="text-[10px] text-[var(--color-text-muted)] uppercase tracking-wider">
-                                        {char.source_format}
-                                    </span>
-                                )}
-                            </div>
-                            {activeId === char.id && (
-                                <Check size={14} strokeWidth={2} className="text-[var(--color-accent)] shrink-0" />
+                            <Plus size={12} strokeWidth={2} />
+                            {t("settings.persona.list.new")}
+                        </motion.button>
+                        <motion.button
+                            whileHover={{ scale: 1.05 }}
+                            whileTap={{ scale: 0.95 }}
+                            onClick={handleImport}
+                            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[10px] font-heading font-semibold tracking-wider uppercase border border-[var(--color-border)] text-[var(--color-text-secondary)] hover:border-[var(--color-accent)] hover:text-[var(--color-accent)] transition-colors"
+                        >
+                            <Upload size={12} strokeWidth={2} />
+                            {t("settings.persona.list.import")}
+                        </motion.button>
+                    </div>
+                </div>
+
+                {/* ── Import feedback ── */}
+                <AnimatePresence>
+                    {importFeedback && (
+                        <motion.div
+                            initial={{ opacity: 0, y: -8 }}
+                            animate={{ opacity: 1, y: 0 }}
+                            exit={{ opacity: 0, y: -8 }}
+                            className={clsx(
+                                "text-xs px-3 py-2 rounded-md",
+                                importFeedback.kind !== "success"
+                                    ? "bg-[var(--color-error)]/10 text-[var(--color-error)]"
+                                    : "bg-[var(--color-accent-subtle)] text-[var(--color-accent)]"
                             )}
-                            <motion.div
-                                whileHover={{ scale: 1.15 }}
-                                whileTap={{ scale: 0.9 }}
-                                onClick={(e) => {
-                                    e.stopPropagation();
-                                    setConfirmDeleteId(char.id);
-                                }}
-                                className="shrink-0 p-1 rounded opacity-0 group-hover:opacity-100 text-[var(--color-text-muted)] hover:text-[var(--color-error)] transition-all cursor-pointer"
-                            >
-                                <Trash2 size={13} strokeWidth={1.5} />
-                            </motion.div>
-                        </button>
-                        )}
-                    </div>
-                ))}
-            </div>
+                        >
+                            {importFeedback.message}
+                        </motion.div>
+                    )}
+                </AnimatePresence>
 
-            {/* ── Edit form ── */}
-            {editChar && (
-                <div className="space-y-3">
-                    <div className="border-t border-[var(--color-border)] pt-4">
-                        <label className={labelClasses}>{t("settings.persona.edit.title")}</label>
-                    </div>
-
-                    {/* Avatar */}
-                    <div>
-                        <label className="block text-[10px] font-heading font-semibold tracking-wider uppercase text-[var(--color-text-muted)] mb-1">
-                            {t("settings.persona.edit.avatar")}
-                        </label>
-                        <div className="flex items-center gap-3 rounded-md border border-[var(--color-border)] bg-black/20 p-3">
-                            <AvatarPreview
-                                path={editChar.avatar_path ?? null}
-                                resolveAvatarUrl={resolveAvatarUrl}
-                                version={editChar.updated_at}
-                                alt={editChar.name}
-                                className="h-16 w-16 shrink-0 rounded-xl"
-                            />
-                            <div className="min-w-0 flex-1">
-                                <input
-                                    ref={avatarInputRef}
-                                    type="file"
-                                    accept=".png,image/png"
-                                    onChange={handleAvatarFileChange}
-                                    disabled={avatarBusy}
-                                    className="hidden"
-                                />
-                                <div className="flex flex-wrap gap-2">
-                                    <button
-                                        type="button"
-                                        onClick={() => avatarInputRef.current?.click()}
-                                        disabled={avatarBusy}
-                                        className="rounded-md border border-[var(--color-border)] px-2.5 py-1.5 text-[10px] font-semibold text-[var(--color-text-secondary)] transition-colors hover:border-[var(--color-accent)] hover:text-[var(--color-accent)]"
-                                    >
-                                        {t("settings.persona.edit.avatar_choose")}
-                                    </button>
-                                    {editChar.avatar_path && (
-                                        <button
-                                            type="button"
-                                            onClick={() => changeAvatar()}
-                                            disabled={avatarBusy}
-                                            className="rounded-md border border-[var(--color-error)]/40 px-2.5 py-1.5 text-[10px] font-semibold text-[var(--color-error)] transition-colors hover:bg-[var(--color-error)]/10"
+                {/* ── Character list ── */}
+                <div className="bg-black/30 border border-[var(--color-border)] rounded-lg overflow-hidden max-h-[180px] overflow-y-auto scrollable">
+                    {characters.map(char => (
+                        <div key={char.id} className="group relative">
+                            {confirmDeleteId === char.id ? (
+                                <div className="space-y-2 bg-[var(--color-error)]/10 px-4 py-2.5">
+                                    <p className="text-[11px] leading-snug text-[var(--color-error)]">
+                                        {t("settings.persona.list.delete_confirm", { name: drafts.get(char.id)?.name ?? char.name })}
+                                    </p>
+                                    <div className="flex items-center gap-1.5">
+                                        <motion.button
+                                            whileHover={{ scale: 1.05 }}
+                                            whileTap={{ scale: 0.95 }}
+                                            onClick={() => handleDelete(char.id)}
+                                            className="px-2.5 py-1 rounded text-[10px] font-heading font-semibold uppercase bg-[var(--color-error)]/20 text-[var(--color-error)] hover:bg-[var(--color-error)]/30 transition-colors"
                                         >
-                                            {t("settings.persona.edit.avatar_remove")}
-                                        </button>
+                                            {t("settings.persona.list.delete")}
+                                        </motion.button>
+                                        <motion.button
+                                            whileHover={{ scale: 1.1 }}
+                                            whileTap={{ scale: 0.9 }}
+                                            onClick={() => setConfirmDeleteId(null)}
+                                            className="p-1 rounded text-[var(--color-text-muted)] hover:text-[var(--color-text-secondary)] transition-colors"
+                                            title={t("common.actions.cancel")}
+                                        >
+                                            <X size={14} strokeWidth={2} />
+                                        </motion.button>
+                                    </div>
+                                </div>
+                            ) : (
+                            <button
+                                onClick={() => selectCharacter(char)}
+                                className="w-full flex items-center gap-3 px-4 py-2.5 text-left text-[var(--color-text-secondary)] hover:bg-white/5 transition-colors"
+                            >
+                                <AvatarPreview
+                                    path={char.avatar_path ?? null}
+                                    resolveAvatarUrl={resolveAvatarUrl}
+                                    version={char.updated_at}
+                                    alt={drafts.get(char.id)?.name ?? char.name}
+                                    className="h-9 w-9 shrink-0 rounded-full"
+                                />
+                                <div className="flex-1 min-w-0">
+                                    <span className="text-sm font-heading font-semibold tracking-wide truncate block">
+                                        {drafts.get(char.id)?.name ?? char.name}
+                                    </span>
+                                    {char.source_format && char.source_format !== "manual" && (
+                                        <span className="text-[10px] text-[var(--color-text-muted)] uppercase tracking-wider">
+                                            {char.source_format}
+                                        </span>
                                     )}
                                 </div>
-                                <p className="mt-1 text-[10px] text-[var(--color-text-muted)]">
-                                    {t("settings.persona.edit.avatar_desc")}
-                                </p>
+                                {activeId === char.id && (
+                                    <Check size={14} strokeWidth={2} className="text-[var(--color-accent)] shrink-0" />
+                                )}
+                                <motion.div
+                                    whileHover={{ scale: 1.15 }}
+                                    whileTap={{ scale: 0.9 }}
+                                    onClick={(e) => {
+                                        e.stopPropagation();
+                                        setConfirmDeleteId(char.id);
+                                    }}
+                                    className="shrink-0 p-1 rounded opacity-0 group-hover:opacity-100 text-[var(--color-text-muted)] hover:text-[var(--color-error)] transition-all cursor-pointer"
+                                >
+                                    <Trash2 size={13} strokeWidth={1.5} />
+                                </motion.div>
+                            </button>
+                            )}
+                        </div>
+                    ))}
+                </div>
+
+                {/* ── Edit form ── */}
+                {editChar && (
+                    <div className="space-y-3">
+                        <div className="border-t border-[var(--color-border)] pt-4">
+                            <label className={labelClasses}>{t("settings.persona.edit.title")}</label>
+                        </div>
+
+                        {/* Avatar */}
+                        <div>
+                            <label className="block text-[10px] font-heading font-semibold tracking-wider uppercase text-[var(--color-text-muted)] mb-1">
+                                {t("settings.persona.edit.avatar")}
+                            </label>
+                            <div className="flex items-center gap-3 rounded-md border border-[var(--color-border)] bg-black/20 p-3">
+                                <AvatarPreview
+                                    path={editChar.avatar_path ?? null}
+                                    resolveAvatarUrl={resolveAvatarUrl}
+                                    version={editChar.updated_at}
+                                    alt={editChar.name}
+                                    className="h-16 w-16 shrink-0 rounded-xl"
+                                />
+                                <div className="min-w-0 flex-1">
+                                    <input
+                                        ref={avatarInputRef}
+                                        type="file"
+                                        accept=".png,image/png"
+                                        onChange={handleAvatarFileChange}
+                                        disabled={avatarBusy}
+                                        className="hidden"
+                                    />
+                                    <div className="flex flex-wrap gap-2">
+                                        <button
+                                            type="button"
+                                            onClick={() => avatarInputRef.current?.click()}
+                                            disabled={avatarBusy}
+                                            className="rounded-md border border-[var(--color-border)] px-2.5 py-1.5 text-[10px] font-semibold text-[var(--color-text-secondary)] transition-colors hover:border-[var(--color-accent)] hover:text-[var(--color-accent)]"
+                                        >
+                                            {t("settings.persona.edit.avatar_choose")}
+                                        </button>
+                                        {editChar.avatar_path && (
+                                            <button
+                                                type="button"
+                                                onClick={() => changeAvatar()}
+                                                disabled={avatarBusy}
+                                                className="rounded-md border border-[var(--color-error)]/40 px-2.5 py-1.5 text-[10px] font-semibold text-[var(--color-error)] transition-colors hover:bg-[var(--color-error)]/10"
+                                            >
+                                                {t("settings.persona.edit.avatar_remove")}
+                                            </button>
+                                        )}
+                                    </div>
+                                    <p className="mt-1 text-[10px] text-[var(--color-text-muted)]">
+                                        {t("settings.persona.edit.avatar_desc")}
+                                    </p>
+                                </div>
                             </div>
                         </div>
+
+                        {/* Name */}
+                        <div>
+                            <label className="block text-[10px] font-heading font-semibold tracking-wider uppercase text-[var(--color-text-muted)] mb-1">
+                                {t("settings.persona.edit.name")}
+                            </label>
+                            <input
+                                type="text"
+                                value={editChar.name}
+                                onChange={e => handleFieldChange("name", e.target.value)}
+                                placeholder={t("settings.persona.edit.name_placeholder")}
+                                className={inputClasses}
+                            />
+                        </div>
+
+                        {/* User Nickname */}
+                        <div>
+                            <label className="block text-[10px] font-heading font-semibold tracking-wider uppercase text-[var(--color-text-muted)] mb-1">
+                                {t("settings.persona.edit.nickname")}
+                            </label>
+                            <input
+                                type="text"
+                                value={editChar.user_nickname}
+                                onChange={e => handleFieldChange("user_nickname", e.target.value)}
+                                placeholder={t("settings.persona.edit.nickname_placeholder")}
+                                className={inputClasses}
+                            />
+                            <p className="text-[10px] text-[var(--color-text-muted)] mt-1 italic">
+                                <Trans i18nKey="settings.persona.edit.nickname_desc" />
+                            </p>
+                        </div>
+
+                        {/* Persona */}
+                        <div>
+                            <label className="block text-[10px] font-heading font-semibold tracking-wider uppercase text-[var(--color-text-muted)] mb-1">
+                                {t("settings.persona.edit.persona")}
+                            </label>
+                            <textarea
+                                value={editChar.persona}
+                                onChange={e => handleFieldChange("persona", e.target.value)}
+                                placeholder={t("settings.persona.edit.persona_placeholder")}
+                                rows={6}
+                                className={clsx(inputClasses, "resize-y min-h-[100px]")}
+                            />
+                        </div>
+
+
                     </div>
-
-                    {/* Name */}
-                    <div>
-                        <label className="block text-[10px] font-heading font-semibold tracking-wider uppercase text-[var(--color-text-muted)] mb-1">
-                            {t("settings.persona.edit.name")}
-                        </label>
-                        <input
-                            type="text"
-                            value={editChar.name}
-                            onChange={e => handleFieldChange("name", e.target.value)}
-                            placeholder={t("settings.persona.edit.name_placeholder")}
-                            className={inputClasses}
-                        />
-                    </div>
-
-                    {/* User Nickname */}
-                    <div>
-                        <label className="block text-[10px] font-heading font-semibold tracking-wider uppercase text-[var(--color-text-muted)] mb-1">
-                            {t("settings.persona.edit.nickname")}
-                        </label>
-                        <input
-                            type="text"
-                            value={editChar.user_nickname}
-                            onChange={e => handleFieldChange("user_nickname", e.target.value)}
-                            placeholder={t("settings.persona.edit.nickname_placeholder")}
-                            className={inputClasses}
-                        />
-                        <p className="text-[10px] text-[var(--color-text-muted)] mt-1 italic">
-                            <Trans i18nKey="settings.persona.edit.nickname_desc" />
-                        </p>
-                    </div>
-
-                    {/* Persona */}
-                    <div>
-                        <label className="block text-[10px] font-heading font-semibold tracking-wider uppercase text-[var(--color-text-muted)] mb-1">
-                            {t("settings.persona.edit.persona")}
-                        </label>
-                        <textarea
-                            value={editChar.persona}
-                            onChange={e => handleFieldChange("persona", e.target.value)}
-                            placeholder={t("settings.persona.edit.persona_placeholder")}
-                            rows={6}
-                            className={clsx(inputClasses, "resize-y min-h-[100px]")}
-                        />
-                    </div>
-
-
-                </div>
-            )}
+                )}
+            </section>
         </div>
     );
 });

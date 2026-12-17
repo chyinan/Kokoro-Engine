@@ -12,6 +12,7 @@ export function PlatformHeader({
     icon: Icon,
     title,
     stoppedLabel,
+    issueLabel,
     running,
     connected,
     startDisabled,
@@ -22,6 +23,7 @@ export function PlatformHeader({
     icon: LucideIcon;
     title: string;
     stoppedLabel: string;
+    issueLabel?: string;
     running: boolean;
     connected: boolean;
     startDisabled: boolean;
@@ -37,11 +39,11 @@ export function PlatformHeader({
                 <div>
                     <div className="text-sm font-heading font-semibold">{title}</div>
                     <div className="text-xs text-[var(--color-text-muted)]">
-                        {running
+                        {issueLabel ?? (running
                             ? connected
                                 ? t("telegram.status.running")
                                 : t("bot.status.connecting")
-                            : stoppedLabel}
+                            : stoppedLabel)}
                     </div>
                 </div>
                 <div className={clsx(

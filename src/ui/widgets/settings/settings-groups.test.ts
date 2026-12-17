@@ -7,6 +7,7 @@ import {
   getSettingsGroupForTab,
   getSettingsTabIds,
   normalizeSettingsTabId,
+  relatedSettingsTabs,
 } from "./settings-groups";
 
 describe("settings groups", () => {
@@ -16,28 +17,21 @@ describe("settings groups", () => {
     for (const id of [undefined, null, "", "unknown"]) expect(normalizeSettingsTabId(id)).toBe("bg");
   });
 
-  it("does not expose redundant group labels", () => {
-    expect(SETTINGS_GROUPS.basic).not.toHaveProperty("label");
-    expect(SETTINGS_GROUPS.advanced).not.toHaveProperty("label");
-  });
-
-  it("keeps primary controls in the basic group", () => {
-    expect(getSettingsGroupForTab("persona")).toBe("basic");
-    expect(getSettingsGroupForTab("model")).toBe("basic");
-    expect(getSettingsGroupForTab("tts")).toBe("basic");
-    expect(getSettingsGroupForTab("stt")).toBe("basic");
-    expect(getSettingsGroupForTab("bg")).toBe("basic");
-  });
-
-  it("keeps capability and integration tabs in advanced without removing tabs", () => {
-    expect(getSettingsGroupForTab("vision")).toBe("advanced");
-    expect(getSettingsGroupForTab("memory")).toBe("advanced");
-    expect(getSettingsGroupForTab("mcp")).toBe("advanced");
-    expect(getSettingsGroupForTab("bot")).toBe("advanced");
-
+  it("places every available page in exactly one section", () => {
+    expect(getSettingsGroupForTab("model")).toBe("character");
+    expect(getSettingsGroupForTab("memory")).toBe("character");
+    expect(getSettingsGroupForTab("stt")).toBe("services");
+    expect(getSettingsGroupForTab("backup")).toBe("application");
+    expect(relatedSettingsTabs("pet")).toEqual(["bg", "pet"]);
+    expect(relatedSettingsTabs("vision")).toEqual(["vision", "imagegen"]);
+    expect(relatedSettingsTabs("mods")).toEqual(["mcp", "mods"]);
     const allTabs = getSettingsTabIds();
     const groupedTabs = Object.values(SETTINGS_GROUPS).flatMap(group => group.tabs);
-    expect(groupedTabs).toEqual(expect.arrayContaining([...allTabs]));
+    expect(groupedTabs).toHaveLength(allTabs.length);
+    for (const id of allTabs) {
+      expect(relatedSettingsTabs(id)).toContain(id);
+      for (const tab of relatedSettingsTabs(id)) expect(allTabs).toContain(tab);
+    }
     expect(new Set(groupedTabs)).toEqual(new Set(allTabs));
   });
 });

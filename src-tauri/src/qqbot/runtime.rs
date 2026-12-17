@@ -16,14 +16,47 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::panic::AssertUnwindSafe;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::sync::watch;
 use tokio::sync::{oneshot, Mutex, RwLock, Semaphore};
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 use tokio_util::sync::CancellationToken;
+
+const GATEWAY_TIMEOUT: Duration = Duration::from_secs(15);
+
+// Only these categories cross IPC. QQ replies can include confidential values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, specta::Type)]
+#[serde(rename_all = "snake_case")]
+pub enum QQConnectionIssue {
+    InvalidCredentials,
+    Token,
+    Gateway,
+    Socket,
+    Login,
+    Disconnected,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) enum QQConnection {
+    #[default]
+    Connecting,
+    Connected,
+    Failed(QQConnectionIssue),
+}
+
+fn token_issue(body: &str) -> QQConnectionIssue {
+    if let Ok(payload) = serde_json::from_str::<Value>(body) {
+        for key in ["code", "err_code"] {
+            if payload[key].as_u64() == Some(100016) || payload[key].as_str() == Some("100016") {
+                return QQConnectionIssue::InvalidCredentials;
+            }
+        }
+    }
+    QQConnectionIssue::Token
+}
 
 const TOKEN_URL: &str = "https://bots.qq.com/app/getAppAccessToken";
 const API_BASE: &str = "https://api.sgroup.qq.com";
@@ -60,7 +93,11 @@ impl TokenProvider {
         }
     }
 
-    async fn access_token(&self, app_id: &str, app_secret: &str) -> Result<String, String> {
+    async fn access_token(
+        &self,
+        app_id: &str,
+        app_secret: &str,
+    ) -> Result<String, QQConnectionIssue> {
         if let Some(token) = self.cached.read().await.clone() {
             if token.expires_at > Instant::now() + TOKEN_REFRESH_AHEAD {
                 return Ok(token.value);
@@ -73,27 +110,16 @@ impl TokenProvider {
             .json(&json!({ "appId": app_id, "clientSecret": app_secret }))
             .send()
             .await
-            .map_err(|error| format!("failed to request QQ access token: {}", error))?;
+            .map_err(|_| QQConnectionIssue::Token)?;
         let status = response.status();
-        let trace_id = response
-            .headers()
-            .get("x-tps-trace-id")
-            .and_then(|value| value.to_str().ok())
-            .map(str::to_string);
         let body = response
             .text()
             .await
-            .map_err(|error| format!("failed to read QQ access token response: {}", error))?;
-        let payload = parse_access_token_response(&body).map_err(|error| {
-            let trace = trace_id
-                .as_deref()
-                .map(|value| format!("; TraceId {}", value))
-                .unwrap_or_default();
-            format!("{} (HTTP {}{})", error, status, trace)
-        })?;
+            .map_err(|_| QQConnectionIssue::Token)?;
         if !status.is_success() {
-            return Err(format!("QQ access token endpoint returned {}", status));
+            return Err(token_issue(&body));
         }
+        let payload = parse_access_token_response(&body).map_err(|_| token_issue(&body))?;
 
         let cached = CachedToken {
             value: payload.value.clone(),
@@ -281,8 +307,7 @@ impl MessageDeduplicator {
 
 enum SessionExit {
     Shutdown,
-    Reconnect,
-    RefreshToken,
+    Retry(QQConnectionIssue),
 }
 
 #[derive(Default)]
@@ -295,7 +320,7 @@ pub(crate) async fn run_qq_gateway(
     config: Arc<RwLock<BotConfig>>,
     authorization_broker: QQAuthorizationBroker,
     services: BotChatServices,
-    connected: Arc<AtomicBool>,
+    connection: watch::Sender<QQConnection>,
     ingress: BotIngress,
 ) -> Result<(), String> {
     let client = Client::builder()
@@ -325,33 +350,40 @@ pub(crate) async fn run_qq_gateway(
             task_limit.clone(),
             authorization_broker.clone(),
             &mut session_state,
-            &connected,
+            &connection,
             &ingress,
             &mut reply_tasks,
         ))
         .catch_unwind()
         .await;
-        connected.store(false, Ordering::SeqCst);
-        let Ok(exit) = exit else {
-            break Err("QQ gateway panicked".into());
+        let was_ready = matches!(*connection.borrow(), QQConnection::Connected);
+        let issue = match exit {
+            Ok(SessionExit::Shutdown) => break Ok(()),
+            Ok(SessionExit::Retry(issue)) => issue,
+            Err(_) => break Err("QQ gateway panicked".into()),
         };
-
-        match exit {
-            SessionExit::Shutdown => break Ok(()),
-            SessionExit::RefreshToken => {
-                token_provider.clear().await;
-                session_state = GatewaySessionState::default();
-            }
-            SessionExit::Reconnect => {}
+        connection.send_replace(QQConnection::Failed(issue));
+        if issue == QQConnectionIssue::InvalidCredentials {
+            // Repeated logins with the same rejected credentials cannot recover.
+            break Err("QQ authentication rejected (100016)".into());
         }
-
-        if session_state.session_id.is_some() {
+        if was_ready {
             reconnect_attempt = 0;
+        } else {
+            // A stale session ID is not proof that this reconnect succeeded.
+            session_state = GatewaySessionState::default();
+        }
+        if matches!(
+            issue,
+            QQConnectionIssue::Token | QQConnectionIssue::Gateway | QQConnectionIssue::Login
+        ) {
+            token_provider.clear().await;
+            session_state = GatewaySessionState::default();
         }
 
         let delay = reconnect_delays[reconnect_attempt.min(reconnect_delays.len() - 1)];
         reconnect_attempt = reconnect_attempt.saturating_add(1);
-        tracing::warn!(target: "bot::qq", "QQ gateway disconnected; reconnecting in {}s", delay);
+        tracing::warn!(target: "bot::qq", ?issue, "QQ gateway disconnected; reconnecting in {}s", delay);
         tokio::select! {
             _ = stop.cancelled() => break Ok(()),
             _ = tokio::time::sleep(Duration::from_secs(delay)) => {}
@@ -381,7 +413,7 @@ async fn run_session(
     task_limit: Arc<Semaphore>,
     authorization_broker: QQAuthorizationBroker,
     session_state: &mut GatewaySessionState,
-    connected: &AtomicBool,
+    connection: &watch::Sender<QQConnection>,
     ingress: &BotIngress,
     reply_tasks: &mut JoinSet<()>,
 ) -> SessionExit {
@@ -404,10 +436,7 @@ async fn run_session(
         token = token_provider.access_token(&app_id, &app_secret) => token,
     } {
         Ok(token) => token,
-        Err(error) => {
-            tracing::error!(target: "bot::qq", "{}", error);
-            return SessionExit::RefreshToken;
-        }
+        Err(issue) => return SessionExit::Retry(issue),
     };
     let gateway_url = match tokio::select! {
         _ = stop.cancelled() => return SessionExit::Shutdown,
@@ -416,29 +445,30 @@ async fn run_session(
         Ok(url) => url,
         Err(error) => {
             tracing::error!(target: "bot::qq", "{}", error);
-            return SessionExit::RefreshToken;
+            return SessionExit::Retry(QQConnectionIssue::Gateway);
         }
     };
 
     let (socket, _) = match tokio::select! {
         _ = stop.cancelled() => return SessionExit::Shutdown,
-        socket = tokio_tungstenite::connect_async(&gateway_url) => socket,
+        socket = tokio::time::timeout(GATEWAY_TIMEOUT, tokio_tungstenite::connect_async(&gateway_url)) => socket,
     } {
-        Ok(socket) => socket,
-        Err(error) => {
-            tracing::error!(target: "bot::qq", "failed to connect QQ gateway: {}", error);
-            return SessionExit::Reconnect;
-        }
+        Ok(Ok(socket)) => socket,
+        _ => return SessionExit::Retry(QQConnectionIssue::Socket),
     };
     let (mut write, mut read) = socket.split();
     let mut sequence = session_state.sequence;
 
+    let hello_deadline = Instant::now() + GATEWAY_TIMEOUT;
     let heartbeat_interval_ms = loop {
         tokio::select! {
             _ = stop.cancelled() => return SessionExit::Shutdown,
+            _ = tokio::time::sleep_until(hello_deadline) => return SessionExit::Retry(QQConnectionIssue::Socket),
             message = read.next() => {
-                let Some(Ok(WsMessage::Text(text))) = message else {
-                    return SessionExit::Reconnect;
+                let text = match message {
+                    Some(Ok(WsMessage::Text(text))) => text,
+                    Some(Ok(WsMessage::Ping(_) | WsMessage::Pong(_))) => continue,
+                    _ => return SessionExit::Retry(QQConnectionIssue::Socket),
                 };
                 let Ok(payload) = serde_json::from_str::<Value>(text.as_str()) else {
                     continue;
@@ -474,13 +504,14 @@ async fn run_session(
     };
     let sent = tokio::select! {
         _ = stop.cancelled() => return SessionExit::Shutdown,
-        sent = write.send(WsMessage::Text(identify.to_string().into())) => sent,
+        sent = tokio::time::timeout(GATEWAY_TIMEOUT, write.send(WsMessage::Text(identify.to_string().into()))) => sent,
     };
-    if sent.is_err() {
-        return SessionExit::Reconnect;
+    if !matches!(sent, Ok(Ok(()))) {
+        return SessionExit::Retry(QQConnectionIssue::Login);
     }
 
-    tracing::info!(target: "bot::qq", "QQ gateway connected");
+    let login_deadline = Instant::now() + GATEWAY_TIMEOUT;
+    let mut ready = false;
     let mut heartbeat = tokio::time::interval(Duration::from_millis(heartbeat_interval_ms.max(1)));
     heartbeat.tick().await;
     let mut awaiting_heartbeat_ack = false;
@@ -492,9 +523,13 @@ async fn run_session(
                 let _ = tokio::time::timeout(Duration::from_secs(2), write.close()).await;
                 return SessionExit::Shutdown;
             }
+            _ = tokio::time::sleep_until(login_deadline), if !ready => return SessionExit::Retry(QQConnectionIssue::Login),
             message = read.next() => {
-                let Some(Ok(WsMessage::Text(text))) = message else {
-                    return SessionExit::Reconnect;
+                let text = match message {
+                    Some(Ok(WsMessage::Text(text))) => text,
+                    Some(Ok(WsMessage::Ping(_) | WsMessage::Pong(_))) => continue,
+                    _ if !ready => return SessionExit::Retry(QQConnectionIssue::Login),
+                    _ => return SessionExit::Retry(QQConnectionIssue::Disconnected),
                 };
                 let Ok(payload) = serde_json::from_str::<Value>(text.as_str()) else {
                     continue;
@@ -512,11 +547,13 @@ async fn run_session(
                         match gateway_dispatch_transition(event_type, &data) {
                             Ok(GatewayDispatchTransition::Ready(session_id)) => {
                                 session_state.session_id = Some(session_id);
-                                connected.store(true, Ordering::SeqCst);
+                                ready = true;
+                                connection.send_replace(QQConnection::Connected);
                                 continue;
                             }
                             Ok(GatewayDispatchTransition::Resumed) => {
-                                connected.store(true, Ordering::SeqCst);
+                                ready = true;
+                                connection.send_replace(QQConnection::Connected);
                                 continue;
                             }
                             Ok(GatewayDispatchTransition::Other) => {}
@@ -584,13 +621,13 @@ async fn run_session(
                             }
                         });
                     }
-                    Some(7) => return SessionExit::Reconnect,
+                    Some(7) => return SessionExit::Retry(QQConnectionIssue::Disconnected),
                     Some(9) => {
                         return match invalid_session_action(
                             payload.get("d").and_then(Value::as_bool).unwrap_or(false),
                         ) {
-                            InvalidSessionAction::Resume => SessionExit::Reconnect,
-                            InvalidSessionAction::Reidentify => SessionExit::RefreshToken,
+                            InvalidSessionAction::Resume => SessionExit::Retry(QQConnectionIssue::Disconnected),
+                            InvalidSessionAction::Reidentify => SessionExit::Retry(QQConnectionIssue::Login),
                         };
                     }
                     Some(11) => awaiting_heartbeat_ack = false,
@@ -605,14 +642,14 @@ async fn run_session(
             _ = heartbeat.tick() => {
                 if heartbeat_tick_action(awaiting_heartbeat_ack) == HeartbeatTickAction::Reconnect {
                     tracing::warn!(target: "bot::qq", "QQ heartbeat acknowledgement timed out");
-                    return SessionExit::Reconnect;
+                    return SessionExit::Retry(QQConnectionIssue::Disconnected);
                 }
                 let sent = tokio::select! {
                     _ = stop.cancelled() => return SessionExit::Shutdown,
-                    sent = write.send(WsMessage::Text(json!({ "op": 1, "d": sequence }).to_string().into())) => sent,
+                    sent = tokio::time::timeout(GATEWAY_TIMEOUT, write.send(WsMessage::Text(json!({ "op": 1, "d": sequence }).to_string().into()))) => sent,
                 };
-                if sent.is_err() {
-                    return SessionExit::Reconnect;
+                if !matches!(sent, Ok(Ok(()))) {
+                    return SessionExit::Retry(QQConnectionIssue::Disconnected);
                 }
                 awaiting_heartbeat_ack = true;
             }
@@ -699,7 +736,10 @@ async fn handle_inbound_message(
         return Ok(());
     }
 
-    let access_token = token_provider.access_token(app_id, app_secret).await?;
+    let access_token = token_provider
+        .access_token(app_id, app_secret)
+        .await
+        .map_err(|issue| format!("QQ authentication failed: {issue:?}"))?;
     send_text_reply(client, &access_token, &message, &reply).await
 }
 
@@ -775,6 +815,23 @@ fn resolve_config_value(
 #[cfg(test)]
 mod authorization_tests {
     use super::*;
+
+    #[test]
+    fn invalid_credentials_are_distinct_from_transient_token_errors() {
+        for body in [
+            r#"{"code":100016,"message":"invalid appid or secret"}"#,
+            r#"{"err_code":"100016"}"#,
+        ] {
+            assert_eq!(token_issue(body), QQConnectionIssue::InvalidCredentials);
+            assert_eq!(
+                serde_json::to_string(&token_issue(body)).unwrap(),
+                r#""invalid_credentials""#
+            );
+        }
+        for body in ["not json", r#"{"code":500,"message":"100016"}"#] {
+            assert_eq!(token_issue(body), QQConnectionIssue::Token);
+        }
+    }
 
     #[tokio::test]
     async fn takes_only_the_matching_pending_authorization() {

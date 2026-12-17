@@ -90,45 +90,46 @@ export function LlmProviderSelection({
 
   return (
     <>
-      {/* Preset Selector */}
-      <div>
-        <label className={labelClasses}>{t("settings.api.preset.label")}</label>
-        <div className="flex gap-2">
-          <Select
-            value={selectedPresetId}
-            onChange={handleLoadPreset}
-            options={[
-              { value: "", label: currentPreset?.name ?? t("settings.api.preset.current") },
-              ...presets.map(preset => ({ value: preset.id, label: preset.name })),
-            ]}
-            className="flex-1"
-          />
-          <button
-            onClick={handleSavePreset}
-            className="px-3 py-1.5 text-xs rounded-lg border border-[var(--color-accent)] text-[var(--color-accent)] hover:bg-[var(--color-accent)]/10 transition-all flex items-center gap-1"
-            title={t("settings.api.preset.save")}
-          >
-            <Save size={12} />
-          </button>
-          <button
-            onClick={handleDeletePreset}
-            disabled={!selectedPresetId}
-            className="px-3 py-1.5 text-xs rounded-lg border border-[var(--color-border)] text-[var(--color-text-muted)] hover:border-red-400 hover:text-red-400 disabled:opacity-30 disabled:pointer-events-none transition-all flex items-center gap-1"
-            title={t("settings.api.preset.delete")}
-          >
-            <Trash2 size={12} />
-          </button>
+      <div className="settings-presets">
+        <div>
+          <label className={labelClasses}>{t("settings.api.preset.label")}</label>
+          <div className="flex gap-2">
+            <Select
+              value={selectedPresetId}
+              onChange={handleLoadPreset}
+              options={[
+                { value: "", label: currentPreset?.name ?? t("settings.api.preset.current") },
+                ...presets.map(preset => ({ value: preset.id, label: preset.name })),
+              ]}
+              className="flex-1"
+            />
+            <button
+              onClick={handleSavePreset}
+              className="px-3 py-1.5 text-xs rounded-lg border border-[var(--color-accent)] text-[var(--color-accent)] hover:bg-[var(--color-accent)]/10 transition-all flex items-center gap-1"
+              title={t("settings.api.preset.save")}
+            >
+              <Save size={12} />
+            </button>
+            <button
+              onClick={handleDeletePreset}
+              disabled={!selectedPresetId}
+              className="px-3 py-1.5 text-xs rounded-lg border border-[var(--color-border)] text-[var(--color-text-muted)] hover:border-red-400 hover:text-red-400 disabled:opacity-30 disabled:pointer-events-none transition-all flex items-center gap-1"
+              title={t("settings.api.preset.delete")}
+            >
+              <Trash2 size={12} />
+            </button>
+          </div>
         </div>
-      </div>
 
-      <div>
-        <div className={labelClasses}>{t("onboarding.workflow.provider.preset")}</div>
-        <div className="flex flex-wrap gap-2">
-          {OPENAI_COMPATIBLE_PRESETS.map(preset =>
-            <button type="button" key={preset.id} onClick={() => chooseEndpoint(preset)}
-              className="rounded-md border border-[var(--color-border)] px-2.5 py-1.5 text-xs hover:border-[var(--color-accent)]">
-              {preset.label}
-            </button>)}
+        <div>
+          <div className={labelClasses}>{t("onboarding.workflow.provider.preset")}</div>
+          <div className="flex flex-wrap gap-2">
+            {OPENAI_COMPATIBLE_PRESETS.map(preset =>
+              <button type="button" key={preset.id} onClick={() => chooseEndpoint(preset)}
+                className="rounded-md border border-[var(--color-border)] px-2.5 py-1.5 text-xs hover:border-[var(--color-accent)]">
+                {preset.label}
+              </button>)}
+          </div>
         </div>
       </div>
 

@@ -134,27 +134,47 @@
             "route": "第三方模型的回覆請向服務商反映。本機模型可停止使用或更換。疑似違法內容可透過 Steam 檢舉。若 Kokoro 誤擋或漏擋，請向專案回報。連結只開啟網頁，不附上對話。公開回報請勿貼上個資、金鑰或違規原文。",
             "issue": "回報應用程式問題（公開）",
             "mods": "Steam 版使用獨立模組目錄，只載入無需權限的主題和版面，不執行模組指令碼或自訂網頁。",
-            "importAvatar": "請至模型設定匯入 VRM。"
+            "importAvatar": "請在「角色外觀」中選擇 VRM，開啟「模型庫」匯入。"
+        },
+        "sidebar": {
+            "profile_terms": "人設 角色卡",
+            "model_terms": "模型 外觀 取景",
+            "voice_terms": "聲音",
+            "bot_terms": "Bot 聊天機器人",
+            "pet_terms": "桌面懸浮 佈景",
+            "character": "角色與陪伴",
+            "services": "服務與連線",
+            "application": "應用程式設定",
+            "search": "搜尋設定",
+            "empty": "找不到相符的設定",
+            "role": "管理角色",
+            "close": "關閉設定",
+            "reset": "還原顯示預設值",
+            "dirty": "有尚未儲存的變更",
+            "bg": "介面與桌寵",
+            "api": "模型與 API",
+            "vision": "視覺與繪圖",
+            "mcp": "工具與擴充"
         },
         "tabs": {
             "privacy": "隱私與意見回饋",
-            "bg": "背景",
-            "model": "模型",
+            "bg": "介面與背景",
+            "model": "角色外觀",
             "imagegen": "繪圖",
             "api": "API",
-            "persona": "人設",
+            "persona": "角色檔案",
             "tts": "語音合成",
-            "stt": "語音識別",
-            "memory": "記憶",
+            "stt": "語音辨識",
+            "memory": "記憶管理",
             "vision": "視覺",
             "mods": "模組",
             "mcp": "MCP",
-            "bot": "Bot",
+            "bot": "訊息平台",
             "telegram": "Telegram",
             "jailbreak": "破限提示詞",
-            "backup": "備份",
-            "pet": "桌面懸浮",
-            "about": "關於"
+            "backup": "備份與還原",
+            "pet": "桌寵",
+            "about": "關於引擎"
         },
         "app_language": {
             "label": "應用語言",
@@ -490,6 +510,18 @@
             }
         },
         "model": {
+            "preview": {
+                "title": "角色預覽",
+                "expand": "放大預覽",
+                "collapse": "收起預覽",
+                "select": "選擇模型",
+                "library": "模型庫",
+                "display": "顯示效果",
+                "global": "全域",
+                "upper_thigh": "七分身",
+                "no_art": "儲存後可在主畫面查看自訂模型",
+                "custom": "自訂模型"
+            },
             "type": "模型類型",
             "vrm": {
                 "import": "匯入 VRM",
@@ -520,6 +552,8 @@
                 "upper_desc": "僅胸部以上"
             },
             "list": {
+                "show_builtin": "顯示內建模型",
+                "hide_builtin": "隱藏內建模型",
                 "label": "可用模型",
                 "default": "預設模型 (Hiyori)",
                 "builtin": "內置",
@@ -760,6 +794,7 @@
             "low": "低"
         },
         "dream": {
+                "stale": "這項提案已失效，待審核清單已更新。原有記憶保持不變。",
             "title": "夢境整理",
             "summary": "待審 {{pending}} · 自動 {{auto}}",
             "refresh": "重新整理",
@@ -1399,7 +1434,17 @@
         "status": {
             "enabled": "已啟用",
             "disabled": "未啟用",
-            "connecting": "連線中"
+            "connecting": "連線中",
+            "auth_failed": "驗證失敗",
+            "reconnecting": "重新連線中"
+        },
+        "qq_issue": {
+            "invalid_credentials": "QQ 拒絕了目前的憑證（100016）。請在 QQ 開放平台核對同一機器人的 AppID 和 AppSecret，更新後儲存並啟動。",
+            "token": "無法取得 QQ 存取權杖，請檢查網路和 QQ 服務狀態。",
+            "gateway": "無法取得 QQ 閘道位址，請檢查網路和應用程式權限。",
+            "socket": "QQ 閘道連線失敗或握手逾時，請檢查網路和代理設定。",
+            "login": "QQ 閘道登入失敗，請檢查機器人權限和 WebSocket 事件訂閱。",
+            "disconnected": "QQ 連線已中斷，正在自動重試。"
         },
         "character_hint": "該平台對話的記憶和歷史將歸屬於所選角色",
         "platform": {

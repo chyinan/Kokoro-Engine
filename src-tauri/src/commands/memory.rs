@@ -62,7 +62,9 @@ pub struct UpdateMemoryRequest {
 
 fn memory_write_error(error: anyhow::Error) -> KokoroError {
     match error.downcast_ref::<KokoroError>() {
-        Some(blocked @ KokoroError::ContentBlocked(_)) => blocked.clone(),
+        Some(issue @ (KokoroError::ContentBlocked(_) | KokoroError::DreamProposalStale(_))) => {
+            issue.clone()
+        }
         _ => KokoroError::Database(error.to_string()),
     }
 }
@@ -277,7 +279,7 @@ pub async fn reject_dream_proposal(
         .memory_manager
         .reject_dream_proposal(request.id)
         .await
-        .map_err(|e| KokoroError::Database(e.to_string()))
+        .map_err(memory_write_error)
 }
 
 #[tauri::command]

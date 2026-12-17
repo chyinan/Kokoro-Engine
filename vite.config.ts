@@ -44,8 +44,18 @@ export default defineConfig(async ({ mode }) => ({
         // Keep the web build standalone without embedding models twice on desktop.
         const publicDir = path.resolve(__dirname, "public");
         const models = path.join(publicDir, "live2d");
-        await cp(publicDir, dir, { recursive: true, filter: source => source !== models &&
-          !(mode === "steam" && process.env.KOKORO_STEAM_NO_LIVE2D === "1" && path.basename(source) === "live2dcubismcore.min.js") });
+        const previews = path.join(publicDir, "avatar-previews");
+        await cp(publicDir, dir, { recursive: true, filter: source => {
+          if (source === models) return false;
+          if (mode !== "steam") return true;
+          const name = path.basename(source);
+          const noLive2D = process.env.KOKORO_STEAM_NO_LIVE2D === "1";
+          if (noLive2D && name === "live2dcubismcore.min.js") return false;
+          if (path.dirname(source) !== previews) return true;
+          if (name.startsWith("vrm-")) return process.env.KOKORO_STEAM_NO_DEFAULT_VRM !== "1";
+          if (name.startsWith("hiyori-")) return !noLive2D && process.env.KOKORO_STEAM_NO_HIYORI !== "1";
+          return true;
+        } });
       },
     },
   ],

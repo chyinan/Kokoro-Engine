@@ -702,6 +702,10 @@ impl MemoryManager {
         target_language: Option<&str>,
         scope: Option<&crate::chat::ownership::MemoryWriteScope>,
     ) -> Result<(i64, i64)> {
+        {
+            let _scope = memory_scope_guard(scope).await?;
+            self.expire_dream_proposals(character_id).await?;
+        }
         let entries = self.load_dream_entries(character_id).await?;
         let mut processed: HashSet<i64> = HashSet::new();
         let mut auto_applied = 0i64;

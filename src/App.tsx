@@ -223,7 +223,7 @@ const ONBOARDING_LANGUAGE_NAMES: Record<OnboardingLanguageCode, string> = {
   ru: "Русский",
 };
 
-function App() {
+function App({ revealApp }: { revealApp?: () => void }) {
   const { i18n, t } = useTranslation();
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [activeSettingsTab, setActiveSettingsTab] = useState<SettingsTabId>(() => {
@@ -660,7 +660,17 @@ function App() {
     activateCharacter: id => characterActivation.activateCharacter(id),
     applyLanguage: applyOnboardingLanguage,
   });
+  useEffect(() => {
+    if (!runtimeReady || !revealApp) return;
+    // Onboarding is usable before a model loads. Missing models and custom
+    // stages that never report readiness must not block access to settings.
+    if (onboarding.open) return revealApp();
+    const fallback = window.setTimeout(revealApp, 3000);
+    return () => window.clearTimeout(fallback);
+  }, [runtimeReady, onboarding.open, revealApp]);
+
   const layout = useHomeLayout({
+    onModelLoaded: revealApp,
     displayMode, customModelPath, vrmModel, backgroundLight, runtimeReady, gazeTracking, renderFps: homeFrameLimit,
     idle: homeFrameLimit < renderFps, onboardingOpen: onboarding.open,
   });

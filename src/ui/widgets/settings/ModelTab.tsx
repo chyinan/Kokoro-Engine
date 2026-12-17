@@ -1,13 +1,14 @@
-import { useState, useEffect, useLayoutEffect, useRef } from "react";
+import { useState, useEffect, useId, useLayoutEffect, useRef } from "react";
 import { clsx } from "clsx";
 import { useTranslation } from "react-i18next";
-import { FolderOpen, RefreshCw, Trash2, Check, Download, Pencil } from "lucide-react";
+import { EyeOff, Eye, FolderOpen, RefreshCw, Trash2, Check, Download, Pencil, Globe2, ChevronLeft } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { labelClasses } from "../../styles/settings-primitives";
 import { Select } from "@/components/ui/select";
 import { distribution } from "@/lib/distribution";
 import { DEFAULT_VRM_MODEL_ID } from "@/lib/generated/ipc";
+import { ModelCard, ModelPreview, type PreviewModel } from "./ModelPreview";
 import VrmModelPicker, { type VrmMutation } from "./VrmModelPicker";
 import {
     importLive2dZip,
@@ -83,6 +84,7 @@ const parseInteractionSemanticKey = (key: string) => {
 };
 
 export interface ModelTabProps {
+    isActive?: boolean;
     displayMode: AvatarDisplayMode;
     onDisplayModeChange: (mode: AvatarDisplayMode) => void;
     customModelPath: string | null;
@@ -102,16 +104,25 @@ export interface ModelTabProps {
 }
 
 export default function ModelTab(props: ModelTabProps) {
-    const { vrmModel = null, onVrmModelChange, onVrmMutationChange, vrmQuality, onVrmQualityChange } = props;
+    const { vrmModel = null, onVrmModelChange, onVrmMutationChange, isActive = true } = props;
     const { t } = useTranslation();
+    const libraryId = useId();
+    const [libraryOpen, setLibraryOpen] = useState(!import.meta.env.KOKORO_HAS_HIYORI && !import.meta.env.KOKORO_HAS_DEFAULT_VRM);
+    const [vrmNotice, setVrmNotice] = useState<string | null>(null);
+    const [vrmName, setVrmName] = useState<string>();
+    const [liveName, setLiveName] = useState<string>();
     const lastVrm = useRef<string | null>(null);
     const [choosingVrm, setChoosingVrm] = useState(false);
     const showVrm = choosingVrm || vrmModel !== null || !import.meta.env.KOKORO_HAS_HIYORI;
 
     const switchModelType = (vrm: boolean) => {
-        if (vrm === showVrm) return;
+        if (vrm === showVrm) {
+            if (vrm && !vrmModel && !import.meta.env.KOKORO_HAS_DEFAULT_VRM) setLibraryOpen(true);
+            return;
+        }
         if (vrm && !lastVrm.current && !import.meta.env.KOKORO_HAS_DEFAULT_VRM) {
             setChoosingVrm(true);
+            setLibraryOpen(true);
             return;
         }
         setChoosingVrm(false);
@@ -120,84 +131,85 @@ export default function ModelTab(props: ModelTabProps) {
         onVrmModelChange?.(vrm ? lastVrm.current ?? DEFAULT_VRM_MODEL_ID : null);
     };
 
+    const liveBuiltin = !distribution.allowCustomLive2d || !props.customModelPath ||
+        props.customModelPath === BUILTIN_LIVE2D_MODEL_PATH;
+    const vrmBuiltin = import.meta.env.KOKORO_HAS_DEFAULT_VRM &&
+        (vrmModel ?? lastVrm.current ?? DEFAULT_VRM_MODEL_ID) === DEFAULT_VRM_MODEL_ID;
+    const vrm: PreviewModel = {
+        format: "vrm",
+        builtin: vrmBuiltin,
+        name: vrmBuiltin ? "AvatarSample A" : vrmName || (vrmModel ? t("settings.model.preview.custom") : "VRM"),
+        notice: vrmNotice,
+        empty: !vrmModel && !import.meta.env.KOKORO_HAS_DEFAULT_VRM,
+    };
+    const live: PreviewModel = {
+        format: "live",
+        builtin: liveBuiltin,
+        name: liveBuiltin ? "Hiyori" : liveName || t("settings.model.preview.custom"),
+    };
+    const selected = showVrm ? vrm : live;
+
     return (
-        <div className="space-y-5">
-            {onVrmModelChange && import.meta.env.KOKORO_HAS_HIYORI && (
-                <div role="group" aria-label={t("settings.model.type")}
-                    className="grid grid-cols-2 gap-1 rounded-lg border border-[var(--color-border)] bg-black/10 p-1">
-                    {(["Live2D", "VRM"] as const).map(format => {
-                        const active = showVrm === (format === "VRM");
-                        return (
-                            <button key={format} type="button" aria-pressed={active}
-                                disabled={props.vrmDeletePending}
-                                onClick={() => switchModelType(format === "VRM")}
-                                className={clsx(
-                                    "rounded-md py-2 text-sm font-medium transition-colors",
-                                    active ? "bg-[var(--color-accent-subtle)] text-[var(--color-accent)]"
-                                        : "text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)]"
-                                )}>
-                                {format}
+        <div className="model-workspace">
+            {!libraryOpen && <div className="model-preview-grid">
+                {isActive && <ModelPreview model={selected} displayMode={props.displayMode}
+                    onDisplayModeChange={props.onDisplayModeChange} />}
+                <div className="model-options">
+                    <section>
+                        <div className="model-section-title">
+                            <h3>{t("settings.model.preview.select")}</h3>
+                            <button type="button" className="model-library-toggle" aria-controls={libraryId}
+                                onClick={() => setLibraryOpen(true)}>
+                                <FolderOpen size={16} />{t("settings.model.preview.library")}
                             </button>
-                        );
-                    })}
+                        </div>
+                        <div role="group" aria-label={t("settings.model.type")} className="model-cards">
+                            {onVrmModelChange && <ModelCard model={vrm} active={showVrm} disabled={props.vrmDeletePending}
+                                onSelect={() => switchModelType(true)} />}
+                            {import.meta.env.KOKORO_HAS_HIYORI && <ModelCard model={live} active={!showVrm} disabled={props.vrmDeletePending}
+                                onSelect={() => switchModelType(false)} />}
+                        </div>
+                        {showVrm && vrmNotice && <p className="mt-3 text-xs text-amber-300 break-words" role="alert">{vrmNotice}</p>}
+                    </section>
+                    <ModelDisplayControls {...props} showVrm={showVrm} />
                 </div>
-            )}
-            {showVrm && onVrmModelChange && (
-                <VrmModelPicker
-                    selectedId={vrmModel ?? DEFAULT_VRM_MODEL_ID}
-                    onSelect={id => {
-                        setChoosingVrm(false);
-                        onVrmModelChange(id ?? props.savedVrmModel ?? (import.meta.env.KOKORO_HAS_DEFAULT_VRM ? DEFAULT_VRM_MODEL_ID : null));
-                    }}
-                    onMutationChange={onVrmMutationChange}
-                    deleteDisabled={props.settingsWritePending}
-                />
-            )}
-            {showVrm && vrmQuality && onVrmQualityChange && (
-                <fieldset>
-                    <legend className={labelClasses}>{t("settings.model.vrm_quality.label")}</legend>
-                    <div className="grid grid-cols-3 gap-2">
-                        {(["eco", "standard", "high"] as const).map(quality => (
-                            <button
-                                type="button"
-                                key={quality}
-                                data-vrm-quality-option={quality}
-                                aria-pressed={vrmQuality === quality}
-                                onClick={() => onVrmQualityChange(quality)}
-                                className={clsx(
-                                    "rounded-lg border px-2 py-2 text-sm font-medium transition-colors",
-                                    vrmQuality === quality
-                                        ? "border-[var(--color-accent)]/40 bg-[var(--color-accent-subtle)] text-[var(--color-accent)]"
-                                        : "border-[var(--color-border)] text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)]"
-                                )}
-                            >
-                                {t(`settings.model.vrm_quality.${quality}`)}
-                            </button>
-                        ))}
-                    </div>
-                    <p className="mt-2 text-xs text-[var(--color-text-muted)]" aria-live="polite">
-                        {t(`settings.model.vrm_quality.${vrmQuality}_desc`)}
-                    </p>
-                </fieldset>
-            )}
-            <ModelDisplayControls {...props} />
-            {!showVrm && <Live2DModelEditor {...props} />}
+            </div>}
+            {/* Keep editors mounted while browsing the preview so draft edits and file operations survive. */}
+            <section id={libraryId} hidden={!libraryOpen} className="model-library">
+                <div className="model-section-title">
+                    <button type="button" className="model-library-toggle" onClick={() => {
+                            setChoosingVrm(false);
+                            setLibraryOpen(false);
+                        }}>
+                        <ChevronLeft size={17} />{t("settings.model.preview.select")}
+                    </button>
+                    <h3>{showVrm ? "VRM" : "Live2D"} · {t("settings.model.preview.library")}</h3>
+                </div>
+                {showVrm && onVrmModelChange && (
+                    <VrmModelPicker
+                        selectedId={vrmModel ?? (import.meta.env.KOKORO_HAS_DEFAULT_VRM ? DEFAULT_VRM_MODEL_ID : null)}
+                        onSelectedName={setVrmName}
+                        onNotice={setVrmNotice}
+                        onSelect={id => {
+                            setChoosingVrm(false);
+                            onVrmModelChange(id ?? props.savedVrmModel ?? (import.meta.env.KOKORO_HAS_DEFAULT_VRM ? DEFAULT_VRM_MODEL_ID : null));
+                        }}
+                        onMutationChange={onVrmMutationChange}
+                        deleteDisabled={props.settingsWritePending}
+                    />
+                )}
+                {!showVrm && <Live2DModelEditor {...props} onSelectedName={setLiveName} />}
+            </section>
         </div>
     );
 }
 
 function ModelDisplayControls({
-    displayMode, onDisplayModeChange,
+    showVrm, vrmQuality, onVrmQualityChange,
     gazeTracking = true, onGazeTrackingChange,
     renderFps, onRenderFpsChange,
-}: ModelTabProps) {
+}: ModelTabProps & { showVrm: boolean }) {
     const { t } = useTranslation();
-    const displayModes = [
-        { mode: "full", label: t("settings.model.display_mode.full"), desc: t("settings.model.display_mode.full_desc") },
-        { mode: "upper-thigh", label: t("settings.model.display_mode.upper_thigh"), desc: t("settings.model.display_mode.upper_thigh_desc") },
-        { mode: "upper", label: t("settings.model.display_mode.upper"), desc: t("settings.model.display_mode.upper_desc") },
-    ] as const;
-
     const renderFpsPreset = renderFps === 30 || renderFps === 60 || renderFps === 0
         ? String(renderFps)
         : "custom";
@@ -217,71 +229,29 @@ function ModelDisplayControls({
     };
 
     return (
-        <div className="space-y-5">
-            <div>
-                <label className={labelClasses}>{t("settings.model.display_mode.label")}</label>
-                <p className="text-xs text-[var(--color-text-muted)] mb-3">
-                    {t("settings.model.display_mode.desc")}
-                </p>
-                <div className="grid grid-cols-3 gap-3">
-                    {displayModes.map(({ mode, label, desc }) => (
-                        <motion.button
-                            key={mode}
-                            whileHover={{ scale: 1.02 }}
-                            whileTap={{ scale: 0.97 }}
-                            onClick={() => onDisplayModeChange(mode)}
-                            className={clsx(
-                                "flex flex-col items-center gap-2 p-4 rounded-xl border text-center transition-colors",
-                                displayMode === mode
-                                    ? "bg-[var(--color-accent-subtle)] border-[var(--color-accent)]/40 text-[var(--color-accent)]"
-                                    : "border-[var(--color-border)] text-[var(--color-text-muted)] hover:text-[var(--color-text-secondary)] hover:border-[var(--color-text-muted)]"
-                            )}
-                        >
-                            {/* Visual indicator */}
-                            <div className="h-14 flex items-center justify-center">
-                                <div className={clsx(
-                                    "w-8 rounded-sm border-2 transition-colors",
-                                    displayMode === mode ? "border-[var(--color-accent)]" : "border-[var(--color-border)]",
-                                    mode === "full" ? "h-14" : mode === "upper-thigh" ? "h-10" : "h-7"
-                                )} />
-                            </div>
-                            <span className="text-sm font-heading font-semibold tracking-wider uppercase">{label}</span>
-                            <span className="text-[10px] text-[var(--color-text-muted)]">{desc}</span>
-                        </motion.button>
-                    ))}
-                </div>
+        <section>
+            <div className="model-section-title">
+                <h3>{t("settings.model.preview.display")}</h3>
+                <span className="model-global"><Globe2 size={13} />{t("settings.model.preview.global")}</span>
             </div>
-
-            {/* Gaze Tracking Toggle */}
-            <div className="flex items-center justify-between py-3 px-1">
-                <div>
-                    <label className={labelClasses}>{t("settings.model.gaze_tracking.label")}</label>
-                    <p className="text-xs text-[var(--color-text-muted)] mt-0.5">
-                        {t("settings.model.gaze_tracking.desc")}
-                    </p>
+            {showVrm && vrmQuality && onVrmQualityChange && (
+                <div className="model-setting">
+                    <span>{t("settings.model.vrm_quality.label")}</span>
+                    <div className="model-switcher" role="group" aria-label={t("settings.model.vrm_quality.label")}>
+                        {(["eco", "standard", "high"] as const).map(quality => (
+                            <button type="button" key={quality} data-vrm-quality-option={quality}
+                                title={t(`settings.model.vrm_quality.${quality}_desc`)}
+                                aria-pressed={vrmQuality === quality} onClick={() => onVrmQualityChange(quality)}>
+                                {t(`settings.model.vrm_quality.${quality}`)}
+                            </button>
+                        ))}
+                    </div>
+                    <span className="sr-only" aria-live="polite">{t(`settings.model.vrm_quality.${vrmQuality}_desc`)}</span>
                 </div>
-                <button
-                    onClick={() => onGazeTrackingChange?.(!gazeTracking)}
-                    className={clsx(
-                        "relative w-10 h-5 rounded-full transition-colors flex-shrink-0 ml-4",
-                        gazeTracking
-                            ? "bg-[var(--color-accent)]"
-                            : "bg-[var(--color-border)]"
-                    )}
-                    role="switch"
-                    aria-checked={gazeTracking}
-                    aria-label={t("settings.model.gaze_tracking.label")}
-                >
-                    <span className={clsx(
-                        "absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white transition-transform",
-                        gazeTracking && "translate-x-5"
-                    )} />
-                </button>
-            </div>
-
-            <div>
-                <label className={labelClasses}>{t("settings.model.render_fps.label")}</label>
-                <div className="mt-3 flex items-center gap-3">
+            )}
+            <div className="model-setting">
+                <span>{t("settings.model.render_fps.label")}</span>
+                <div className="model-fps">
                     <Select
                         value={renderFpsPreset}
                         onChange={handleRenderFpsPresetChange}
@@ -293,22 +263,28 @@ function ModelDisplayControls({
                         ]}
                     />
                     {renderFpsPreset === "custom" && (
-                        <input
-                            type="number"
-                            min={1}
-                            step={1}
-                            value={renderFps}
-                            onChange={(e) => handleCustomRenderFpsChange(e.target.value)}
-                            className="w-28 rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-surface-soft)] px-3 py-2 text-sm text-[var(--color-text-primary)] outline-none [&::-webkit-outer-spin-button]:hidden [&::-webkit-inner-spin-button]:hidden [&]:[-moz-appearance:textfield]"
-                        />
+                        <input type="number" min={1} step={1} value={renderFps}
+                            aria-label={t("settings.model.render_fps.options.custom")}
+                            onChange={(e) => handleCustomRenderFpsChange(e.target.value)} />
                     )}
                 </div>
             </div>
-        </div>
+            <div className="model-setting">
+                <div>
+                    {t("settings.model.gaze_tracking.label")}
+                    <p>{t("settings.model.gaze_tracking.desc")}</p>
+                </div>
+                <button type="button" onClick={() => onGazeTrackingChange?.(!gazeTracking)}
+                    className="model-gaze-toggle" role="switch" aria-checked={gazeTracking}
+                    aria-label={t("settings.model.gaze_tracking.label")} />
+            </div>
+        </section>
     );
 }
 
-function Live2DModelEditor({ customModelPath, onCustomModelPathChange }: ModelTabProps) {
+function Live2DModelEditor({ customModelPath, onCustomModelPathChange, onSelectedName }: ModelTabProps & {
+    onSelectedName: (name?: string) => void;
+}) {
     const { t } = useTranslation();
     const interactionGestureLabel = (value: string) => t(`settings.model.mapping.gestures.${value === "*" ? "any" : value}`);
     const interactionAreaLabel = (value: string) => {
@@ -471,6 +447,10 @@ function Live2DModelEditor({ customModelPath, onCustomModelPathChange }: ModelTa
 
     const selectedImportedModel = models.find((model) => model.path === customModelPath) ?? null;
 
+    useLayoutEffect(() => {
+        onSelectedName(selectedImportedModel?.name);
+    }, [onSelectedName, selectedImportedModel?.name]);
+
     const handleExportModel = async () => {
         if (!selectedImportedModel || exportInFlight.current) return;
         const { path, name } = selectedImportedModel;
@@ -627,13 +607,22 @@ function Live2DModelEditor({ customModelPath, onCustomModelPathChange }: ModelTa
             {distribution.allowCustomLive2d && <div>
                 <div className="flex items-center justify-between mb-2">
                     <label className={labelClasses}>{t("settings.model.list.label")}</label>
+                    {!showBuiltin && import.meta.env.KOKORO_HAS_HIYORI && (
+                        <button type="button" className="ml-auto mr-2 inline-flex items-center gap-1.5 text-xs text-[var(--color-accent)]"
+                            onClick={() => {
+                                localStorage.removeItem("modelTab.showBuiltin");
+                                setShowBuiltin(true);
+                            }}>
+                            <Eye size={14} />{t("settings.model.list.show_builtin")}
+                        </button>
+                    )}
                     <motion.button
                         whileHover={{ scale: 1.1 }}
                         whileTap={{ scale: 0.9 }}
                         onClick={fetchModels}
                         disabled={isLoadingModels}
                         className="p-1.5 rounded-md text-[var(--color-text-muted)] hover:text-[var(--color-accent)] hover:bg-[var(--color-accent-subtle)] transition-colors"
-                        title="Refresh model list"
+                        title={t("common.actions.refresh")}
                     >
                         <RefreshCw size={14} strokeWidth={1.5} className={isLoadingModels ? "animate-spin" : ""} />
                     </motion.button>
@@ -673,7 +662,6 @@ function Live2DModelEditor({ customModelPath, onCustomModelPathChange }: ModelTa
                                 <span className="text-[10px] text-[var(--color-text-muted)]">{t("settings.model.list.builtin")}</span>
                             </div>
                         </motion.button>
-                        {/* Delete button — hides the builtin card (persisted) */}
                         <motion.button
                             whileHover={{ scale: 1.1 }}
                             whileTap={{ scale: 0.9 }}
@@ -683,9 +671,9 @@ function Live2DModelEditor({ customModelPath, onCustomModelPathChange }: ModelTa
                                 if (isSelected(null)) onCustomModelPathChange(models[0]?.path ?? null);
                             }}
                             className="p-1.5 rounded-md text-[var(--color-text-muted)] hover:text-[var(--color-error)] hover:bg-[var(--color-error)]/10 transition-colors flex-shrink-0"
-                            title={t("common.actions.delete")}
+                            title={t("settings.model.list.hide_builtin")}
                         >
-                            <Trash2 size={14} strokeWidth={1.5} />
+                            <EyeOff size={14} strokeWidth={1.5} />
                         </motion.button>
                     </div>}
 

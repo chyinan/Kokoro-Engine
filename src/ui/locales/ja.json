@@ -134,27 +134,47 @@
             "route": "外部モデルの出力は提供元へ、本体の誤判定は Kokoro にご報告ください。ローカルモデルは停止・変更できます。違法性が疑われる場合は Steam に報告できます。リンクに会話は含まれません。公開時は個人情報、キーや違反内容を載せないでください。",
             "issue": "アプリの問題を報告（公開）",
             "mods": "Steam 版は専用フォルダーで権限不要のテーマとレイアウトのみ読み込みます。スクリプトや独自ページは実行しません。",
-            "importAvatar": "モデル設定で VRM を読み込んでください。"
+            "importAvatar": "「キャラクター外観」で VRM を選び、「モデル一覧」からインポートしてください。"
+        },
+        "sidebar": {
+            "profile_terms": "ペルソナ",
+            "model_terms": "モデル",
+            "voice_terms": "音声",
+            "bot_terms": "ボット",
+            "pet_terms": "デスクトップ",
+            "character": "キャラクター",
+            "services": "サービスと連携",
+            "application": "アプリ設定",
+            "search": "設定を検索",
+            "empty": "該当する設定がありません",
+            "role": "キャラクターを管理",
+            "close": "設定を閉じる",
+            "reset": "表示設定をリセット",
+            "dirty": "未保存の変更あり",
+            "bg": "外観とデスクトップ",
+            "api": "モデルと API",
+            "vision": "視覚と画像生成",
+            "mcp": "ツールと拡張"
         },
         "tabs": {
             "privacy": "プライバシーと報告",
-            "bg": "背景",
-            "model": "モデル",
+            "bg": "画面と背景",
+            "model": "キャラクター外観",
             "imagegen": "画像生成",
             "api": "API",
-            "persona": "ペルソナ",
+            "persona": "プロフィール",
             "tts": "音声合成",
             "stt": "音声認識",
-            "memory": "記憶",
+            "memory": "記憶管理",
             "vision": "ビジョン",
             "mods": "MODS",
             "mcp": "MCP",
-            "bot": "Bot",
+            "bot": "メッセージ連携",
             "telegram": "Telegram",
             "jailbreak": "ジェイルブレイク",
-            "backup": "バックアップ",
-            "pet": "デスクトップ浮動",
-            "about": "概要"
+            "backup": "バックアップと復元",
+            "pet": "デスクトップペット",
+            "about": "アプリ情報"
         },
         "app_language": {
             "label": "アプリケーション言語",
@@ -490,6 +510,18 @@
             }
         },
         "model": {
+            "preview": {
+                "title": "プレビュー",
+                "expand": "拡大表示",
+                "collapse": "縮小表示",
+                "select": "モデルを選択",
+                "library": "モデル一覧",
+                "display": "表示設定",
+                "global": "全体",
+                "upper_thigh": "膝上",
+                "no_art": "保存するとメイン画面でカスタムモデルを確認できます。",
+                "custom": "カスタムモデル"
+            },
             "type": "モデルの種類",
             "vrm": {
                 "import": "VRM をインポート",
@@ -520,6 +552,8 @@
                 "upper_desc": "胸から上のみ"
             },
             "list": {
+                "show_builtin": "内蔵モデルを表示",
+                "hide_builtin": "内蔵モデルを非表示",
                 "label": "利用可能なモデル",
                 "default": "デフォルトモデル (Hiyori)",
                 "builtin": "組み込み",
@@ -760,6 +794,7 @@
             "low": "低"
         },
         "dream": {
+                "stale": "この提案は期限切れです。確認リストを更新しました。記憶は変更されていません。",
             "title": "夢の整理",
             "summary": "保留 {{pending}} · 自動 {{auto}}",
             "refresh": "更新",
@@ -1397,7 +1432,17 @@
         "status": {
             "enabled": "有効",
             "disabled": "無効",
-            "connecting": "接続中"
+            "connecting": "接続中",
+            "auth_failed": "認証失敗",
+            "reconnecting": "再接続中"
+        },
+        "qq_issue": {
+            "invalid_credentials": "QQ の認証に失敗しました（100016）。QQ 開放平台で同じボットの AppID と AppSecret を確認し、保存して起動してください。",
+            "token": "QQ アクセストークンを取得できません。ネットワークと QQ の稼働状況を確認してください。",
+            "gateway": "QQ ゲートウェイのアドレスを取得できません。ネットワークとアプリの権限を確認してください。",
+            "socket": "QQ ゲートウェイに接続できません。ネットワークとプロキシを確認してください。",
+            "login": "QQ ゲートウェイにログインできません。ボットの権限と WebSocket イベント購読を確認してください。",
+            "disconnected": "QQ との接続が切れました。自動で再試行しています。"
         },
         "character_hint": "このプラットフォームの会話メモリと履歴は選択したキャラクターに紐付けられます",
         "platform": {

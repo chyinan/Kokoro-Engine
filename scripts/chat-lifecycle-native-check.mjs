@@ -331,12 +331,8 @@ async function run() {
       await waitFor(async () => await endpoint.inputValue() === original);
       const draft = original + "/draft";
       await endpoint.fill(draft);
-      const tabs = await main.evaluate(async () => {
-        const { SETTINGS_GROUPS } = await import("/src/ui/widgets/settings/settings-groups.ts");
-        return Object.values(SETTINGS_GROUPS).flatMap(group => group.tabs);
-      });
       for (const id of ["tts", "vision", "bot", "api"]) {
-        await main.locator("[data-settings-group-tab]").nth(tabs.indexOf(id)).click();
+        await main.locator(`[data-settings-tab="${id}"]`).click();
         await waitFor(() => main.evaluate(id => localStorage.getItem("kokoro_settings_active_tab") === id, id));
       }
       assert.equal(await endpoint.inputValue(), draft);

@@ -190,6 +190,30 @@ describe("Bot runtime feedback", () => {
     vi.mocked(stopBotPlatform).mockReset();
   });
 
+  it("identifies rejected QQ credentials and clears the warning on restart", async () => {
+    vi.mocked(getBotStatus).mockResolvedValue({
+      ...httpStatus(), qq: { ...stopped, enabled: true, configured: true, connection_issue: "invalid_credentials" },
+    });
+    await renderBot();
+    await selectPlatform("qq");
+    expect(container.textContent).toContain("bot.status.auth_failed");
+    expect(runtimeError()).toBe("bot.qq_issue.invalid_credentials");
+    vi.mocked(getBotStatus).mockResolvedValue({ ...httpStatus(), qq: running });
+    await clickRuntime("start");
+    expect(runtimeError()).toBeUndefined();
+    expect(container.textContent).toContain("telegram.status.running");
+  });
+
+  it("shows a retrying QQ gateway separately from the initial connection", async () => {
+    vi.mocked(getBotStatus).mockResolvedValue({
+      ...httpStatus(), qq: { ...running, connected: false, connection_issue: "login" },
+    });
+    await renderBot();
+    await selectPlatform("qq");
+    expect(container.textContent).toContain("bot.status.reconnecting");
+    expect(runtimeError()).toBe("bot.qq_issue.login");
+  });
+
   it("explains local listener start failure and clears it after a successful retry", async () => {
     vi.mocked(getBotStatus).mockResolvedValue(httpStatus());
     vi.mocked(startBotPlatform).mockRejectedValueOnce(new Error("address already in use"));

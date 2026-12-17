@@ -204,6 +204,16 @@ it("ignores a stale poll that settles in the same turn as a committed decision",
     expect(host.textContent).not.toContain("proposal-A");
 });
 
+it.each(["approve", "reject"])("refreshes an expired proposal on %s without a raw error", async action => {
+    await click("settings.memory.dream.actions." + action);
+    pendingProposals.mockResolvedValueOnce([]);
+    await act(async () => fail(Object.assign(new Error("obsolete"), { code: "DreamProposalStale" })));
+    expect(host.textContent).toContain("settings.memory.dream.stale");
+    expect(host.textContent).not.toContain("proposal-A");
+    expect(host.textContent).not.toContain("obsolete");
+    expect(pendingProposals).toHaveBeenCalledTimes(2);
+});
+
 it("keeps a failed proposal decision visible and retryable", async () => {
     const approve = "settings.memory.dream.actions.approve";
     await click(approve);

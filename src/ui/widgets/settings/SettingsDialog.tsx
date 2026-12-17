@@ -1,46 +1,41 @@
-// pattern: Imperative Shell
-
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { AnimatePresence, motion } from "framer-motion";
-import { clsx } from "clsx";
 import {
-    X, Key, User, Volume2, Package, Image, PersonStanding, Save, Check, Sparkles,
-    Brain, Mic, Eye, Server, Bot, Shield, HardDrive, Ghost, Info,
+    X, Plug, UserRound, AudioLines, Blocks, Box, Check, Sparkles, Search, ChevronRight,
+    BrainCircuit, Mic, ScanEye, Server, Bot, Shield, DatabaseBackup, Ghost, Info, RotateCcw, Globe2, Monitor,
 } from "lucide-react";
-import { Select } from "@/components/ui/select";
-import { APP_SETTING_KEYS, writeStringSetting } from "@/lib/app-settings";
-import { SETTINGS_GROUPS, type SettingsTabId } from "./settings-groups";
+import logo from "../../../../src-tauri/icons/128x128.png";
+import { version } from "../../../../package.json";
+import { SETTINGS_GROUPS, getSettingsGroupForTab, relatedSettingsTabs, type SettingsTabId } from "./settings-groups";
+import "./settings-dialog.css";
 
-const tabIcons = {
-    persona: User, model: PersonStanding, tts: Volume2, stt: Mic, bg: Image, imagegen: Sparkles,
-    vision: Eye, memory: Brain, mcp: Server, mods: Package, bot: Bot, api: Key,
-    privacy: Shield, jailbreak: Shield, pet: Ghost, backup: HardDrive, about: Info,
-} satisfies Record<SettingsTabId, typeof Key>;
+const icons = {
+    persona: UserRound, model: Box, tts: AudioLines, stt: Mic, bg: Monitor, imagegen: Sparkles,
+    vision: ScanEye, memory: BrainCircuit, mcp: Blocks, mods: Server, bot: Bot, api: Plug,
+    privacy: Shield, jailbreak: Shield, pet: Ghost, backup: DatabaseBackup, about: Info,
+} satisfies Record<SettingsTabId, typeof Box>;
 
-const APP_LANGUAGE_OPTIONS = [
-    { value: "en", label: "English" },
-    { value: "zh", label: "简体中文" },
-    { value: "zh-TW", label: "繁體中文" },
-    { value: "ja", label: "日本語" },
-    { value: "ko", label: "한국어" },
-    { value: "ru", label: "Русский" },
-];
+const keywords: Partial<Record<SettingsTabId, string>> = {
+    api: "api llm openai ollama anthropic deepseek", model: "vrm live2d hiyori fps",
+    tts: "tts edge gpt-sovits", stt: "stt whisper", bot: "bot qq telegram discord line webhook",
+    mcp: "mcp", mods: "mod", about: "kokoro engine",
+};
 
-function getAppLanguageSelectValue(language: string | undefined) {
-    const normalized = language?.trim().toLowerCase() ?? "";
-    if (
-        normalized.startsWith("zh-tw") ||
-        normalized.startsWith("zh-hant") ||
-        normalized.startsWith("zh-hk") ||
-        normalized.startsWith("zh-mo")
-    ) {
-        return "zh-TW";
-    }
-
-    const base = normalized.split("-")[0];
-    return APP_LANGUAGE_OPTIONS.some(option => option.value === base) ? base : "en";
-}
+// Search only localized control labels and fixed provider names, never user-entered values.
+const searchableLabels: Partial<Record<SettingsTabId, string[]>> = {
+    bg: ["app_language.label"],
+    api: ["api.api_key", "api.provider_label", "api.endpoint_url"],
+    bot: ["sidebar.bot_terms"],
+    persona: ["sidebar.profile_terms", "persona.proactive.label", "persona.user_profile.title", "persona.edit.avatar"],
+    model: ["sidebar.model_terms", "model.preview.display", "model.gaze_tracking.label", "model.render_fps.label", "model.preview.library"],
+    memory: ["memory.toggle.label", "memory.dream.title", "memory.tabs.timeline"],
+    tts: ["sidebar.voice_terms", "tts.active_settings.voice", "tts.active_settings.speed", "tts.active_settings.pitch", "tts.alignment.title"],
+    stt: ["stt.voice_input.title", "stt.voice_interrupt.title", "stt.wake_word.title"],
+    vision: ["vision.auto.label", "vision.proactive.label", "vision.camera.enable.label"],
+    backup: ["backup.auto_title"],
+    pet: ["sidebar.pet_terms", "pet.title", "pet.shortcut_label"],
+};
 
 interface SettingsDialogProps {
     isOpen: boolean;
@@ -51,168 +46,171 @@ interface SettingsDialogProps {
     saved: boolean;
     saveError: string | null;
     settingsWritePending: boolean;
+    characterName?: string;
+    portrait?: string;
+    displayDirty: boolean;
+    resetDisplay: () => void;
     children: ReactNode;
 }
 
 export function SettingsDialog({
-    isOpen, activeTab, onTabChange, onCancel, onSave,
-    saved, saveError, settingsWritePending, children,
+    isOpen, activeTab, onTabChange, onCancel, onSave, characterName, portrait,
+    saved, saveError, settingsWritePending, displayDirty, resetDisplay, children,
 }: SettingsDialogProps) {
-    const { t, i18n } = useTranslation();
+    const { t } = useTranslation();
+    const search = useRef<HTMLInputElement>(null);
+    const nav = useRef<HTMLElement>(null);
+    const [query, setQuery] = useState("");
+    const term = query.trim().toLowerCase();
+    const group = getSettingsGroupForTab(activeTab);
+    const peers = relatedSettingsTabs(activeTab);
+    const label = (id: SettingsTabId) => t(`settings.tabs.${id}`);
+    const heading = (id: SettingsTabId) => {
+        const pages = relatedSettingsTabs(id);
+        const category = pages[0];
+        return pages.length > 1 || category === "api"
+            ? t(`settings.sidebar.${category}`) : label(id);
+    };
+    const matches = (id: SettingsTabId) => {
+        if (!term) return id !== "about" && relatedSettingsTabs(id)[0] === id;
+        const controls = searchableLabels[id]?.map(key => t(`settings.${key}`)) ?? [];
+        return [label(id), heading(id), keywords[id], id, t(`settings.sidebar.${getSettingsGroupForTab(id)}`), ...controls]
+            .join(" ").toLowerCase().includes(term);
+    };
+    const navigate = (id: SettingsTabId) => {
+        setQuery("");
+        onTabChange(id);
+    };
+
     useEffect(() => {
-        if (!isOpen) return;
+        if (!isOpen) { setQuery(""); return; }
         const handleKey = (event: KeyboardEvent) => {
-            if (event.key === "Escape" && !event.defaultPrevented && !event.isComposing && !event.repeat) {
-                onCancel();
+            if (event.defaultPrevented || event.isComposing || document.querySelector("dialog[open]")) return;
+            if ((event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "k") {
+                event.preventDefault();
+                search.current?.focus();
+                search.current?.select();
+            }
+            if (event.key === "Escape" && !event.repeat) {
+                if (query || document.activeElement === search.current) {
+                    event.preventDefault();
+                    setQuery("");
+                    search.current?.blur();
+                } else onCancel();
             }
         };
-        document.addEventListener("keydown", handleKey);
-        return () => document.removeEventListener("keydown", handleKey);
-    }, [isOpen, onCancel]);
+        // Handle shortcuts after the select portal and pet key recorder.
+        window.addEventListener("keydown", handleKey);
+        return () => window.removeEventListener("keydown", handleKey);
+    }, [isOpen, onCancel, query]);
+
+    useEffect(() => {
+        if (!isOpen || !nav.current) return;
+        if (term) nav.current.scrollTop = 0;
+        else nav.current.querySelector('[aria-current="page"]')?.scrollIntoView?.({ block: "nearest" });
+    }, [isOpen, activeTab, term]);
+
+    const entry = (id: SettingsTabId) => {
+        const Icon = icons[id];
+        const selected = term ? id === activeTab : peers.includes(id);
+        const title = term ? label(id) : heading(id);
+        return (
+            <button key={id} type="button" title={title} aria-current={selected ? "page" : undefined}
+                data-settings-group-tab={getSettingsGroupForTab(id)} data-settings-tab={id}
+                data-onboarding-id={id === "api" || id === "persona" ? `settings-tab-${id}` : undefined}
+                className="settings-nav-item" onClick={() => navigate(id)}>
+                <Icon size={17} strokeWidth={1.7} /><span>{title}</span>
+                {id === "about" && !term && <small>v{version}</small>}
+            </button>
+        );
+    };
+    const groups = Object.values(SETTINGS_GROUPS).map(({ id, tabs }) => ({ id, tabs: tabs.filter(matches) }));
 
     return (
         <AnimatePresence>
             {isOpen && (
-                <motion.div
-                    onMouseDown={event => {
-                        if (event.target === event.currentTarget) onCancel();
-                    }}
-                    initial={{ opacity: 0 }}
-                    animate={{ opacity: 1 }}
-                    exit={{ opacity: 0 }}
-                    transition={{ duration: 0.2 }}
-                    className="fixed inset-0 z-[100] flex items-center justify-center bg-black/50 backdrop-blur-sm"
-                    style={{ pointerEvents: "auto" }}
-                >
-                    <motion.div
-                        initial={{ opacity: 0, scale: 0.95, y: 20 }}
-                        animate={{ opacity: 1, scale: 1, y: 0 }}
-                        exit={{ opacity: 0, scale: 0.95, y: 20 }}
-                        transition={{ type: "spring", stiffness: 300, damping: 30 }}
-                        className={clsx(
-                            "w-[min(640px,90vw)] h-[min(80vh,700px)]",
-                            "flex flex-col",
-                            "bg-[var(--color-bg-elevated)] backdrop-blur-2xl",
-                            "border border-[var(--color-border)] rounded-xl shadow-lg overflow-hidden"
-                        )}
-                    >
-                        {/* Header */}
-                        <div className="flex items-center justify-between p-5 border-b border-[var(--color-border)]">
-                            <h2 className="font-heading text-lg font-bold tracking-widest uppercase text-[var(--color-accent)] drop-shadow-[var(--glow-accent)]">
-                                {t("settings.title")}
-                            </h2>
-                            <div className="flex items-center gap-2">
-                                <motion.button
-                                    initial={false}
-                                    whileHover="hover"
-                                    whileTap={{ scale: 0.97 }}
-                                    transition={{ type: "spring", stiffness: 380, damping: 26 }}
-                                    onClick={onCancel}
-                                    data-onboarding-id="settings-close-button"
-                                    className="inline-flex h-9 w-9 items-center justify-center rounded-md text-[var(--color-text-secondary)] transition-[color,border-color,box-shadow,background-color] duration-200 ease-out hover:bg-[var(--color-accent)]/8 hover:text-[var(--color-accent)]"
-                                    aria-label="Close settings"
-                                >
-                                    <motion.span
-                                        variants={{ hover: { rotate: 10, scale: 1.03 } }}
-                                        transition={{ type: "spring", stiffness: 420, damping: 24 }}
-                                        className="flex items-center justify-center"
-                                    >
-                                        <X size={18} strokeWidth={1.5} />
-                                    </motion.span>
-                                </motion.button>
-                            </div>
-                        </div>
-
-                        {/* Tabs */}
-                        <div className="border-b border-[var(--color-border)] bg-[var(--color-bg-surface-soft)]/50">
-                            <div className="space-y-2 p-2">
-                                {Object.values(SETTINGS_GROUPS).map((group) => (
-                                    <div key={group.id} data-settings-group={group.id}>
-                                        <div className="flex flex-wrap gap-1">
-                                            {group.tabs.map((id) => {
-                                                const Icon = tabIcons[id];
-                                                return (
-                                                    <button
-                                                        key={id}
-                                                        onClick={() => onTabChange(id)}
-                                                        data-settings-group-tab={group.id}
-                                                        data-onboarding-id={id === "api" || id === "persona" ? `settings-tab-${id}` : undefined}
-                                                        className={clsx(
-                                                            "flex items-center gap-2 px-3 py-2 text-[11px] font-heading font-semibold tracking-wider uppercase transition-all rounded-md flex-grow justify-center",
-                                                            activeTab === id
-                                                                ? "bg-[var(--color-bg-elevated)] text-[var(--color-accent)] shadow-sm border border-[var(--color-border)]"
-                                                                : "text-[var(--color-text-muted)] hover:text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-surface-soft)] border border-transparent"
-                                                        )}
-                                                    >
-                                                        <Icon size={14} strokeWidth={1.5} />
-                                                        <span className="relative top-[2px]">{t(`settings.tabs.${id}`)}</span>
-                                                    </button>
-                                                );
-                                            })}
-                                        </div>
+                <motion.div className="settings-overlay"
+                    onMouseDown={event => { if (event.target === event.currentTarget) onCancel(); }}
+                    initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
+                    transition={{ duration: 0.16 }}>
+                    <motion.div className="settings-window" role="dialog" aria-modal="true"
+                        aria-label={t("settings.title")} initial={{ scale: 0.98, y: 10 }} animate={{ scale: 1, y: 0 }}
+                        exit={{ scale: 0.98, y: 10 }} transition={{ duration: 0.18 }}>
+                        <aside className="settings-rail">
+                            <div className="settings-brand"><img src={logo} alt="" />Kokoro Engine</div>
+                            <label className="settings-filter">
+                                <Search size={16} />
+                                <input type="search" ref={search} value={query} autoComplete="off"
+                                    aria-label={t("settings.sidebar.search")} placeholder={t("settings.sidebar.search")}
+                                    onChange={event => setQuery(event.target.value)}
+                                    onKeyDown={event => {
+                                        if (event.nativeEvent.isComposing) return;
+                                        const first = nav.current?.querySelector<HTMLButtonElement>("button");
+                                        if (event.key === "Enter" && term && first) {
+                                            event.currentTarget.blur();
+                                            first.click();
+                                        }
+                                        if (event.key === "ArrowDown") {
+                                            event.preventDefault();
+                                            first?.focus();
+                                        }
+                                    }}/>
+                                {!query && <kbd>Ctrl K</kbd>}
+                            </label>
+                            <nav ref={nav} aria-label={t("settings.title")} className="settings-nav scrollable">
+                                {groups.map(({ id, tabs }) => tabs.length > 0 && (
+                                    <div key={id} data-settings-group={id}>
+                                        <h3>{t(`settings.sidebar.${id}`)}</h3>
+                                        {tabs.map(entry)}
                                     </div>
                                 ))}
-                            </div>
-                        </div>
-
-                        {children}
-
-                        {/* General Settings (Language) & Footer */}
-                        <div className="flex items-center justify-between p-5 border-t border-[var(--color-border)]">
-                            <div className="flex items-center gap-3">
-                                <div className="text-xs text-[var(--color-text-secondary)] uppercase tracking-wider font-heading font-semibold">
-                                    {t("settings.app_language.label")}
-                                </div>
-                                <Select
-                                    value={getAppLanguageSelectValue(i18n.resolvedLanguage || i18n.language)}
-                                    onChange={(v) => {
-                                        i18n.changeLanguage(v);
-                                        writeStringSetting(APP_SETTING_KEYS.appLanguage, v);
-                                    }}
-                                    options={APP_LANGUAGE_OPTIONS}
-                                    className="min-w-[120px]"
-                                />
-                            </div>
-
-                            <div className="flex items-center gap-3">
-                                {saveError && (
-                                    <span className="text-xs text-red-400 font-medium mr-2 max-w-xs truncate" title={saveError}>
-                                        {saveError}
-                                    </span>
+                                {groups.every(({ tabs }) => !tabs.length) && <p role="status">{t("settings.sidebar.empty")}</p>}
+                            </nav>
+                            {!term && <div className="settings-about">{entry("about")}</div>}
+                        </aside>
+                        <div className="settings-workspace">
+                            <header className="settings-header">
+                                <h2>{heading(activeTab)}</h2>
+                                {(activeTab === "model" || activeTab === "tts") && characterName && (
+                                    <button type="button" className="settings-role" onClick={() => navigate("persona")}
+                                        title={t("settings.sidebar.role")}>
+                                        {portrait ? <img src={portrait} alt="" /> : <UserRound size={16} />}
+                                        <span>{characterName}</span><ChevronRight size={14} />
+                                    </button>
                                 )}
-                                <motion.button
-                                    whileHover={{ scale: 1.02 }}
-                                    whileTap={{ scale: 0.98 }}
-                                    onClick={onCancel}
-                                    data-onboarding-id="settings-cancel-button"
-                                    className={clsx(
-                                        "px-4 py-2 rounded-lg text-sm font-heading font-semibold tracking-wider uppercase",
-                                        "border border-[var(--color-border)] text-[var(--color-text-secondary)]",
-                                        "hover:border-[var(--color-accent)] hover:text-[var(--color-accent)] transition-colors"
-                                    )}
-                                >
-                                    <span className="block leading-none translate-y-px">
-                                        {t("common.actions.cancel")}
-                                    </span>
-                                </motion.button>
-                                <motion.button
-                                    whileHover={{ scale: 1.05 }}
-                                    whileTap={{ scale: 0.95 }}
-                                    onClick={onSave}
-                                    disabled={settingsWritePending}
-                                    data-onboarding-id="settings-save-button"
-                                    className={clsx(
-                                        "inline-flex items-center gap-2 px-5 py-2 rounded-lg text-sm font-heading font-semibold tracking-wider uppercase",
-                                        "bg-[var(--color-accent)] text-black",
-                                        "enabled:hover:bg-white transition-colors disabled:opacity-50"
-                                    )}
-                                >
-                                    {saved ? <Check size={16} strokeWidth={2} className="shrink-0" /> : <Save size={16} strokeWidth={1.5} className="shrink-0" />}
-                                    <span className="leading-none translate-y-px">
-                                        {saved ? t("common.actions.saved") : t("common.actions.save")}
-                                    </span>
-                                </motion.button>
-                            </div>
+                                {group !== "character" && activeTab !== "about" && (
+                                    <span className="settings-scope"><Globe2 size={13} />{t("settings.model.preview.global")}</span>
+                                )}
+                                <button className="settings-close" type="button" onClick={onCancel}
+                                    data-onboarding-id="settings-close-button" aria-label={t("settings.sidebar.close")}>
+                                    <X size={18} />
+                                </button>
+                            </header>
+                            {peers.length > 1 && (
+                                <div className="settings-related">
+                                    {peers.map(id => (
+                                        <button type="button" key={id} aria-pressed={id === activeTab}
+                                            data-settings-subtab={id} onClick={() => navigate(id)}>{label(id)}</button>
+                                    ))}
+                                </div>
+                            )}
+                            {children}
+                            <footer className="settings-footer">
+                                {activeTab === "model" && <button type="button" onClick={resetDisplay}
+                                    disabled={settingsWritePending} className="settings-reset" title={t("settings.sidebar.reset")}>
+                                    <RotateCcw size={15} /><span>{t("settings.sidebar.reset")}</span>
+                                </button>}
+                                {saveError
+                                    ? <span role="alert" className="settings-error" title={saveError}>{saveError}</span>
+                                    : activeTab === "model" && displayDirty && <small>{t("settings.sidebar.dirty")}</small>}
+                                <button type="button" data-onboarding-id="settings-cancel-button" onClick={onCancel}>
+                                    {t("common.actions.cancel")}
+                                </button>
+                                <button type="button" className="settings-save" onClick={onSave}
+                                    disabled={settingsWritePending} data-onboarding-id="settings-save-button">
+                                    <Check size={17}/>{saved ? t("common.actions.saved") : t("common.actions.save")}
+                                </button>
+                            </footer>
                         </div>
                     </motion.div>
                 </motion.div>

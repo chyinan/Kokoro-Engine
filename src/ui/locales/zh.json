@@ -134,27 +134,47 @@
             "route": "第三方模型的输出可向对应服务商反馈。本地模型可停止使用或更换。涉嫌违法的内容可通过 Steam 举报。若 Kokoro 审核漏拦或误拦，可向项目反馈。链接仅打开页面，不附带对话。公开反馈请勿粘贴隐私、密钥或原始违规内容。",
             "issue": "反馈应用问题（公开）",
             "mods": "Steam 版使用独立模组目录，仅加载无需权限的主题和布局，不运行模组脚本或自定义网页。",
-            "importAvatar": "请在设置的模型页导入 VRM。"
+            "importAvatar": "请在「角色形象」中选择 VRM，打开「模型库」导入。"
+        },
+        "sidebar": {
+            "profile_terms": "人设 角色卡",
+            "model_terms": "模型 外观 取景",
+            "voice_terms": "声音",
+            "bot_terms": "Bot 聊天机器人",
+            "pet_terms": "桌面悬浮 皮肤",
+            "character": "角色与陪伴",
+            "services": "服务与连接",
+            "application": "应用设置",
+            "search": "搜索设置",
+            "empty": "没有匹配的设置",
+            "role": "管理角色",
+            "close": "关闭设置",
+            "reset": "恢复显示默认值",
+            "dirty": "有未保存的修改",
+            "bg": "界面与桌宠",
+            "api": "模型与 API",
+            "vision": "视觉与绘图",
+            "mcp": "工具与扩展"
         },
         "tabs": {
             "privacy": "隐私与反馈",
-            "bg": "背景",
-            "model": "模型",
+            "bg": "界面与背景",
+            "model": "角色形象",
             "imagegen": "绘图",
             "api": "API",
-            "persona": "人设",
+            "persona": "角色档案",
             "tts": "语音合成",
             "stt": "语音识别",
-            "memory": "记忆",
+            "memory": "记忆管理",
             "vision": "视觉",
             "mods": "模组",
             "mcp": "MCP",
-            "bot": "Bot",
+            "bot": "消息平台",
             "telegram": "Telegram",
             "jailbreak": "破限提示词",
-            "backup": "备份",
-            "pet": "桌面悬浮",
-            "about": "关于"
+            "backup": "备份与恢复",
+            "pet": "桌宠",
+            "about": "关于引擎"
         },
         "app_language": {
             "label": "应用语言",
@@ -498,6 +518,18 @@
             }
         },
         "model": {
+            "preview": {
+                "title": "形象预览",
+                "expand": "放大预览",
+                "collapse": "收起预览",
+                "select": "选择模型",
+                "library": "模型库",
+                "display": "显示效果",
+                "global": "全局",
+                "upper_thigh": "七分身",
+                "no_art": "自定义模型保存后可在主界面查看",
+                "custom": "自定义模型"
+            },
             "type": "模型类型",
             "vrm": {
                 "import": "导入 VRM",
@@ -528,6 +560,8 @@
                 "upper_desc": "仅胸部以上"
             },
             "list": {
+                "show_builtin": "显示内置模型",
+                "hide_builtin": "隐藏内置模型",
                 "label": "可用模型",
                 "default": "默认模型 (Hiyori)",
                 "builtin": "内置",
@@ -769,6 +803,7 @@
             "low": "低"
         },
         "dream": {
+                "stale": "这条提案已失效，待审核列表已更新。原有记忆保持不变。",
             "title": "梦境整理",
             "summary": "待审 {{pending}} · 自动 {{auto}}",
             "refresh": "刷新",
@@ -1408,7 +1443,17 @@
         "status": {
             "enabled": "已启用",
             "disabled": "未启用",
-            "connecting": "连接中"
+            "connecting": "连接中",
+            "auth_failed": "鉴权失败",
+            "reconnecting": "正在重连"
+        },
+        "qq_issue": {
+            "invalid_credentials": "QQ 拒绝了当前凭据（100016）。请在 QQ 开放平台核对同一机器人的 AppID 和 AppSecret，更新后保存并启动。",
+            "token": "无法获取 QQ 访问令牌，请检查网络和 QQ 服务状态。",
+            "gateway": "无法获取 QQ 网关地址，请检查网络和应用权限。",
+            "socket": "QQ 网关连接失败或握手超时，请检查网络和代理设置。",
+            "login": "QQ 网关登录未成功，请检查机器人权限和 WebSocket 事件订阅。",
+            "disconnected": "QQ 连接已中断，正在自动重试。"
         },
         "character_hint": "该平台对话的记忆和历史将归属于所选角色",
         "platform": {

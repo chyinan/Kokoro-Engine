@@ -78,6 +78,21 @@ const click = (key: string) => act(async () => button(key).click());
 const save = () => host.querySelector<HTMLButtonElement>('[data-onboarding-id="settings-save-button"]')!;
 const modelRow = (id: string) => host.querySelector<HTMLButtonElement>(`[data-vrm-model-id="${id}"]`)!;
 
+it("retains the Steam privacy page and excludes community-only entries even during search", async () => {
+  await render("model");
+  expect(host.querySelector("[data-settings-tab=privacy]")).toBeTruthy();
+  await click("settings.model.preview.library");
+  expect(host.querySelector(".model-library")?.hasAttribute("hidden")).toBe(false);
+  expect(host.querySelector(".model-library")?.textContent).not.toContain("settings.model.import");
+  const search = host.querySelector<HTMLInputElement>('input[type="search"]')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search, "jailbreak");
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  expect(host.querySelector("[data-settings-tab=jailbreak]")).toBeNull();
+  expect(host.querySelector(".settings-nav [role=status]")).toBeTruthy();
+});
+
 it("can save the built-in VRM immediately and keeps it first and read-only after importing the same file", async () => {
   const listing = deferred<Array<typeof builtin | typeof aki>>();
   vi.mocked(listVrmModels).mockReturnValueOnce(listing.promise);
@@ -124,7 +139,8 @@ it("preserves a missing selection and allows a fresh import if listing fails", a
   vi.mocked(listVrmModels).mockRejectedValueOnce(new Error("Library unavailable"));
   vi.mocked(importVrmModel).mockResolvedValueOnce(yuki);
   await render("model", aki.id);
-  expect(host.textContent).toContain("Library unavailable");
+  expect(host.querySelector(".model-options [role=alert]")?.textContent).toContain("Library unavailable");
+  await click("settings.model.preview.library");
   expect(modelRow(builtin.id).getAttribute("aria-pressed")).toBe("false");
   await act(async () => save().click());
   expect(saveRuntime).not.toHaveBeenCalled();
@@ -179,7 +195,8 @@ it("imports VRM in Steam, saves only the selected ID and returns to Hiyori witho
 it("preserves a missing VRM on save and reunites the imported file with its existing selection", async () => {
   vi.mocked(importVrmModel).mockResolvedValue(aki);
   await render("model", aki.id);
-  expect(host.textContent).toContain("settings.model.vrm.missing");
+  expect(host.querySelector(".model-options [role=alert]")?.textContent).toContain("settings.model.vrm.missing");
+  expect(host.querySelector(".model-placeholder")?.textContent).not.toContain("settings.model.preview.no_art");
   await act(async () => save().click());
   await click("settings.model.vrm.import");
   await click("settings.model.vrm.import");

@@ -493,6 +493,7 @@ fn hook_error_message(error: &KokoroError) -> String {
     match error {
         KokoroError::Config(message)
         | KokoroError::BotConfigConflict(message)
+        | KokoroError::DreamProposalStale(message)
         | KokoroError::Database(message)
         | KokoroError::Llm(message)
         | KokoroError::Tts(message)

@@ -134,27 +134,47 @@
             "route": "Contact your AI provider about its output, or stop or replace a local model. Report suspected illegal content through Steam. For incorrect Kokoro moderation, report an app issue. Links open without chat data. Keep private details, keys and harmful material out of public reports.",
             "issue": "Report an app issue (public)",
             "mods": "Steam uses a separate mod folder and only loads themes and layouts without permissions, scripts or custom web pages.",
-            "importAvatar": "Import a VRM in Model settings."
+            "importAvatar": "Select VRM under Appearance, then open Model library to import a model."
+        },
+        "sidebar": {
+            "profile_terms": "Persona",
+            "model_terms": "model framing avatar",
+            "voice_terms": "audio",
+            "bot_terms": "bot",
+            "pet_terms": "float",
+            "character": "Character",
+            "services": "Services",
+            "application": "Application",
+            "search": "Search settings",
+            "empty": "No matching settings",
+            "role": "Manage characters",
+            "close": "Close settings",
+            "reset": "Reset display",
+            "dirty": "Unsaved changes",
+            "bg": "Appearance & pet",
+            "api": "Models & API",
+            "vision": "Vision & images",
+            "mcp": "Tools & extensions"
         },
         "tabs": {
             "privacy": "Privacy & feedback",
-            "bg": "BACKGROUND",
-            "model": "MODEL",
+            "bg": "Interface",
+            "model": "Appearance",
             "imagegen": "IMAGE GEN",
             "api": "API",
-            "persona": "PERSONA",
-            "tts": "TTS",
-            "stt": "STT",
-            "memory": "MEMORY",
+            "persona": "Character profile",
+            "tts": "Voice (TTS)",
+            "stt": "Speech input",
+            "memory": "Memory",
             "vision": "VISION",
             "mods": "MODS",
             "mcp": "MCP",
-            "bot": "BOT",
+            "bot": "Messaging",
             "telegram": "TELEGRAM",
             "jailbreak": "JAILBREAK",
-            "backup": "BACKUP",
-            "pet": "FLOAT",
-            "about": "ABOUT"
+            "backup": "Backup & restore",
+            "pet": "Desktop pet",
+            "about": "About"
         },
         "app_language": {
             "label": "Application Language",
@@ -499,6 +519,18 @@
             }
         },
         "model": {
+            "preview": {
+                "title": "Preview",
+                "expand": "Enlarge preview",
+                "collapse": "Close preview",
+                "select": "Select model",
+                "library": "Model library",
+                "display": "Display",
+                "global": "Global",
+                "upper_thigh": "Thigh up",
+                "no_art": "Save to view your custom model on the main screen.",
+                "custom": "Custom model"
+            },
             "type": "Model type",
             "vrm": {
                 "import": "Import VRM",
@@ -529,6 +561,8 @@
                 "upper_desc": "Chest and above"
             },
             "list": {
+                "show_builtin": "Show built-in model",
+                "hide_builtin": "Hide built-in model",
                 "label": "Available Models",
                 "default": "Default Model (Hiyori)",
                 "builtin": "Built-in",
@@ -770,6 +804,7 @@
             "low": "LOW"
         },
         "dream": {
+                "stale": "This proposal expired. The review list has been refreshed. Your memories are unchanged.",
             "title": "Dreaming",
             "summary": "Pending {{pending}} · Auto {{auto}}",
             "refresh": "Refresh",
@@ -1409,7 +1444,17 @@
         "status": {
             "enabled": "Enabled",
             "disabled": "Disabled",
-            "connecting": "Connecting"
+            "connecting": "Connecting",
+            "auth_failed": "Authentication failed",
+            "reconnecting": "Reconnecting"
+        },
+        "qq_issue": {
+            "invalid_credentials": "QQ rejected the credentials (100016). Check that AppID and AppSecret belong to the same bot in the QQ developer console. Save your changes and start the bot.",
+            "token": "Could not obtain a QQ access token. Check your network and QQ service status.",
+            "gateway": "Could not retrieve the QQ gateway address. Check your network and app permissions.",
+            "socket": "QQ gateway connection failed or timed out. Check network and proxy settings.",
+            "login": "QQ gateway login failed. Check bot permissions and WebSocket event subscriptions.",
+            "disconnected": "QQ disconnected. Retrying automatically."
         },
         "character_hint": "Conversation memory and history from this platform will be attributed to the selected character",
         "platform": {

@@ -14,6 +14,7 @@ use crate::chat::application::ChatService;
 use crate::error::KokoroError;
 use crate::imagegen::{ImageGenResult, ImageGenService};
 use crate::lifecycle::TaskScope;
+use crate::qqbot::runtime::{QQConnection, QQConnectionIssue};
 use crate::stt::SttService;
 use crate::telegram::TelegramService;
 use crate::tts::TtsService;
@@ -28,8 +29,8 @@ pub(crate) use media::audio_metadata as audio_metadata_for_external;
 use serde::Serialize;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use tokio::sync::watch;
 use tokio::sync::RwLock;
 pub(crate) use webhook::handle_generic_webhook;
 
@@ -125,7 +126,7 @@ pub struct BotRuntimeService {
     config_path: Arc<Path>,
     qq_authorization_broker: crate::qqbot::QQAuthorizationBroker,
     qq: BotWorker,
-    qq_connected: Arc<AtomicBool>,
+    qq_connection: watch::Sender<QQConnection>,
     discord: BotWorker,
     http: BotWorker,
 }
@@ -146,7 +147,7 @@ impl BotRuntimeService {
             config_path: config_path.into(),
             qq_authorization_broker: crate::qqbot::QQAuthorizationBroker::default(),
             qq: BotWorker::new("QQ bot", work.clone(), service.clone()),
-            qq_connected: Arc::new(AtomicBool::new(false)),
+            qq_connection: watch::channel(QQConnection::Connecting).0,
             discord: BotWorker::new("Discord bot", work.clone(), service.clone()),
             http: BotWorker::new("Bot HTTP server", work, service),
         }
@@ -182,7 +183,8 @@ impl BotRuntimeService {
     }
 
     pub async fn is_qq_connected(&self) -> bool {
-        self.is_qq_started().await && self.qq_connected.load(Ordering::SeqCst)
+        self.is_qq_started().await
+            && matches!(*self.qq_connection.borrow(), QQConnection::Connected)
     }
 
     pub async fn is_http_running(&self) -> bool {
@@ -252,15 +254,15 @@ impl BotRuntimeService {
         drop(config);
         let config = self.config.clone();
         let authorization_broker = self.qq_authorization_broker.clone();
-        let connected = self.qq_connected.clone();
+        let connection = self.qq_connection.clone();
         self.qq
             .start(move |ingress| {
-                connected.store(false, Ordering::SeqCst);
+                connection.send_replace(QQConnection::Connecting);
                 Ok(crate::qqbot::run_qq_gateway(
                     config,
                     authorization_broker,
                     services,
-                    connected,
+                    connection,
                     ingress,
                 ))
             })
@@ -322,6 +324,8 @@ pub struct BotPlatformStatus {
     pub configured: bool,
     pub running: bool,
     pub connected: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub connection_issue: Option<QQConnectionIssue>,
 }
 
 fn has_secret(value: &Option<String>, env: &Option<String>) -> bool {
@@ -336,7 +340,7 @@ pub(crate) async fn get_bot_status(
     let telegram_config = &config.telegram;
     let telegram_running = state.is_running().await;
     let qq_running = runtime.is_qq_started().await;
-    let qq_connected = qq_running && runtime.is_qq_connected().await;
+    let qq_connection = *runtime.qq_connection.borrow();
     let discord_running = runtime.is_discord_running().await;
     let http_running = runtime.is_http_running().await;
     BotStatus {
@@ -345,19 +349,30 @@ pub(crate) async fn get_bot_status(
             configured: telegram_config.resolve_bot_token().is_some(),
             running: telegram_running,
             connected: telegram_running,
+            connection_issue: None,
         },
         qq: BotPlatformStatus {
             enabled: config.qq.enabled,
             configured: has_secret(&config.qq.app_id, &config.qq.app_id_env)
                 && has_secret(&config.qq.app_secret, &config.qq.app_secret_env),
             running: qq_running,
-            connected: qq_connected,
+            connected: qq_running && matches!(qq_connection, QQConnection::Connected),
+            connection_issue: match qq_connection {
+                QQConnection::Failed(issue)
+                    if config.qq.enabled
+                        && (qq_running || issue == QQConnectionIssue::InvalidCredentials) =>
+                {
+                    Some(issue)
+                }
+                _ => None,
+            },
         },
         discord: BotPlatformStatus {
             enabled: config.discord.enabled,
             configured: has_secret(&config.discord.bot_token, &config.discord.bot_token_env),
             running: discord_running,
             connected: discord_running,
+            connection_issue: None,
         },
         line: BotPlatformStatus {
             enabled: config.line.enabled,
@@ -370,12 +385,14 @@ pub(crate) async fn get_bot_status(
             ),
             running: http_running && config.line.enabled,
             connected: http_running && config.line.enabled,
+            connection_issue: None,
         },
         webhook: BotPlatformStatus {
             enabled: config.webhook.enabled,
             configured: !config.webhook.endpoint_path.trim().is_empty(),
             running: http_running && config.webhook.enabled,
             connected: http_running && config.webhook.enabled,
+            connection_issue: None,
         },
     }
 }

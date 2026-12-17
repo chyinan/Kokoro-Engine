@@ -407,6 +407,105 @@ async fn review_seed_proposal(manager: &MemoryManager, character: &str, memory_i
 }
 
 #[tokio::test]
+async fn stale_dream_sources_are_retired_before_paging_and_counting() {
+    let pool = setup_test_pool().await;
+    let manager = MemoryManager::new(pool.clone());
+    let keeper = review_seed_memory(&pool, "alice").await;
+    let source = review_seed_memory(&pool, "alice").await;
+    let valid = review_seed_proposal(&manager, "alice", keeper).await;
+    let stale = review_seed_proposal(&manager, "alice", source).await;
+    let versions = manager
+        .capture_dream_memory_versions(&[keeper, source], Some(keeper))
+        .await
+        .unwrap();
+    sqlx::query("UPDATE memory_dream_proposals SET source_memory_ids=?, source_memory_versions=?, target_memory_id=?, created_at=created_at+1 WHERE id=?")
+        .bind(proposal_ids_json(&[keeper,source]).unwrap()).bind(versions).bind(keeper).bind(stale).execute(&pool).await.unwrap();
+    let bob = review_seed_proposal(&manager, "bob", source).await;
+    sqlx::query("UPDATE memories SET status='archived' WHERE id=?")
+        .bind(source)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let (page, summary) = tokio::join!(
+        manager.list_dream_proposals("alice", None, 1),
+        manager.dreaming_summary("alice")
+    );
+    assert_eq!(page.unwrap()[0].id, valid);
+    assert_eq!(summary.unwrap().pending_proposal_count, 1);
+    assert_eq!(
+        manager
+            .list_dream_proposals("alice", Some("stale"), 10)
+            .await
+            .unwrap()[0]
+            .id,
+        stale
+    );
+    let error = manager.approve_dream_proposal(stale).await.unwrap_err();
+    assert!(matches!(
+        error.downcast_ref::<crate::error::KokoroError>(),
+        Some(crate::error::KokoroError::DreamProposalStale(_))
+    ));
+    let status: String = sqlx::query_scalar("SELECT status FROM memory_dream_proposals WHERE id=?")
+        .bind(bob)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(status, "pending");
+    let rows: Vec<(String, String)> =
+        sqlx::query_as("SELECT content,status FROM memories ORDER BY id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        rows,
+        vec![
+            ("original memory".into(), "active".into()),
+            ("original memory".into(), "archived".into())
+        ]
+    );
+    manager.approve_dream_proposal(valid).await.unwrap();
+    assert_eq!(
+        manager
+            .dreaming_summary("alice")
+            .await
+            .unwrap()
+            .pending_proposal_count,
+        0
+    );
+}
+
+#[tokio::test]
+async fn stale_dream_approval_detects_same_second_edits_and_keeps_review_history() {
+    let pool = setup_test_pool().await;
+    let manager = MemoryManager::new(pool.clone());
+    let id = review_seed_memory(&pool, "alice").await;
+    let pending = review_seed_proposal(&manager, "alice", id).await;
+    let rejected = review_seed_proposal(&manager, "alice", id).await;
+    manager.reject_dream_proposal(rejected).await.unwrap();
+    sqlx::query("UPDATE memories SET content='manual edit' WHERE id=?")
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(manager.approve_dream_proposal(pending).await.is_err());
+    let statuses: Vec<String> =
+        sqlx::query_scalar("SELECT status FROM memory_dream_proposals ORDER BY id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(statuses, vec!["stale", "rejected"]);
+    assert_eq!(
+        manager
+            .dreaming_summary("alice")
+            .await
+            .unwrap()
+            .pending_proposal_count,
+        0
+    );
+}
+
+#[tokio::test]
 async fn review_r06_approval_must_not_resurrect_deleted_memory() {
     let pool = setup_test_pool().await;
     let manager = MemoryManager::new(pool.clone());

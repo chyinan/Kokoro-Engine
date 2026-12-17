@@ -8,7 +8,14 @@ import { deferred } from "@/lib/chat/__tests__/harness";
 import { save as pickExportPath } from "@tauri-apps/plugin-dialog";
 import * as bridge from "@/lib/kokoro-bridge";
 import ModelTab from "./ModelTab";
+import { previewArt } from "@/features/avatar/preview-art";
+import type { AvatarDisplayMode } from "@/features/avatar/AvatarStage";
 
+// This fixture exercises the community Live2D library (custom paths, import,
+// export and edits). SettingsPanel.steam.test.tsx covers the restricted build.
+vi.hoisted(() => Object.defineProperty(window, "__KOKORO_DISTRIBUTION__", {
+  value: { channel: "community", allowCustomLive2d: true, allowJailbreak: true, restrictExplicitContent: false },
+}));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn(), save: vi.fn() }));
 vi.mock("react-i18next", () => ({ useTranslation: () => ({
     t: (key: string, args?: { name?: string; error?: string }) => args?.name
@@ -51,7 +58,12 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-const render = () => act(async () => root.render(<Harness />));
+const render = async (library = true) => {
+  await act(async () => root.render(<Harness />));
+  if (library && container.querySelector(".model-library[hidden]")) {
+    await click("settings.model.preview.library");
+  }
+};
 const cue = () => container.querySelector<HTMLInputElement>('input[placeholder="settings.model.mapping.placeholders.cue_name"]');
 const button = (label: string) => Array.from(container.querySelectorAll("button"))
   .find(element => element.textContent?.startsWith(label))!;
@@ -375,4 +387,55 @@ it("does not let a late save replace the next profile or clear its active draft"
   expect(cue()?.value).toBe("beta");
   await click(save);
   expect(bridge.saveLive2dModelProfile).toHaveBeenLastCalledWith(profile(b));
+});
+
+it("previews bundled assets, preserves framing and leaves imports and the active stage alone", async () => {
+  const vrm = vi.spyOn(bridge, "listVrmModels").mockResolvedValue([]);
+  const external = vi.spyOn(bridge, "importVrmModel");
+  function PreviewHarness() {
+    const [mode, setMode] = useState<AvatarDisplayMode>("full");
+    const [model, setModel] = useState<string | null>(null);
+    return <ModelTab displayMode={mode} onDisplayModeChange={setMode} customModelPath={null}
+      onCustomModelPathChange={vi.fn()} vrmModel={model} onVrmModelChange={setModel}
+      renderFps={60} onRenderFpsChange={vi.fn()} />;
+  }
+  await act(async () => root.render(<PreviewHarness />));
+  const image = () => container.querySelector<HTMLImageElement>(".model-art img")?.getAttribute("src");
+  expect(image()).toBe(previewArt.live?.full);
+  expect(vrm).not.toHaveBeenCalled();
+  await click("settings.model.preview.upper_thigh");
+  expect(container.querySelector(".model-art")?.getAttribute("data-crop")).toBe("hero");
+  await click("VRM");
+  expect(image()).toBe(previewArt.vrm?.hero);
+  await click("settings.model.display_mode.upper");
+  expect(image()).toBe(previewArt.vrm?.bust);
+  await click("settings.model.preview.library");
+  expect(container.querySelector(".model-library")?.hasAttribute("hidden")).toBe(false);
+  await click("settings.model.preview.select");
+  expect(image()).toBe(previewArt.vrm?.bust);
+  expect(vrm).toHaveBeenCalledOnce();
+  expect(external).not.toHaveBeenCalled();
+  expect(container.querySelector("canvas")).toBeNull();
+});
+
+it("identifies a custom avatar instead of showing a different character's artwork", async () => {
+  await render(false);
+  expect(container.querySelector(".model-art img")).toBeNull();
+  expect(container.querySelector(".model-placeholder strong")?.textContent).toBe("Anna");
+  await click("settings.model.preview.library");
+  await click("Beta");
+  await click("settings.model.preview.select");
+  expect(container.querySelector(".model-placeholder strong")?.textContent).toBe("Beta");
+});
+
+it("restores a previously hidden Hiyori entry through the model library", async () => {
+  localStorage.setItem("modelTab.showBuiltin", "false");
+  await render(false);
+  await click("settings.model.preview.library");
+  expect(button("settings.model.list.default")).toBeUndefined();
+  await click("settings.model.list.show_builtin");
+  expect(localStorage.getItem("modelTab.showBuiltin")).toBeNull();
+  await click("settings.model.list.default");
+  await click("settings.model.preview.select");
+  expect(container.querySelector(".model-art img")?.getAttribute("src")).toBe(previewArt.live?.full);
 });

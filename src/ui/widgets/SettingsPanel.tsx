@@ -1,5 +1,8 @@
 // pattern: Imperative Shell
 
+import { AppLanguageSelect } from "./settings/AppLanguageSelect";
+import { previewArt } from "@/features/avatar/preview-art";
+import { DEFAULT_VRM_MODEL_ID } from "@/lib/generated/ipc";
 import PrivacyTab from "./settings/PrivacyTab";
 import { useState, useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
 import { clsx } from "clsx";
@@ -30,6 +33,7 @@ import { useProviderSettingsDraft, type ProviderSettingsProps } from "./settings
 import { useTranslation } from "react-i18next";
 import { moderationMessage } from "@/lib/moderation";
 import {
+    BUILTIN_LIVE2D_MODEL_PATH,
     setUserLanguage,
     getJailbreakPrompt,
     setJailbreakPrompt,
@@ -150,6 +154,10 @@ export default function SettingsPanel(props: SettingsPanelProps) {
         return normalizeSettingsTabId(saved);
     });
     const activeTab = normalizeSettingsTabId(activeTabProp ?? internalActiveTab);
+    const scrollRef = useRef<HTMLDivElement>(null);
+    useLayoutEffect(() => {
+        if (scrollRef.current) scrollRef.current.scrollTop = 0;
+    }, [activeTab, isOpen]);
     const handleActiveTabChange = (tab: SettingsTabId) => {
         if (activeTabProp === undefined) {
             setInternalActiveTab(tab);
@@ -663,11 +671,28 @@ export default function SettingsPanel(props: SettingsPanelProps) {
         const active = activeTab === id;
         const content = render(active);
         return content && (
-            <div key={id} className={clsx(active ? "block" : "hidden", id === "mods" && "min-h-[812px]")}>
+            <div key={id} data-settings-panel={id} className={clsx(active ? "block" : "hidden", id === "mods" && "min-h-[812px]")}>
                 {content}
             </div>
         );
     };
+
+    const character = charactersProp?.find(item => item.id === activeCharacterId);
+    let portrait: string | undefined;
+    if (character?.avatar_path && resolveAvatarUrl) {
+        portrait = resolveAvatarUrl(character.avatar_path);
+    } else if (localVrmModel === DEFAULT_VRM_MODEL_ID || (!localVrmModel && !import.meta.env.KOKORO_HAS_HIYORI)) {
+        portrait = previewArt.vrm?.portrait;
+    } else if (!localVrmModel && (!distribution.allowCustomLive2d || !localCustomModelPath
+        || localCustomModelPath === BUILTIN_LIVE2D_MODEL_PATH)) {
+        portrait = previewArt.live?.portrait;
+    }
+    const displayDirty = localDisplayMode !== baselineDisplayModeRef.current
+        || localVrmQuality !== baselineVrmQualityRef.current
+        || localGazeTracking !== baselineGazeTrackingRef.current
+        || localRenderFps !== baselineRenderFpsRef.current
+        || localCustomModelPath !== baselineCustomModelPathRef.current
+        || localVrmModel !== baselineVrmModelRef.current;
 
     return (
         <SettingsDialog
@@ -679,8 +704,20 @@ export default function SettingsPanel(props: SettingsPanelProps) {
             settingsWritePending={settingsWritePending || vrmMutation !== null}
             saveError={saveError}
             saved={saved}
+            characterName={character?.name}
+            portrait={portrait}
+            displayDirty={displayDirty}
+            resetDisplay={() => {
+                setLocalDisplayMode("full");
+                setLocalGazeTracking(true);
+                if (localVrmModel || !import.meta.env.KOKORO_HAS_HIYORI
+                    || localVrmQuality !== baselineVrmQualityRef.current) {
+                    setLocalVrmQuality("standard");
+                }
+                setLocalRenderFps(60);
+            }}
         >
-            <div className="flex-1 overflow-y-auto p-5 space-y-5 scrollable">
+            <div ref={scrollRef} className="settings-scroll scrollable">
                 {renderTab("api", () => <ApiTab {...providers.apiProps} />)}
                 {renderTab("persona", () => (
                     <CharacterManager
@@ -709,8 +746,9 @@ export default function SettingsPanel(props: SettingsPanelProps) {
                 ))}
                 {renderTab("tts", () => <TtsTab {...speech.ttsProps} />)}
                 {renderTab("stt", () => speech.sttProps && <SttTab {...speech.sttProps} />)}
-                {renderTab("model", () => (
+                {renderTab("model", active => (
                     <ModelTab
+                        isActive={active}
                         key={activeCharacterId}
                         displayMode={localDisplayMode}
                         onDisplayModeChange={setLocalDisplayMode}
@@ -747,11 +785,14 @@ export default function SettingsPanel(props: SettingsPanelProps) {
                     </div>
                 ))}
                 {renderTab("bg", () => (
+                    <>
+                    <AppLanguageSelect />
                     <BackgroundTab
                         bgConfig={localBgConfig}
                         onBgConfigChange={updateBgConfig}
                         backgroundControls={bg}
                     />
+                    </>
                 ))}
                 {distribution.channel === "steam" && renderTab("privacy", () => (
                     <PrivacyTab vision={providers.visionProps} speech={speech.sttProps} navigate={handleActiveTabChange} />

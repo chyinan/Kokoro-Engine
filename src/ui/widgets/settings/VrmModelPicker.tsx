@@ -11,13 +11,15 @@ import { labelClasses } from "../../styles/settings-primitives";
 export type VrmMutation = "import" | "delete";
 
 interface VrmModelPickerProps {
-    selectedId: string;
+    selectedId: string | null;
+    onNotice?: (notice: string | null) => void;
+    onSelectedName?: (name?: string) => void;
     onSelect: (id: string | null) => void;
     onMutationChange?: (operation: VrmMutation | null) => void;
     deleteDisabled?: boolean;
 }
 
-export default function VrmModelPicker({ selectedId, onSelect, onMutationChange, deleteDisabled }: VrmModelPickerProps) {
+export default function VrmModelPicker({ selectedId, onSelect, onSelectedName, onNotice, onMutationChange, deleteDisabled }: VrmModelPickerProps) {
     const { t } = useTranslation();
     const [models, setModels] = useState<VrmModelInfo[]>([]);
     const [error, setError] = useState<string | null>(null);
@@ -83,7 +85,13 @@ export default function VrmModelPicker({ selectedId, onSelect, onMutationChange,
         id: DEFAULT_VRM_MODEL_ID, name: t("settings.model.list.builtin"), version: "", built_in: true,
     };
     const available = import.meta.env.KOKORO_HAS_DEFAULT_VRM ? [builtin, ...models.filter(model => model.id !== builtin.id)] : models;
-    const missing = !available.some(model => model.id === selectedId);
+    const selectedName = available.find(model => model.id === selectedId)?.name;
+    const missing = selectedId !== null && selectedName === undefined;
+    const notice = error ?? (!pending && missing ? t("settings.model.vrm.missing") : null);
+    useLayoutEffect(() => { onNotice?.(notice); }, [onNotice, notice]);
+    useLayoutEffect(() => {
+        onSelectedName?.(selectedName);
+    }, [onSelectedName, selectedName]);
     return (
         <div className="space-y-3">
             <div className="flex items-center justify-between gap-2">

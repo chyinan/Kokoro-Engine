@@ -73,6 +73,73 @@ impl MemoryDreamProposalRow {
     }
 }
 
+fn stale_proposal() -> anyhow::Error {
+    crate::error::KokoroError::DreamProposalStale("Dream proposal is out of date".into()).into()
+}
+
+impl MemoryDreamProposalRow {
+    fn revisions(&self) -> Option<HashMap<i64, DreamMemoryVersion>> {
+        let sources: Vec<i64> = serde_json::from_str(&self.source_memory_ids).ok()?;
+        let mut ids: HashSet<_> = sources.iter().copied().collect();
+        if ids.len() != sources.len() {
+            return None;
+        }
+        ids.extend(self.target_memory_id);
+        let revisions: HashMap<i64, DreamMemoryVersion> =
+            serde_json::from_str(&self.source_memory_versions).ok()?;
+        (!ids.is_empty()
+            && ids.len() == revisions.len()
+            && ids.iter().all(|id| revisions.contains_key(id)))
+        .then_some(revisions)
+    }
+}
+
+async fn outdated_ids(db: &mut sqlx::SqliteConnection, character: &str) -> Result<Vec<i64>> {
+    let proposals = sqlx::query_as::<_, MemoryDreamProposalRow>(
+        "SELECT * FROM memory_dream_proposals WHERE character_id = ? AND status = 'pending'",
+    )
+    .bind(character)
+    .fetch_all(&mut *db)
+    .await?;
+    if proposals.is_empty() {
+        return Ok(Vec::new());
+    }
+    let checks: Vec<_> = proposals
+        .into_iter()
+        .map(|p| (p.id, p.revisions()))
+        .collect();
+    let ids: HashSet<_> = checks
+        .iter()
+        .filter_map(|(_, rev)| rev.as_ref())
+        .flat_map(|r| r.keys())
+        .collect();
+    let rows = sqlx::query_as::<_, (i64, i64, String)>(
+        "SELECT id, updated_at, content FROM memories WHERE character_id = ? AND status = 'active'
+         AND tier != 'invalidated' AND id IN (SELECT value FROM json_each(?))",
+    )
+    .bind(character)
+    .bind(serde_json::to_string(&ids)?)
+    .fetch_all(&mut *db)
+    .await?;
+    let current: HashMap<_, _> = rows
+        .into_iter()
+        .map(|(id, at, text)| (id, (at, canonical_hash(&text))))
+        .collect();
+    Ok(checks
+        .into_iter()
+        .filter_map(|(id, expected)| {
+            let valid = expected.is_some_and(|versions| {
+                versions.iter().all(|(key, version)| {
+                    current.get(key).is_some_and(|(at, hash)| {
+                        *at == version.updated_at && hash == &version.content_hash
+                    })
+                })
+            });
+            (!valid).then_some(id)
+        })
+        .collect())
+}
+
 impl MemoryManager {
     pub(super) async fn create_dream_proposal(
         &self,
@@ -173,13 +240,37 @@ impl MemoryManager {
         Ok(serde_json::to_string(&versions)?)
     }
 
+    // Revalidate under the write lock only if the read snapshot found stale work.
+    // The UI requests both the summary and the first page concurrently.
+    pub(super) async fn expire_dream_proposals(&self, character: &str) -> Result<()> {
+        let mut read = self.db.begin().await?;
+        let stale = outdated_ids(&mut read, character).await?;
+        read.commit().await?;
+        if stale.is_empty() {
+            return Ok(());
+        }
+        let mut tx = self.db.begin_with("BEGIN IMMEDIATE").await?;
+        let stale = outdated_ids(&mut tx, character).await?;
+        sqlx::query("UPDATE memory_dream_proposals SET status='stale', updated_at=?
+                     WHERE character_id=? AND status='pending' AND id IN (SELECT value FROM json_each(?))")
+            .bind(now_ts()).bind(character).bind(serde_json::to_string(&stale)?)
+            .execute(&mut *tx).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
     pub async fn list_dream_proposals(
         &self,
         character_id: &str,
         status: Option<&str>,
         limit: i64,
     ) -> Result<Vec<MemoryDreamProposalRecord>> {
+        let guard = acquire_database_operation_read_guard().await;
+        Self::ensure_database_operation_current(&guard)?;
         let status = status.unwrap_or("pending");
+        if status == "pending" {
+            self.expire_dream_proposals(character_id).await?;
+        }
         let rows = sqlx::query_as::<_, MemoryDreamProposalRow>(
             "SELECT id, character_id, proposal_type, status, confidence, title, rationale, \
                     source_memory_ids, target_memory_id, proposed_content, proposed_memory_type, \
@@ -230,6 +321,9 @@ impl MemoryManager {
     }
 
     pub async fn dreaming_summary(&self, character_id: &str) -> Result<MemoryDreamingSummary> {
+        let guard = acquire_database_operation_read_guard().await;
+        Self::ensure_database_operation_current(&guard)?;
+        self.expire_dream_proposals(character_id).await?;
         let latest_job = self.latest_dream_job(character_id).await?;
         let (pending_proposal_count, auto_applied_proposal_count) = sqlx::query_as(
             "SELECT COUNT(CASE WHEN status = 'pending' THEN 1 END),
@@ -249,13 +343,24 @@ impl MemoryManager {
     pub async fn reject_dream_proposal(&self, proposal_id: i64) -> Result<()> {
         let database_operation_guard = acquire_database_operation_read_guard().await;
         Self::ensure_database_operation_current(&database_operation_guard)?;
-        sqlx::query(
+        let result = sqlx::query(
             "UPDATE memory_dream_proposals SET status = 'rejected', updated_at = ? WHERE id = ? AND status = 'pending'",
         )
         .bind(now_ts())
         .bind(proposal_id)
         .execute(&self.db)
         .await?;
+        if result.rows_affected() == 0 {
+            let status = sqlx::query_scalar::<_, String>(
+                "SELECT status FROM memory_dream_proposals WHERE id = ?",
+            )
+            .bind(proposal_id)
+            .fetch_optional(&self.db)
+            .await?;
+            if status.as_deref() != Some("rejected") {
+                return Err(stale_proposal());
+            }
+        }
         Ok(())
     }
 
@@ -272,10 +377,23 @@ impl MemoryManager {
         .bind(proposal_id)
         .fetch_optional(&self.db)
         .await?
-        .ok_or_else(|| anyhow::anyhow!("dream proposal not found"))?;
+        .ok_or_else(stale_proposal)?;
 
-        if proposal.status != "pending" {
+        if proposal.status == "approved" {
             return Ok(());
+        }
+        if proposal.status != "pending" {
+            return Err(stale_proposal());
+        }
+        self.expire_dream_proposals(&proposal.character_id).await?;
+        let pending: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM memory_dream_proposals WHERE id = ? AND status='pending')",
+        )
+        .bind(proposal_id)
+        .fetch_one(&self.db)
+        .await?;
+        if !pending {
+            return Err(stale_proposal());
         }
 
         // An existing proposal may have been created by a different edition.
@@ -290,21 +408,7 @@ impl MemoryManager {
             .target_memory_id
             .or_else(|| source_ids.first().copied())
             .ok_or_else(|| anyhow::anyhow!("dream proposal has no target memory"))?;
-        let expected_versions: HashMap<i64, DreamMemoryVersion> =
-            serde_json::from_str(&proposal.source_memory_versions).map_err(|error| {
-                anyhow::anyhow!("dream proposal has invalid memory revision snapshot: {error}")
-            })?;
-        let mut expected_ids = source_ids.iter().copied().collect::<HashSet<_>>();
-        expected_ids.insert(target_id);
-        if expected_versions.len() != expected_ids.len()
-            || expected_ids
-                .iter()
-                .any(|memory_id| !expected_versions.contains_key(memory_id))
-        {
-            return Err(anyhow::anyhow!(
-                "dream proposal is missing a complete memory revision snapshot"
-            ));
-        }
+        let expected_versions = proposal.revisions().ok_or_else(stale_proposal)?;
 
         // Review the actual replacement, including proposals from older
         // installations, and prepare its embedding before opening the write
@@ -328,40 +432,26 @@ impl MemoryManager {
         };
 
         let now = now_ts();
-        let mut transaction = self.db.begin().await?;
-        for memory_id in expected_ids {
-            let row = sqlx::query(
-                "SELECT character_id, content, updated_at, status FROM memories WHERE id = ?",
-            )
-            .bind(memory_id)
-            .fetch_optional(&mut *transaction)
-            .await?
-            .ok_or_else(|| anyhow::anyhow!("dream proposal memory {memory_id} not found"))?;
-            let owner: String = row.get("character_id");
-            let status: String = row.get("status");
-            let updated_at: i64 = row.get("updated_at");
-            let content: String = row.get("content");
-            let expected = expected_versions.get(&memory_id).ok_or_else(|| {
-                anyhow::anyhow!("dream proposal has no revision for memory {memory_id}")
-            })?;
-            if owner != proposal.character_id {
-                return Err(anyhow::anyhow!(
-                    "dream proposal memory {memory_id} belongs to another character"
-                ));
-            }
-            if status != "active" {
-                return Err(anyhow::anyhow!(
-                    "dream proposal memory {memory_id} is no longer active"
-                ));
-            }
+        let mut transaction = self.db.begin_with("BEGIN IMMEDIATE").await?;
+        let still_pending: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM memory_dream_proposals WHERE id = ? AND character_id = ? AND status='pending')",
+        ).bind(proposal.id).bind(&proposal.character_id).fetch_one(&mut *transaction).await?;
+        if !still_pending {
+            return Err(stale_proposal());
+        }
+        for (memory_id, expected) in &expected_versions {
+            let row = sqlx::query_as::<_, (String, i64)>(
+                "SELECT content, updated_at FROM memories WHERE id=? AND character_id=? AND status='active' AND tier != 'invalidated'",
+            ).bind(memory_id).bind(&proposal.character_id).fetch_optional(&mut *transaction).await?;
+            let Some((content, _)) = row.filter(|(text, at)| {
+                *at == expected.updated_at && canonical_hash(text) == expected.content_hash
+            }) else {
+                sqlx::query("UPDATE memory_dream_proposals SET status='stale', updated_at=? WHERE id=? AND status='pending'")
+                    .bind(now).bind(proposal_id).execute(&mut *transaction).await?;
+                transaction.commit().await?;
+                return Err(stale_proposal());
+            };
             crate::moderation::check_text(&content)?;
-            if updated_at != expected.updated_at
-                || canonical_hash(&content) != expected.content_hash
-            {
-                return Err(anyhow::anyhow!(
-                    "dream proposal memory {memory_id} changed since the proposal was created"
-                ));
-            }
         }
 
         if let (Some(content), Some((embedding_bytes, metadata, content_hash))) =
@@ -427,9 +517,7 @@ impl MemoryManager {
         .execute(&mut *transaction)
         .await?;
         if proposal_result.rows_affected() != 1 {
-            return Err(anyhow::anyhow!(
-                "dream proposal was already handled by another request"
-            ));
+            return Err(stale_proposal());
         }
 
         Self::insert_memory_operation(

@@ -87,7 +87,23 @@ pub fn run() {
     let setup_desktop_owner = desktop_owner.clone();
     let lifecycle = AppLifecycle::with_runtime(tauri::async_runtime::handle().inner().clone());
     let exit_completion = app_shutdown::ExitCompletion::default();
+    // Keep the unpainted WebView off screen. Only reveal main on its first
+    // navigation; reloads and auxiliary windows keep their own visibility.
+    let main_shown = std::sync::atomic::AtomicBool::new(false);
     let application = tauri::Builder::default()
+        .on_page_load(move |webview, load| {
+            if webview.label() == "main"
+                && matches!(load.event(), tauri::webview::PageLoadEvent::Finished)
+                && !main_shown.swap(true, std::sync::atomic::Ordering::Relaxed)
+            {
+                let window = webview.window();
+                if let Err(error) = window.show() {
+                    tracing::error!(target: "startup", %error, "Failed to show main window");
+                } else {
+                    let _ = window.set_focus();
+                }
+            }
+        })
         .plugin(distribution::plugin())
         .manage(lifecycle)
         .manage(exit_completion.clone())

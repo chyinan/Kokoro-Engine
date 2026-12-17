@@ -5,7 +5,7 @@ import { useTranslation } from "react-i18next";
 import { moderationMessage } from "@/lib/moderation";
 import { Select } from "@/components/ui/select";
 import {
-    approveDreamProposal, getDreamingSummary, getKokoroErrorMessage, getMemoryUpgradeConfig,
+    approveDreamProposal, isKokoroErrorCode, getDreamingSummary, getKokoroErrorMessage, getMemoryUpgradeConfig,
     listDreamJobs, listDreamProposals, rejectDreamProposal, runDreamNow, setMemoryUpgradeConfig,
     type MemoryDreamingSummary, type MemoryDreamJobRecord, type MemoryDreamProposalRecord, type MemoryUpgradeConfig,
 } from "@/lib/kokoro-bridge";
@@ -34,6 +34,7 @@ export function MemoryDreamView({ active, characterId, memoryEnabled, refreshMem
     const [running, setRunning] = useState<string[]>([]);
     const [pending, setPending] = useState<number[]>([]);
     const [loadError, setLoadError] = useState<string | null>(null);
+    const [staleNotice, setStaleNotice] = useState(false);
     const [actionError, setActionError] = useState<string | null>(null);
     const [revision, refresh] = useReducer(value => value + 1, 0);
     const readGeneration = useRef(0);
@@ -47,6 +48,7 @@ export function MemoryDreamView({ active, characterId, memoryEnabled, refreshMem
         setProposals([]);
         setLoadError(null);
         setActionError(null);
+        setStaleNotice(false);
         return () => { currentCharacter.current = null; };
     }, [characterId]);
 
@@ -90,6 +92,7 @@ export function MemoryDreamView({ active, characterId, memoryEnabled, refreshMem
 
     const runAction = async (operation: () => Promise<unknown>) => {
         setActionError(null);
+        setStaleNotice(false);
         try {
             await operation();
             if (currentCharacter.current !== characterId) return;
@@ -111,10 +114,15 @@ export function MemoryDreamView({ active, characterId, memoryEnabled, refreshMem
         if (pending.includes(id)) return;
         setPending(ids => [...ids, id]);
         await runAction(async () => {
-            if (action === "approve") await approveDreamProposal(id);
-            else await rejectDreamProposal(id);
+            try {
+                if (action === "approve") await approveDreamProposal(id);
+                else await rejectDreamProposal(id);
+            } catch (error) {
+                if (!isKokoroErrorCode(error, "DreamProposalStale")) throw error;
+                if (currentCharacter.current === characterId) setStaleNotice(true);
+            }
             if (currentCharacter.current === characterId) {
-                // The decision committed: don't leave its old buttons actionable
+                // Handled and expired proposals must not remain actionable
                 // while the refresh is pending, or restore them from an older poll.
                 readGeneration.current++;
                 setProposals(current => current.filter(proposal => proposal.id !== id));
@@ -257,6 +265,11 @@ export function MemoryDreamView({ active, characterId, memoryEnabled, refreshMem
                             })}
                         </div>
                     </div>
+                )}
+                {staleNotice && (
+                    <p role="status" className="mt-3 text-sm text-[var(--color-text-secondary)]">
+                        {t("settings.memory.dream.stale")}
+                    </p>
                 )}
                 {dreamError && (
                     <div role="alert" className="mt-3 rounded-md border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-300">
