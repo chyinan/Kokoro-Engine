@@ -69,18 +69,22 @@ export function useChatVoice({
     };
   }, []);
 
-  const handleTranscription = useCallback((text: string) => {
+  const handleTranscription = useCallback((text: string, continuous = false) => {
     const session = recording.current ?? current.current;
     const character = session.character_id;
     const base = recording.current?.input ?? "";
     recording.current = null;
-    const fullMessage = combineDraftWithTranscription(base, text.trim());
+    const transcript = text.trim();
+    const fullMessage = combineDraftWithTranscription(base, transcript);
     if (!sameSession(current.current, session) || !sttAutoSend || interactionDisabled
-      || recoveringDraft || submittingRef.current || chatApplication.getSnapshot().busy || !text.trim()) {
+      || recoveringDraft || submittingRef.current || chatApplication.getSnapshot().busy || !transcript) {
       if (character !== current.current.character_id) saveCharacterDraft(character, fullMessage);
       else {
         setInput(previous => {
-          const preserved = previous && previous !== base && !previous.includes(text.trim()) ? combineDraftWithTranscription(previous, text.trim()) : fullMessage;
+          const alreadyInDraft = previous.includes(transcript);
+          const preserved = continuous && alreadyInDraft ? previous
+            : previous && previous !== base && !alreadyInDraft ? combineDraftWithTranscription(previous, transcript)
+              : fullMessage;
           saveCharacterDraft(character, preserved);
           return preserved;
         });
@@ -138,7 +142,7 @@ export function useChatVoice({
     wakeWord: continuousListening ? "" : wakeWord,
     onWakeWordDetected: useCallback((text?: string) => {
       if (continuousListening) {
-        if (text?.trim()) handleTranscription(text);
+        if (text?.trim()) handleTranscription(text, true);
       } else {
         startRecording();
       }
