@@ -131,7 +131,10 @@ export default function PetWindow() {
     // Zero means this window still needs its first fit. Native resize events
     // claim their revision before the asynchronous physical-to-logical conversion.
     const sizeRevision = useRef(0);
-    const sizeWrite = useRef<Promise<unknown> | null>(null);
+    const geometryWrite = useRef(Promise.resolve());
+    const pendingScale = useRef<{ model_scale: number } | null>(null);
+    const configRevision = useRef(0);
+    const scaleRevision = useRef(0);
     const [configLoaded, setConfigLoaded] = useState(false);
     const [scaleMultiplier, setScaleMultiplier] = useState(1);
     const [renderFps, setRenderFps] = useState(60);
@@ -163,9 +166,18 @@ export default function PetWindow() {
         const unlisten = events.petConfigUpdated.listen((event) => {
             const cfg = event.payload;
 
-            if (typeof cfg.model_scale === "number" && cfg.model_scale > 0) {
-                userScaleMultiplierRef.current = cfg.model_scale;
-                setScaleMultiplier(cfg.model_scale);
+            configRevision.current++;
+            if (!pendingScale.current && typeof cfg.model_scale === "number" && cfg.model_scale > 0) {
+                const revision = ++scaleRevision.current;
+                // Native saves precede broadcasts, but JS may receive a previous
+                // f32 scale after a later save has already resolved.
+                if (Math.fround(cfg.model_scale) !== Math.fround(userScaleMultiplierRef.current)) {
+                    void commands.getPetConfig().then(({ model_scale }) => {
+                        if (revision !== scaleRevision.current || !model_scale || model_scale <= 0) return;
+                        userScaleMultiplierRef.current = model_scale;
+                        setScaleMultiplier(model_scale);
+                    }).catch(console.error);
+                }
             }
 
             if (typeof cfg.render_fps === "number") {
@@ -174,23 +186,33 @@ export default function PetWindow() {
         });
 
         return () => {
+            scaleRevision.current++;
             unlisten.then(fn => fn()).catch(console.error);
         };
     }, []);
 
-    const saveSize = useCallback(async (revision: number, width: number, height: number) => {
-        // Let an already dispatched write finish before reading the next config.
-        await sizeWrite.current;
-        if (revision !== sizeRevision.current) return;
-        try {
-            const cfg = await commands.getPetConfig();
-            if (revision !== sizeRevision.current) return;
-            sizeWrite.current = commands.savePetConfig({ ...cfg, window_width: width, window_height: height })
-                .catch(console.error);
-        } catch (error) {
-            console.error("[PetWindow] Failed to read config for resize:", error);
-        }
+    // savePetConfig replaces the whole snapshot. Serialize read + write, not just
+    // the write, and discard reads overtaken by a newer gesture or settings event.
+    const saveGeometry = useCallback((
+        patch: { model_scale: number } | { window_width: number; window_height: number } | { position_x: number; position_y: number },
+        current: () => boolean,
+    ) => {
+        geometryWrite.current = geometryWrite.current.then(async () => {
+            while (current()) {
+                const revision = configRevision.current;
+                const cfg = await commands.getPetConfig();
+                if (!current()) return;
+                if (revision !== configRevision.current) continue;
+                await commands.savePetConfig({ ...cfg, ...patch });
+                return;
+            }
+        }).catch(error => console.error("[PetWindow] Failed to save geometry:", error));
+        return geometryWrite.current;
     }, []);
+
+    const saveSize = useCallback((revision: number, width: number, height: number) =>
+        saveGeometry({ window_width: width, window_height: height }, () => revision === sizeRevision.current),
+    [saveGeometry]);
 
     const handleModelLoaded = useCallback(async (bounds: { width: number; height: number }) => {
         if (sizeRevision.current !== 0) return;
@@ -291,12 +313,15 @@ export default function PetWindow() {
 
                 const delta = e.deltaY > 0 ? -0.02 : 0.02;
                 const nextMultiplier = Math.max(0.5, Math.min(2.5, userScaleMultiplierRef.current + delta));
+                scaleRevision.current++;
                 userScaleMultiplierRef.current = nextMultiplier;
                 setScaleMultiplier(nextMultiplier);
 
-                commands.getPetConfig().then(cfg => {
-                    commands.savePetConfig({ ...cfg, model_scale: nextMultiplier }).catch(console.error);
-                }).catch(console.error);
+                const patch = { model_scale: nextMultiplier };
+                pendingScale.current = patch;
+                void saveGeometry(patch, () => pendingScale.current === patch).then(() => {
+                    if (pendingScale.current === patch) pendingScale.current = null;
+                });
             }
         };
 
@@ -313,7 +338,7 @@ export default function PetWindow() {
             document.removeEventListener('wheel', handleWheel);
             document.body.style.cursor = 'default';
         };
-    }, [currentWindow, isResizeMode]);
+    }, [currentWindow, isResizeMode, saveGeometry]);
 
     // Save window size after native resize completes
     useEffect(() => {
@@ -478,9 +503,7 @@ export default function PetWindow() {
                 try {
                     await currentWindow.setPosition(new PhysicalPosition(finalX, finalY));
                     if (drop !== latestDrop) return;
-                    const cfg = await commands.getPetConfig();
-                    if (drop !== latestDrop) return;
-                    await commands.savePetConfig({ ...cfg, position_x: finalX, position_y: finalY });
+                    await saveGeometry({ position_x: finalX, position_y: finalY }, () => drop === latestDrop);
                 } catch (error) {
                     console.error("[PetWindow] Failed to finalize position:", error);
                 }
@@ -510,7 +533,7 @@ export default function PetWindow() {
             document.removeEventListener("mouseup", handleMouseUp, true);
             document.removeEventListener("contextmenu", handleContextMenu, true);
         };
-    }, []);
+    }, [currentWindow, saveGeometry]);
 
     // Native pointerup for drag exit — removed, now handled in enterDragMode
     // useEffect(() => {
