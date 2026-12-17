@@ -58,7 +58,9 @@ describe("scripts/prune-target.mjs security & canonical containment", () => {
     delete process.env.NODE_ENV;
     delete process.env.KOKORO_SKIP_HOOKS;
     delete process.env.KOKORO_FORCE_CI_CHECK;
-    delete process.env.KOKORO_EMERGENCY_FREE_GB;
+    // Ordinary fixtures must not enter emergency mode based on the host's free space.
+    // Emergency-mode tests override this threshold explicitly.
+    process.env.KOKORO_EMERGENCY_FREE_GB = "0";
 
     tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "kokoro-prune-test-"));
   });

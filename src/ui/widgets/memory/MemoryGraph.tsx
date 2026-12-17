@@ -120,12 +120,8 @@ export function MemoryGraph({ memories, onSelectKeyword }: MemoryGraphProps) {
     const containerRef = useRef<HTMLDivElement>(null);
     const renderedNodesRef = useRef<Node[]>([]);
     const hoveredNodeIdRef = useRef<string | null>(null);
-    const [hoveredNode, setHoveredNode] = useState<Node | null>(null);
+    const drawRef = useRef<(() => void) | null>(null);
     const [canvasSize, setCanvasSize] = useState({ width: 600, height: 400 });
-
-    useEffect(() => {
-        hoveredNodeIdRef.current = hoveredNode?.id ?? null;
-    }, [hoveredNode?.id]);
 
     // 响应式 canvas 尺寸
     useEffect(() => {
@@ -229,7 +225,7 @@ export function MemoryGraph({ memories, onSelectKeyword }: MemoryGraphProps) {
         const ctx = canvas.getContext("2d");
         if (!ctx) return;
 
-        let animationId: number;
+        let animationId: number | undefined;
         const width = canvasSize.width;
         const height = canvasSize.height;
         const center = { x: width / 2, y: height / 2 };
@@ -245,6 +241,46 @@ export function MemoryGraph({ memories, onSelectKeyword }: MemoryGraphProps) {
             };
         });
 
+        renderedNodesRef.current = simulationNodes;
+        const byId = new Map(simulationNodes.map(node => [node.id, node]));
+        hoveredNodeIdRef.current = null;
+        canvas.style.cursor = "default";
+        const draw = () => {
+            // Render
+            ctx.clearRect(0, 0, width, height);
+            const hoveredNodeId = hoveredNodeIdRef.current;
+
+            // Draw links
+            ctx.strokeStyle = "rgba(100, 116, 139, 0.2)";
+            ctx.lineWidth = 1;
+            links.forEach(link => {
+                const s = byId.get(link.source);
+                const t = byId.get(link.target);
+                if (s && t) {
+                    ctx.beginPath();
+                    ctx.moveTo(s.x, s.y);
+                    ctx.lineTo(t.x, t.y);
+                    ctx.stroke();
+                }
+            });
+
+            // Draw nodes
+            simulationNodes.forEach(node => {
+                ctx.beginPath();
+                ctx.arc(node.x, node.y, node.radius, 0, Math.PI * 2);
+                ctx.fillStyle = hoveredNodeId === node.id ? "#3b82f6" : "rgba(59, 130, 246, 0.6)"; // Blue-500
+                ctx.fill();
+
+                // Text
+                ctx.fillStyle = "#cbd5e1"; // Slate-300
+                ctx.font = hoveredNodeId === node.id ? "bold 12px Inter" : "10px Inter";
+                ctx.textAlign = "center";
+                ctx.fillText(node.id, node.x, node.y + node.radius + 12);
+            });
+        };
+        drawRef.current = draw;
+
+        let quietFrames = 0;
         const tick = () => {
             // Forces
             simulationNodes.forEach((node, nodeIndex) => {
@@ -284,8 +320,8 @@ export function MemoryGraph({ memories, onSelectKeyword }: MemoryGraphProps) {
 
             // 3. Link attraction
             links.forEach((link, linkIndex) => {
-                const s = simulationNodes.find(n => n.id === link.source);
-                const t = simulationNodes.find(n => n.id === link.target);
+                const s = byId.get(link.source);
+                const t = byId.get(link.target);
                 if (!s || !t) return;
 
                 const dx = t.x - s.x;
@@ -303,6 +339,7 @@ export function MemoryGraph({ memories, onSelectKeyword }: MemoryGraphProps) {
             });
 
             // Apply velocity & damping
+            let moving = false;
             simulationNodes.forEach((node, index) => {
                 if (
                     !Number.isFinite(node.x)
@@ -317,6 +354,8 @@ export function MemoryGraph({ memories, onSelectKeyword }: MemoryGraphProps) {
                     node.vy = 0;
                 }
 
+                const previousX = node.x;
+                const previousY = node.y;
                 node.vx *= 0.9;
                 node.vy *= 0.9;
                 node.x += node.vx;
@@ -326,50 +365,35 @@ export function MemoryGraph({ memories, onSelectKeyword }: MemoryGraphProps) {
                 const labelPad = 16;
                 node.x = Math.max(node.radius, Math.min(width - node.radius, node.x));
                 node.y = Math.max(node.radius, Math.min(height - node.radius - labelPad, node.y));
-            });
-
-            // Render
-            ctx.clearRect(0, 0, width, height);
-            renderedNodesRef.current = simulationNodes;
-            const hoveredNodeId = hoveredNodeIdRef.current;
-
-            // Draw links
-            ctx.strokeStyle = "rgba(100, 116, 139, 0.2)";
-            ctx.lineWidth = 1;
-            links.forEach(link => {
-                const s = simulationNodes.find(n => n.id === link.source);
-                const t = simulationNodes.find(n => n.id === link.target);
-                if (s && t) {
-                    ctx.beginPath();
-                    ctx.moveTo(s.x, s.y);
-                    ctx.lineTo(t.x, t.y);
-                    ctx.stroke();
+                if (Math.abs(node.x - previousX) >= 0.02 || Math.abs(node.y - previousY) >= 0.02) {
+                    moving = true;
                 }
             });
 
-            // Draw nodes
-            simulationNodes.forEach(node => {
-                ctx.beginPath();
-                ctx.arc(node.x, node.y, node.radius, 0, Math.PI * 2);
-                ctx.fillStyle = hoveredNodeId === node.id ? "#3b82f6" : "rgba(59, 130, 246, 0.6)"; // Blue-500
-                ctx.fill();
-
-                // Text
-                ctx.fillStyle = "#cbd5e1"; // Slate-300
-                ctx.font = hoveredNodeId === node.id ? "bold 12px Inter" : "10px Inter";
-                ctx.textAlign = "center";
-                ctx.fillText(node.id, node.x, node.y + node.radius + 12);
-            });
-
-            animationId = requestAnimationFrame(tick);
+            draw();
+            // Wait for sustained subpixel movement, not just a turning point.
+            quietFrames = moving ? 0 : quietFrames + 1;
+            if (simulationNodes.length && quietFrames < 12) {
+                animationId = requestAnimationFrame(tick);
+            }
         };
 
         tick();
 
-        return () => cancelAnimationFrame(animationId);
+        return () => {
+            if (animationId !== undefined) cancelAnimationFrame(animationId);
+            drawRef.current = null;
+        };
     }, [nodes, links, canvasSize]);
 
     // Interaction handlers
+    const setHover = (id: string | null) => {
+        if (hoveredNodeIdRef.current === id) return;
+        hoveredNodeIdRef.current = id;
+        if (canvasRef.current) canvasRef.current.style.cursor = id ? "pointer" : "default";
+        drawRef.current?.();
+    };
+
     const handleMouseMove = (e: ReactMouseEvent) => {
         const canvas = canvasRef.current;
         if (!canvas) return;
@@ -384,14 +408,11 @@ export function MemoryGraph({ memories, onSelectKeyword }: MemoryGraphProps) {
             return dx * dx + dy * dy < (n.radius + 5) * (n.radius + 5);
         });
 
-        setHoveredNode(found || null);
-        canvas.style.cursor = found ? "pointer" : "default";
+        setHover(found?.id ?? null);
     };
 
     const handleClick = () => {
-        if (hoveredNode && onSelectKeyword) {
-            onSelectKeyword(hoveredNode.id);
-        }
+        if (hoveredNodeIdRef.current) onSelectKeyword?.(hoveredNodeIdRef.current);
     };
 
     return (
@@ -402,6 +423,7 @@ export function MemoryGraph({ memories, onSelectKeyword }: MemoryGraphProps) {
                 height={canvasSize.height}
                 className="w-full h-full"
                 onMouseMove={handleMouseMove}
+                onMouseLeave={() => setHover(null)}
                 onClick={handleClick}
             />
             {nodes.length === 0 && (

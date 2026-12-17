@@ -1,6 +1,6 @@
 use super::azure::AzureTtsProvider;
 use super::browser::BrowserTTSProvider;
-use super::cache::{CacheKey, TtsCache};
+use super::cache::{CacheKey, TtsCache, MAX_CACHED_AUDIO_BYTES};
 use super::cloud_base::CloudTTSProvider;
 use super::config::{ProviderConfig, TtsSystemConfig};
 use super::edge::EdgeTtsProvider;
@@ -661,18 +661,15 @@ impl TtsService {
                         return Err(TtsError::Cancelled);
                     }
 
-                    let cache_salt = cache_variant_hash(provider.as_ref(), &params);
-                    let voice_id = params.voice.clone().unwrap_or_default();
-                    let cache_key = CacheKey::new(
-                        &sentence,
-                        &voice_id,
-                        &provider_id,
-                        params.speed,
-                        params.pitch,
-                        cache_salt.as_deref(),
-                    );
-
-                    if service.cache_enabled {
+                    let cache_key = if service.cache_enabled {
+                        let cache_key = CacheKey::new(
+                            &sentence,
+                            params.voice.as_deref().unwrap_or_default(),
+                            &provider_id,
+                            params.speed,
+                            params.pitch,
+                            cache_variant_hash(provider.as_ref(), &params).as_deref(),
+                        );
                         let cached = service.cache.write().await.get(&cache_key);
                         if let Some(audio) = cached {
                             let chunk = TtsAudioChunk {
@@ -688,7 +685,10 @@ impl TtsService {
                                 None,
                             ));
                         }
-                    }
+                        Some(cache_key)
+                    } else {
+                        None
+                    };
 
                     let provider_cancel = sentence_cancel.clone();
                     let stream_result = tokio::select! {
@@ -701,7 +701,7 @@ impl TtsService {
                         ) => result,
                     };
                     match stream_result {
-                        Ok(stream) => Ok((sentence_id, sentence, Some(stream), Some(cache_key))),
+                        Ok(stream) => Ok((sentence_id, sentence, Some(stream), cache_key)),
                         Err(TtsError::BrowserDelegate) => Ok((sentence_id, sentence, None, None)),
                         Err(error) => Err(error),
                     }
@@ -725,7 +725,7 @@ impl TtsService {
             }
             match result {
                 Ok((sentence_id, _sentence, Some(mut audio_stream), cache_key)) => {
-                    let mut full_audio = Vec::new();
+                    let mut cache_fill = cache_key.map(|key| (key, Vec::new()));
                     loop {
                         tokio::select! {
                             _ = wait_until_cancelled(&mut cancel) => {
@@ -744,7 +744,14 @@ impl TtsService {
                                                 break;
                                             }
                                         }
-                                        full_audio.extend_from_slice(&chunk.data);
+                                        if let Some((_, audio)) = &mut cache_fill {
+                                            if chunk.data.len() <= MAX_CACHED_AUDIO_BYTES - audio.len() {
+                                                audio.extend_from_slice(&chunk.data);
+                                            } else {
+                                                // Drop the prefix and never cache a suffix of this sentence.
+                                                cache_fill = None;
+                                            }
+                                        }
                                         sequence += 1;
                                         if let Err(error) = playback.emit(TtsPlaybackEvent::Audio(TtsAudioEvent {
                                             request_id: request_id.clone(),
@@ -779,11 +786,9 @@ impl TtsService {
                     if cancelled || synthesis_error.is_some() {
                         break 'sentences;
                     }
-                    if !full_audio.is_empty() {
-                        if let Some(key) = cache_key {
-                            if self.cache_enabled {
-                                self.cache.write().await.put(key, full_audio);
-                            }
+                    if let Some((key, audio)) = cache_fill {
+                        if !audio.is_empty() {
+                            self.cache.write().await.put(key, audio);
                         }
                     }
                 }
@@ -1269,6 +1274,103 @@ mod tests {
             (2, 2, &[3][..])
         );
         assert!(matches!(end.status, TtsFinishStatus::Completed));
+    }
+
+    #[tokio::test]
+    async fn repeated_pcm_uses_the_cache_only_when_the_whole_sentence_fits() {
+        struct PcmProvider(&'static [usize]);
+
+        #[async_trait::async_trait]
+        impl TtsProvider for PcmProvider {
+            fn id(&self) -> String {
+                "pcm".into()
+            }
+            fn capabilities(&self) -> ProviderCapabilities {
+                ProviderCapabilities::default()
+            }
+            fn voices(&self) -> Vec<VoiceProfile> {
+                vec![]
+            }
+            async fn is_available(&self) -> bool {
+                true
+            }
+            async fn synthesize(&self, _: &str, _: TtsParams) -> Result<Vec<u8>, TtsError> {
+                unreachable!("expected streaming synthesis")
+            }
+            fn output_format(&self) -> Option<AudioFormat> {
+                Some(AudioFormat::PcmS16Le {
+                    sample_rate: 24_000,
+                    channels: 1,
+                })
+            }
+            async fn synthesize_stream(
+                &self,
+                _: &str,
+                _: TtsParams,
+            ) -> Result<TtsAudioStream, TtsError> {
+                Ok(Box::pin(futures::stream::iter(
+                    self.0.iter().enumerate().map(|(i, &size)| {
+                        Ok(TtsAudioChunk {
+                            data: vec![i as u8; size],
+                            format: None,
+                            response_id: None,
+                        })
+                    }),
+                )))
+            }
+        }
+
+        // 21 seconds of mono PCM crosses the limit before its final chunk.
+        for (enabled, chunks, should_cache) in [
+            (true, &[480_000, 480_000, 46_000, 2_000][..], false),
+            (true, &[480_000, 480_000, 40_000][..], true),
+            (false, &[480_000, 480_000, 40_000][..], false),
+        ] {
+            let mut service = TtsService::new();
+            service.cache_enabled = enabled;
+            let provider = Arc::new(PcmProvider(chunks));
+            service.register_provider(provider.clone()).await;
+            for request in ["live", "repeat"] {
+                let playback = RecordingPlayback::default();
+                service
+                    .speak(
+                        &playback,
+                        None,
+                        "message".into(),
+                        None,
+                        None,
+                        request.into(),
+                    )
+                    .await
+                    .unwrap();
+                let events = playback.events.lock().unwrap();
+                let [TtsPlaybackEvent::Start(_), audio @ .., TtsPlaybackEvent::End(end)] =
+                    events.as_slice()
+                else {
+                    panic!("expected a completed playback");
+                };
+                assert!(matches!(end.status, TtsFinishStatus::Completed));
+                let cached = request == "repeat" && should_cache;
+                assert_eq!(audio.len(), if cached { 1 } else { chunks.len() });
+                for (i, event) in audio.iter().enumerate() {
+                    let TtsPlaybackEvent::Audio(audio) = event else {
+                        panic!("missing audio")
+                    };
+                    assert_eq!((audio.sentence_id, audio.sequence), (1, i as u64 + 1));
+                    assert_eq!(audio.format, provider.output_format());
+                    if cached {
+                        assert_eq!(audio.data.len(), 1_000_000);
+                        assert_eq!(audio.data[479_999], 0);
+                        assert_eq!(audio.data[480_000], 1);
+                        assert_eq!(audio.data[999_999], 2);
+                    } else {
+                        assert_eq!(audio.data.len(), chunks[i]);
+                        assert!(audio.data.iter().all(|&sample| sample == i as u8));
+                    }
+                }
+            }
+            assert_eq!(service.cache.read().await.len(), usize::from(should_cache));
+        }
     }
 
     #[tokio::test]
