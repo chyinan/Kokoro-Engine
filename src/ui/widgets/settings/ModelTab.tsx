@@ -108,6 +108,15 @@ export default function ModelTab(props: ModelTabProps) {
     const { t } = useTranslation();
     const libraryId = useId();
     const [libraryOpen, setLibraryOpen] = useState(!import.meta.env.KOKORO_HAS_HIYORI && !import.meta.env.KOKORO_HAS_DEFAULT_VRM);
+    const previousLibraryOpen = useRef(libraryOpen);
+    const openLibraryButton = useRef<HTMLButtonElement>(null);
+    const closeLibraryButton = useRef<HTMLButtonElement>(null);
+    useLayoutEffect(() => {
+        if (previousLibraryOpen.current === libraryOpen) return;
+        previousLibraryOpen.current = libraryOpen;
+        // The triggering button is removed or hidden when opening or closing the library.
+        (libraryOpen ? closeLibraryButton : openLibraryButton).current?.focus();
+    }, [libraryOpen]);
     const [vrmNotice, setVrmNotice] = useState<string | null>(null);
     const [vrmName, setVrmName] = useState<string>();
     const [liveName, setLiveName] = useState<string>();
@@ -158,7 +167,7 @@ export default function ModelTab(props: ModelTabProps) {
                     <section>
                         <div className="model-section-title">
                             <h3>{t("settings.model.preview.select")}</h3>
-                            <button type="button" className="model-library-toggle" aria-controls={libraryId}
+                            <button ref={openLibraryButton} type="button" className="model-library-toggle" aria-controls={libraryId}
                                 onClick={() => setLibraryOpen(true)}>
                                 <FolderOpen size={16} />{t("settings.model.preview.library")}
                             </button>
@@ -177,7 +186,7 @@ export default function ModelTab(props: ModelTabProps) {
             {/* Keep editors mounted while browsing the preview so draft edits and file operations survive. */}
             <section id={libraryId} hidden={!libraryOpen} className="model-library">
                 <div className="model-section-title">
-                    <button type="button" className="model-library-toggle" onClick={() => {
+                    <button ref={closeLibraryButton} type="button" className="model-library-toggle" onClick={() => {
                             setChoosingVrm(false);
                             setLibraryOpen(false);
                         }}>
