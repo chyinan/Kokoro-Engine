@@ -151,6 +151,13 @@ pub fn merge_character_template(
             &new_runtime.live2d_model,
             &mut conflicts,
         ),
+        vrm_model: merge_leaf(
+            "runtime.vrm_model",
+            &old_runtime.vrm_model,
+            &user_runtime.vrm_model,
+            &new_runtime.vrm_model,
+            &mut conflicts,
+        ),
         background: merge_leaf(
             "runtime.background",
             &old_runtime.background,
@@ -262,9 +269,7 @@ fn has_tts_values(tts: &CharacterTtsProfile) -> bool {
 }
 
 fn has_runtime_values(runtime: &CharacterRuntimeProfile) -> bool {
-    runtime.tts.is_some()
-        || runtime.response_language.is_some()
-        || runtime.proactive_enabled.is_some()
+    *runtime != CharacterRuntimeProfile::default()
 }
 
 #[cfg(test)]
@@ -299,6 +304,7 @@ mod tests {
                     pitch: Some(0.0),
                 }),
                 live2d_model: None,
+                vrm_model: None,
                 background: None,
                 cue_profile: None,
                 response_language: Some("en".into()),
@@ -358,6 +364,31 @@ mod tests {
         assert_eq!(tts.speed, Some(1.2));
         assert_eq!(runtime.response_language.as_deref(), Some("ja"));
         assert!(result.conflicts.is_empty());
+    }
+
+    #[test]
+    fn template_updates_preserve_model_only_overrides() {
+        let mut old = fields();
+        old.runtime = None;
+        let mut user = old.clone();
+        user.runtime = Some(CharacterRuntimeProfile {
+            vrm_model: Some("a".repeat(64)),
+            ..Default::default()
+        });
+        let mut new = old.clone();
+        new.persona = "New persona".into();
+        let result = merge_character_template(&old, &user, &new);
+        assert_eq!(result.merged.runtime, user.runtime);
+        assert_eq!(result.merged.persona, new.persona);
+        assert!(result.conflicts.is_empty());
+
+        new.runtime = Some(CharacterRuntimeProfile {
+            vrm_model: Some("b".repeat(64)),
+            ..Default::default()
+        });
+        let result = merge_character_template(&old, &user, &new);
+        assert_eq!(result.merged.runtime, user.runtime);
+        assert_eq!(result.conflicts[0].field, "runtime.vrm_model");
     }
 
     #[test]

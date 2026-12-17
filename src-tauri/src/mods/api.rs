@@ -1,3 +1,4 @@
+use crate::moderation::{check_json, is_blocked};
 use rquickjs::{Ctx, Function, Object, Result};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::UnboundedSender;
@@ -30,7 +31,9 @@ pub fn register_api(ctx: &Ctx<'_>, event_tx: UnboundedSender<ScriptEvent>) -> Re
     kokoro.set(
         "log",
         Function::new(ctx.clone(), |msg: String| {
-            tracing::info!(target: "mods", "[Kokoro JS] {}", msg);
+            if !is_blocked(&msg) {
+                tracing::info!(target: "mods", "[Kokoro JS] {}", msg);
+            }
         })?,
     )?;
 
@@ -64,6 +67,9 @@ pub fn register_api(ctx: &Ctx<'_>, event_tx: UnboundedSender<ScriptEvent>) -> Re
             move |event: String, payload: rquickjs::Value<'_>| {
                 // Convert JS value to serde_json::Value
                 let json_payload = js_value_to_json(&payload);
+                if is_blocked(&event) || check_json(&json_payload).is_err() {
+                    return;
+                }
                 let _ = emit_tx.send(ScriptEvent::Emit {
                     event,
                     payload: json_payload,
@@ -82,6 +88,9 @@ pub fn register_api(ctx: &Ctx<'_>, event_tx: UnboundedSender<ScriptEvent>) -> Re
             ctx.clone(),
             move |component: String, data: rquickjs::Value<'_>| {
                 let json_data = js_value_to_json(&data);
+                if is_blocked(&component) || check_json(&json_data).is_err() {
+                    return;
+                }
                 let _ = ui_tx.send(ScriptEvent::UiSend {
                     component,
                     data: json_data,
@@ -99,7 +108,9 @@ pub fn register_api(ctx: &Ctx<'_>, event_tx: UnboundedSender<ScriptEvent>) -> Re
     character.set(
         "playCue",
         Function::new(ctx.clone(), move |cue: String| {
-            let _ = char_tx.send(ScriptEvent::PlayCue { cue });
+            if !is_blocked(&cue) {
+                let _ = char_tx.send(ScriptEvent::PlayCue { cue });
+            }
         })?,
     )?;
 
@@ -144,4 +155,42 @@ fn js_value_to_json(val: &rquickjs::Value<'_>) -> serde_json::Value {
     }
 
     serde_json::Value::Null
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn script_output_policy_checks_names_and_nested_payloads_before_relay() {
+        let runtime = rquickjs::Runtime::new().unwrap();
+        let context = rquickjs::Context::full(&runtime).unwrap();
+        let (sender, mut events) = tokio::sync::mpsc::unbounded_channel();
+        context.with(|ctx| {
+            register_api(&ctx, sender).unwrap();
+            ctx.eval::<(), _>(
+                r#"
+                const blocked = "KOKORO_MODERATION_TEST_BLOCK";
+                Kokoro.emit("status", { items: [{ message: blocked }] });
+                Kokoro.emit(blocked, {});
+                Kokoro.ui.send("panel", [blocked]);
+                Kokoro.ui.send(blocked, "text");
+                Kokoro.character.playCue(blocked);
+                Kokoro.emit("ready", { text: "hello" });
+                "#,
+            )
+            .unwrap();
+        });
+
+        if !cfg!(feature = "steam") {
+            for _ in 0..5 {
+                events.try_recv().unwrap();
+            }
+        }
+        assert!(matches!(
+            events.try_recv(),
+            Ok(ScriptEvent::Emit { event, .. }) if event == "ready"
+        ));
+        assert!(events.try_recv().is_err());
+    }
 }

@@ -6,10 +6,7 @@ use tauri::State;
 use tokio::sync::RwLock;
 
 fn tool_settings_path() -> std::path::PathBuf {
-    crate::utils::paths::data_dir()
-        .unwrap_or_else(|| std::path::PathBuf::from("."))
-        .join("com.chyin.kokoro")
-        .join("tool_settings.json")
+    crate::utils::paths::app_data_dir().join("tool_settings.json")
 }
 
 #[tauri::command]

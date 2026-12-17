@@ -66,6 +66,42 @@ it("ignores a pending server discovery after switching providers", async () => {
   expect(container.querySelector("#model-list option")).toBeNull();
 });
 
+it("switches presets without sending credentials to the next provider", async () => {
+  const provider = { ...createProvider("openai", []), api_key: "old-key" };
+  await render({ active_provider: provider.id, providers: [provider] });
+  await click("DeepSeek");
+  await click("settings.api.connection_test.button");
+  const draft = vi.mocked(bridge.testLlmConnection).mock.calls[0][0];
+  expect(draft.providers[0].api_key).toBe("old-key");
+  const tested = draft.providers.find(item => item.id === draft.active_provider)!;
+  expect(tested.base_url).toBe("https://api.deepseek.com/v1");
+  expect(tested.api_key).toBeUndefined();
+  expect(tested.api_key_env).toBeUndefined();
+  expect(provider.api_key).toBe("old-key");
+});
+
+it("recovers an empty provider list and reuses a quick setup on the next visit", async () => {
+  const { onConfigChange } = await render({ active_provider: "", providers: [] });
+  await click("DeepSeek");
+  await edit('input[list="model-list"]', "personal-model");
+  await click("OpenRouter");
+  await click("DeepSeek");
+  const draft = onConfigChange.mock.lastCall?.[0];
+  expect(draft.providers).toHaveLength(2);
+  expect(draft.active_provider).toBe("deepseek");
+  expect(draft.providers[0].model).toBe("personal-model");
+});
+
+it("explains auth failures without echoing errors and clears the hint on edit", async () => {
+  vi.mocked(bridge.testLlmConnection).mockRejectedValueOnce(new Error("401 private-response"));
+  await render();
+  await click("settings.api.connection_test.button");
+  expect(container.querySelector('[role="alert"]')?.textContent).toBe("connectionHelp.auth");
+  expect(container.textContent).not.toContain("private-response");
+  await edit('input[type="url"]', "http://localhost:8484");
+  expect(container.querySelector('[role="alert"]')).toBeNull();
+});
+
 it("keeps edits made while the parent is waiting for a save to finish", async () => {
   const pending = deferred<void>();
   vi.mocked(bridge.saveLlmConfig).mockReturnValueOnce(pending.promise);

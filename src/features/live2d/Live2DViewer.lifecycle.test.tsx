@@ -107,6 +107,17 @@ describe("Live2DViewer subscription lifecycle", () => {
     });
   });
 
+  it("detaches the destroyed model while its replacement is loading", async () => {
+    const ref = createRef<Live2DViewerHandle>();
+    const { model } = queueModel();
+    await act(async () => root.render(<Live2DViewer ref={ref} modelUrl="a" />));
+    const controller = ref.current!.getController()!;
+    expect(controller.getModel()).toBe(model);
+    await act(async () => root.render(<Live2DViewer ref={ref} modelUrl="pending" />));
+    expect(model.destroy).toHaveBeenCalledOnce();
+    expect(controller.getModel()).toBeNull();
+  });
+
   it("cancels pending presses on model replacement and pointer cancellation without losing valid taps", async () => {
     vi.useFakeTimers();
     try {
@@ -253,5 +264,24 @@ describe("Live2DViewer subscription lifecycle", () => {
     await act(async () => root.render(createElement(StrictMode, null,
       createElement(Live2DViewer, { modelUrl: "test.model3.json" }))));
     expect(vi.mocked(audioPlayer.addAmplitudeListener).mock.calls.length - vi.mocked(audioPlayer.removeAmplitudeListener).mock.calls.length).toBe(1);
+  });
+
+  it("routes speech and character-scoped idle events through the mounted performer", async () => {
+    const ref = createRef<Live2DViewerHandle>();
+    vi.mocked(chatApplication.getSnapshot).mockReturnValue({ character_id: "a" } as ChatViewSnapshot);
+    await act(async () => root.render(<Live2DViewer ref={ref} modelUrl="a" />));
+    const controller = ref.current!.getController()!;
+    const mouth = vi.spyOn(controller.getLipSync(), "updateAudio");
+    const idle = vi.spyOn(controller, "playIdleBehavior");
+    const speech = vi.mocked(audioPlayer.addAmplitudeListener).mock.calls[0][0];
+    speech({ amplitude: 0.7, lowFreqEnergy: 0.6, highFreqEnergy: 0.3 });
+    expect(mouth).toHaveBeenCalledExactlyOnceWith(0.7, 0.6, 0.3);
+    const sendIdle = vi.mocked(listen).mock.calls.find(([name]) => name === "idle-behavior")![1];
+    for (const character_id of ["a", "b"]) {
+      sendIdle({ event: "idle-behavior", id: 1, payload: { character_id, behavior: { type: "stretch" } } });
+    }
+    expect(idle).toHaveBeenCalledExactlyOnceWith({ type: "stretch" });
+    await act(async () => root.render(null));
+    expect(audioPlayer.removeAmplitudeListener).toHaveBeenCalledExactlyOnceWith(speech);
   });
 });

@@ -26,6 +26,20 @@ function character(id: string, runtimeProfileJson = "{}"): CharacterRecord {
 }
 
 describe("per-character runtime overrides", () => {
+  it("keeps the Live2D choice while changing VRM and unrelated settings", () => {
+    const original = character("owner", JSON.stringify({ live2d_model: "custom/face.model3.json" }));
+    const vrmModel = "b".repeat(64);
+    const vrm = buildCharacterRuntimeOverrideUpdate({ character: original, overrides: { vrmModel }, updatedAt: 2 });
+    const edited = buildCharacterRuntimeOverrideUpdate({ character: vrm, overrides: { persona: "new" }, updatedAt: 3 });
+    expect(JSON.parse(edited.runtime_profile_json!)).toEqual({
+      live2d_model: "custom/face.model3.json", vrm_model: vrmModel,
+    });
+    const live = buildCharacterRuntimeOverrideUpdate({ character: edited, overrides: { vrmModel: null }, updatedAt: 4 });
+    expect(JSON.parse(live.runtime_profile_json!)).toEqual({
+      live2d_model: "custom/face.model3.json", vrm_model: null,
+    });
+  });
+
   it("merges safe instance settings without persisting application credentials", () => {
     const updated = buildCharacterRuntimeOverrideUpdate({
       character: character("pico", JSON.stringify({ response_language: "en" })),

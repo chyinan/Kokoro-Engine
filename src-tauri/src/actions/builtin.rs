@@ -106,7 +106,12 @@ impl ActionHandler for CaptureScreenAction {
             watcher.llm_service.as_ref(),
         )
         .await
-        .map_err(|error| ActionError(format!("Screen analysis failed: {}", error)))?;
+        .map_err(|error| match error.as_str() {
+            crate::moderation::BLOCKED
+            | crate::moderation::IMAGE_UNAVAILABLE
+            | crate::moderation::TEXT_UNAVAILABLE => ActionError(error),
+            _ => ActionError(format!("Screen analysis failed: {error}")),
+        })?;
 
         watcher
             .context
@@ -145,13 +150,13 @@ impl ActionHandler for PlayCueAction {
     }
 
     fn description(&self) -> &str {
-        "Trigger a configured Live2D cue"
+        "Trigger a configured avatar expression or motion"
     }
 
     fn parameters(&self) -> Vec<ActionParam> {
         vec![ActionParam {
             name: "cue".to_string(),
-            description: "Configured Live2D cue name for the active model".to_string(),
+            description: "Configured cue name for the active avatar".to_string(),
             required: true,
         }]
     }
@@ -349,7 +354,12 @@ impl ActionHandler for GenerateImageAction {
         let result = imagegen
             .generate(prompt.clone(), provider_id, None, window_size)
             .await
-            .map_err(|error| ActionError(format!("Image generation failed: {}", error)))?;
+            .map_err(|error| match error {
+                crate::imagegen::interface::ImageGenError::ContentBlocked(code) => {
+                    ActionError(code)
+                }
+                other => ActionError(format!("Image generation failed: {other}")),
+            })?;
 
         ctx.services.events.publish(
             true,

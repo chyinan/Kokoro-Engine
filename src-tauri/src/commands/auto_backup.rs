@@ -2,16 +2,19 @@
 
 // pattern: Imperative Shell
 
-use crate::commands::backup::{admit_backup_operation, export_data_to_path};
+use super::backup::{admit_backup_operation, write_automatic_backup};
 use crate::error::KokoroError;
+use crate::utils::paths::try_app_data_dir as app_data_dir;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
-use tauri::{AppHandle, Manager};
+use std::time::{Duration, SystemTime};
+use tauri::AppHandle;
 
 const CONFIG_FILE: &str = "auto_backup_config.json";
-static AUTO_BACKUP_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+const LAST_BACKUP_FILE: &str = "auto_backup_last.txt";
+const TIMESTAMP_FORMAT: &str = "%Y%m%d_%H%M%S";
+static AUTO_BACKUP_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct AutoBackupConfig {
@@ -39,12 +42,6 @@ impl Default for AutoBackupConfig {
     }
 }
 
-fn app_data_dir(app: &AppHandle) -> Result<PathBuf, KokoroError> {
-    app.path()
-        .app_data_dir()
-        .map_err(|e| KokoroError::Internal(format!("Failed to resolve app data dir: {}", e)))
-}
-
 fn config_path(app_data: &Path) -> PathBuf {
     app_data.join(CONFIG_FILE)
 }
@@ -61,18 +58,15 @@ fn save_config_to_disk(app_data: &Path, config: &AutoBackupConfig) -> Result<(),
 
 #[tauri::command]
 #[specta::specta]
-pub async fn get_auto_backup_config(app: AppHandle) -> Result<AutoBackupConfig, KokoroError> {
-    let app_data = app_data_dir(&app)?;
+pub async fn get_auto_backup_config() -> Result<AutoBackupConfig, KokoroError> {
+    let app_data = app_data_dir()?;
     Ok(load_config(&app_data))
 }
 
 #[tauri::command]
 #[specta::specta]
-pub async fn save_auto_backup_config(
-    app: AppHandle,
-    config: AutoBackupConfig,
-) -> Result<(), KokoroError> {
-    let app_data = app_data_dir(&app)?;
+pub async fn save_auto_backup_config(config: AutoBackupConfig) -> Result<(), KokoroError> {
+    let app_data = app_data_dir()?;
     save_config_to_disk(&app_data, &config)
 }
 
@@ -80,112 +74,247 @@ pub async fn save_auto_backup_config(
 #[specta::specta]
 pub async fn run_auto_backup_now(app: AppHandle) -> Result<String, KokoroError> {
     let _backup = admit_backup_operation(&app, "manual-auto-backup")?;
-    let app_data = app_data_dir(&app)?;
-    let config = load_config(&app_data);
-    if config.backup_dir.is_empty() {
+    let app_data = app_data_dir()?;
+    do_backup(&app_data, &load_config(&app_data)).await
+}
+
+pub async fn do_backup(app_data: &Path, config: &AutoBackupConfig) -> Result<String, KokoroError> {
+    let _guard = AUTO_BACKUP_LOCK.lock().await;
+    write_and_rotate(app_data, config).await
+}
+
+async fn write_and_rotate(
+    app_data: &Path,
+    config: &AutoBackupConfig,
+) -> Result<String, KokoroError> {
+    if config.backup_dir.trim().is_empty() {
         return Err(KokoroError::Validation(
             "Backup directory not set".to_string(),
         ));
     }
-    do_backup(&app_data, &config).await
-}
-
-pub async fn do_backup(app_data: &Path, config: &AutoBackupConfig) -> Result<String, KokoroError> {
-    let _backup_guard = AUTO_BACKUP_LOCK
-        .get_or_init(|| tokio::sync::Mutex::new(()))
-        .lock()
-        .await;
-    let dir = PathBuf::from(&config.backup_dir);
-    fs::create_dir_all(&dir).map_err(KokoroError::from)?;
-    let timestamp = chrono::Local::now().format("%Y%m%d_%H%M%S").to_string();
+    let dir = Path::new(&config.backup_dir);
+    fs::create_dir_all(dir)?;
+    let timestamp = chrono::Local::now().format(TIMESTAMP_FORMAT);
     let filename = format!("kokoro-auto-{}-{}.kokoro", timestamp, uuid::Uuid::new_v4());
-    let out_path = dir.join(&filename);
-    // Auto backup is deliberately data-only; resource inclusion is a manual export choice.
-    export_data_to_path(app_data, &out_path, None).await?;
+    let out_path = dir.join(filename);
+    write_automatic_backup(app_data, &out_path).await?;
     tracing::info!(target: "backup", "[AutoBackup] Backup saved to {}", out_path.display());
-    if config.auto_cleanup && config.keep_days > 0 {
-        cleanup_old_backups(&dir, config.keep_days);
+    if config.enabled {
+        // A JSON integer preserves the original plain Unix timestamp format.
+        crate::config::save_json_config(
+            &app_data.join(LAST_BACKUP_FILE),
+            &chrono::Utc::now().timestamp(),
+            "AUTO_BACKUP_LAST",
+        )?;
+    }
+    if config.auto_cleanup {
+        cleanup_old_backups(dir, config.keep_days, &out_path);
     }
     Ok(out_path.to_string_lossy().to_string())
 }
 
-/// 删除目录中超过 keep_days 天的 .kokoro 备份文件
-fn cleanup_old_backups(dir: &PathBuf, keep_days: u32) {
-    let cutoff = chrono::Local::now() - chrono::Duration::days(keep_days as i64);
-    let cutoff_ts = cutoff.timestamp();
-
-    let entries = match fs::read_dir(dir) {
-        Ok(e) => e,
-        Err(_) => return,
+// Older releases used the timestamp alone. The current suffix distinguishes
+// two successful backups created in the same second.
+fn is_auto_backup_name(name: &str) -> bool {
+    let Some(stem) = name
+        .strip_prefix("kokoro-auto-")
+        .and_then(|name| name.strip_suffix(".kokoro"))
+    else {
+        return false;
     };
+    let timestamp = match stem.split_once('-') {
+        Some((timestamp, id)) if id.len() == 36 && uuid::Uuid::parse_str(id).is_ok() => timestamp,
+        Some(_) => return false,
+        None => stem,
+    };
+    timestamp.len() == 15
+        && chrono::NaiveDateTime::parse_from_str(timestamp, TIMESTAMP_FORMAT).is_ok()
+}
 
+fn cleanup_old_backups(dir: &Path, keep_days: u32, current: &Path) {
+    if keep_days == 0 {
+        return;
+    }
+    // Compare elapsed durations to support even out-of-range legacy retention periods.
+    let retention = Duration::from_secs(u64::from(keep_days) * 86_400);
+    let now = SystemTime::now();
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.extension().and_then(|e| e.to_str()) != Some("kokoro") {
+        if path == current || !entry.file_name().to_str().is_some_and(is_auto_backup_name) {
             continue;
         }
-        // 只清理自动备份文件（文件名以 kokoro-auto- 开头）
-        let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        if !fname.starts_with("kokoro-auto-") {
+        let Ok(metadata) = entry.metadata() else {
+            continue;
+        };
+        let Ok(modified) = metadata.modified() else {
+            continue;
+        };
+        if !metadata.is_file()
+            || !now
+                .duration_since(modified)
+                .is_ok_and(|age| age > retention)
+        {
             continue;
         }
-        if let Ok(meta) = fs::metadata(&path) {
-            if let Ok(modified) = meta.modified() {
-                let secs = modified
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_secs() as i64)
-                    .unwrap_or(i64::MAX);
-                if secs < cutoff_ts {
-                    let _ = fs::remove_file(&path);
-                    tracing::info!(target: "backup", "[AutoBackup] Removed old backup: {}", path.display());
-                }
+        match fs::remove_file(&path) {
+            Ok(()) => tracing::info!(target: "backup", "Removed old backup: {}", path.display()),
+            Err(error) => {
+                tracing::warn!(target: "backup", %error, "Failed to remove old backup: {}", path.display())
             }
         }
     }
 }
 
+async fn run_if_due(app_data: &Path) -> Result<(), KokoroError> {
+    // Check the schedule inside the same lock as the export and timestamp.
+    let _guard = AUTO_BACKUP_LOCK.lock().await;
+    let config = load_config(app_data);
+    if !config.enabled || config.backup_dir.trim().is_empty() {
+        return Ok(());
+    }
+    let last = match fs::read_to_string(app_data.join(LAST_BACKUP_FILE)) {
+        Ok(value) => value.trim().parse::<i64>().ok(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error.into()),
+    };
+    if let Some(last) = last {
+        let elapsed = chrono::Utc::now().timestamp().saturating_sub(last);
+        let interval = i64::from(config.interval_days.max(1)) * 86_400;
+        if (0..interval).contains(&elapsed) {
+            return Ok(());
+        }
+    }
+    write_and_rotate(app_data, &config).await?;
+    Ok(())
+}
+
 /// 由 heartbeat 调用：检查是否需要执行自动备份
 pub async fn check_and_run(app_handle: &AppHandle) {
-    let app_data = match app_handle.path().app_data_dir() {
-        Ok(p) => p,
-        Err(_) => return,
-    };
-    let config = load_config(&app_data);
-    if !config.enabled || config.backup_dir.is_empty() {
-        return;
-    }
-
-    // 读取上次备份时间戳
-    let last_ts_path = app_data.join("auto_backup_last.txt");
-    let last_ts: i64 = fs::read_to_string(&last_ts_path)
-        .ok()
-        .and_then(|s| s.trim().parse().ok())
-        .unwrap_or(0);
-
-    let now_ts = chrono::Utc::now().timestamp();
-    let interval_secs = config.interval_days as i64 * 86400;
-
-    if now_ts - last_ts < interval_secs {
-        return;
-    }
-
     let Ok(_backup) = admit_backup_operation(app_handle, "scheduled-auto-backup") else {
         return;
     };
-    match do_backup(&app_data, &config).await {
-        Ok(path) => {
-            tracing::info!(target: "backup", "[AutoBackup] Auto backup completed: {}", path);
-            let _ = fs::write(&last_ts_path, now_ts.to_string());
-        }
-        Err(e) => {
-            tracing::error!(target: "backup", "[AutoBackup] Auto backup failed: {}", e);
-        }
+    let Ok(app_data) = app_data_dir() else {
+        return;
+    };
+    if let Err(error) = run_if_due(&app_data).await {
+        tracing::error!(target: "backup", %error, "Automatic backup failed");
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sqlx::{sqlite::SqliteConnectOptions, Connection, SqliteConnection};
+
+    fn scheduled_backup(root: &Path) -> (PathBuf, PathBuf) {
+        let app_data = root.join("app-data");
+        let backups = root.join("backups");
+        fs::create_dir(&backups).unwrap();
+        save_config_to_disk(
+            &app_data,
+            &AutoBackupConfig {
+                enabled: true,
+                backup_dir: backups.to_string_lossy().into_owned(),
+                interval_days: 0,
+                auto_cleanup: true,
+                keep_days: 1,
+            },
+        )
+        .unwrap();
+        (app_data, backups)
+    }
+
+    fn expired_file(directory: &Path, name: &str) -> PathBuf {
+        let path = directory.join(name);
+        fs::write(&path, b"previous backup").unwrap();
+        filetime::set_file_mtime(&path, filetime::FileTime::from_unix_time(1, 0)).unwrap();
+        path
+    }
+
+    #[tokio::test]
+    async fn missing_or_unusable_database_preserves_history_and_schedule() {
+        let temp = tempfile::tempdir().unwrap();
+        let (app_data, backups) = scheduled_backup(temp.path());
+        let previous = expired_file(&backups, "kokoro-auto-20240101_120000.kokoro");
+        let marker = app_data.join(LAST_BACKUP_FILE);
+        fs::write(&marker, "1").unwrap();
+        let database = app_data.join("kokoro.db");
+        for data in [None, Some(b"".as_slice()), Some(b"broken".as_slice())] {
+            if let Some(bytes) = data {
+                fs::write(&database, bytes).unwrap();
+            }
+            assert!(run_if_due(&app_data).await.is_err());
+            assert_eq!(fs::read(&previous).unwrap(), b"previous backup");
+            assert_eq!(fs::read_to_string(&marker).unwrap(), "1");
+            assert_eq!(fs::read_dir(&backups).unwrap().count(), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn concurrent_heartbeats_write_once_and_explicit_backups_get_distinct_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let (app_data, backups) = scheduled_backup(temp.path());
+        let previous = expired_file(&backups, "kokoro-auto-20240101_120000.kokoro");
+        let mut db = SqliteConnection::connect_with(
+            &SqliteConnectOptions::new()
+                .filename(app_data.join("kokoro.db"))
+                .create_if_missing(true),
+        )
+        .await
+        .unwrap();
+        sqlx::raw_sql(include_str!("../../migrations/0001_initial_schema.sql"))
+            .execute(&mut db)
+            .await
+            .unwrap();
+        db.close().await.unwrap();
+        fs::write(app_data.join(LAST_BACKUP_FILE), i64::MIN.to_string()).unwrap();
+        tokio::try_join!(run_if_due(&app_data), run_if_due(&app_data)).unwrap();
+        assert!(!previous.exists());
+        assert_eq!(fs::read_dir(&backups).unwrap().count(), 1);
+        let timestamp = fs::read_to_string(app_data.join(LAST_BACKUP_FILE)).unwrap();
+        assert!(timestamp.parse::<i64>().unwrap() > 0);
+
+        let config = load_config(&app_data);
+        let (first, second) =
+            tokio::try_join!(do_backup(&app_data, &config), do_backup(&app_data, &config)).unwrap();
+        assert_ne!(first, second);
+        run_if_due(&app_data).await.unwrap();
+        assert_eq!(fs::read_dir(&backups).unwrap().count(), 3);
+        for entry in fs::read_dir(&backups).unwrap() {
+            let path = entry.unwrap().path();
+            assert!(is_auto_backup_name(
+                path.file_name().unwrap().to_str().unwrap()
+            ));
+            let mut archive = zip::ZipArchive::new(fs::File::open(path).unwrap()).unwrap();
+            assert!(archive.by_name("kokoro.db").unwrap().size() > 0);
+        }
+    }
+
+    #[test]
+    fn retention_recognizes_generated_names_and_handles_extreme_legacy_values() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let current = expired_file(dir, "kokoro-auto-20240101_120000.kokoro");
+        let generated = expired_file(
+            dir,
+            &format!(
+                "kokoro-auto-20240102_120000-{}.kokoro",
+                uuid::Uuid::new_v4()
+            ),
+        );
+        let personal = expired_file(dir, "kokoro-auto-personal.kokoro");
+        let renamed = expired_file(dir, "kokoro-auto-20240102_120000-keep.kokoro");
+        for days in [0, u32::MAX, 1_000_000] {
+            cleanup_old_backups(dir, days, &current);
+            assert!(generated.exists());
+        }
+        cleanup_old_backups(dir, 1, &current);
+        assert!(!generated.exists());
+        assert!(current.exists() && personal.exists() && renamed.exists());
+    }
 
     #[test]
     fn auto_backup_config_recovers_the_saved_schedule_after_an_interrupted_write() {

@@ -346,111 +346,6 @@ fn drop_mic_stream(
     Ok(())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::stt::SttConfig;
-    use std::future::{poll_fn, Future};
-    use std::task::Poll;
-    use tokio::sync::oneshot;
-
-    #[tokio::test]
-    async fn interrupt_cannot_start_while_an_unannounced_chat_owns_execution() {
-        let state = AIOrchestrator::new("sqlite::memory:").await.unwrap();
-        let stt = SttService::init_from_config(&SttConfig {
-            auto_send: true,
-            ..SttConfig::default()
-        })
-        .await;
-        let pet_turn = state.try_acquire_chat_turn("pet-before-ack").await.unwrap();
-        let started = tokio::task::spawn_blocking(move || {
-            start_interrupt(&state, &stt, || panic!("microphone must not start"))
-        })
-        .await
-        .unwrap()
-        .unwrap();
-        assert!(!started);
-        drop(pet_turn);
-    }
-
-    #[tokio::test]
-    async fn interrupt_rechecks_stt_settings_after_device_preparation() {
-        let state = Arc::new(AIOrchestrator::new("sqlite::memory:").await.unwrap());
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("stt_config.json");
-        let enabled = SttConfig {
-            auto_send: true,
-            ..SttConfig::default()
-        };
-        let stt = SttService::init_from_config(&enabled).await;
-        let mut providers_off = enabled.clone();
-        for provider in &mut providers_off.providers {
-            provider.enabled = false;
-        }
-
-        for disabled in [
-            SttConfig {
-                auto_send: false,
-                ..enabled.clone()
-            },
-            providers_off,
-        ] {
-            stt.save_and_reload(&path, enabled.clone()).await.unwrap();
-            let (preparing, preparation_started) = oneshot::channel();
-            let (finish_setup, prepared) = mpsc::sync_channel(1);
-            let mic_state = state.clone();
-            let mic_stt = stt.clone();
-            let mic = tokio::task::spawn_blocking(move || {
-                assert!(mic_stt.with_interrupt_enabled(|| Ok(true)).unwrap());
-                preparing.send(()).unwrap();
-                prepared.recv_timeout(Duration::from_secs(5)).unwrap();
-                start_interrupt(&mic_state, &mic_stt, || {
-                    panic!("settings now forbid capture")
-                })
-            });
-            preparation_started.await.unwrap();
-            stt.save_and_reload(&path, disabled).await.unwrap();
-            finish_setup.send(()).unwrap();
-            assert!(!mic.await.unwrap().unwrap());
-        }
-    }
-
-    #[tokio::test]
-    async fn pet_chat_arriving_during_mic_start_waits_and_is_admitted() {
-        let state = Arc::new(AIOrchestrator::new("sqlite::memory:").await.unwrap());
-        let stt = SttService::init_from_config(&SttConfig {
-            auto_send: true,
-            ..SttConfig::default()
-        })
-        .await;
-        let (playing, play_started) = oneshot::channel();
-        let (finish_play, played) = mpsc::sync_channel(1);
-        let mic_state = state.clone();
-        let mic = tokio::task::spawn_blocking(move || {
-            start_interrupt(&mic_state, &stt, || {
-                playing.send(()).unwrap();
-                played.recv_timeout(Duration::from_secs(5)).unwrap();
-                Ok(())
-            })
-        });
-        play_started.await.unwrap();
-        assert!(!state.is_chat_busy());
-        let mut pet_turn = std::pin::pin!(state.try_acquire_chat_turn("pet-during-mic-start"));
-        poll_fn(|cx| {
-            assert!(pet_turn.as_mut().poll(cx).is_pending());
-            Poll::Ready(())
-        })
-        .await;
-        finish_play.send(()).unwrap();
-        assert!(mic.await.unwrap().unwrap());
-        let guard = pet_turn.await.unwrap();
-        assert_eq!(
-            guard.context().unwrap().client_request_id,
-            "pet-during-mic-start"
-        );
-    }
-}
-
 fn build_native_input_stream(
     app: &AppHandle,
     auto_stop_on_silence: bool,
@@ -709,11 +604,7 @@ fn ensure_silero_vad_model(stop: &CancellationToken) -> Result<std::path::PathBu
     if stop.is_cancelled() {
         return Err("Silero VAD model setup was cancelled".into());
     }
-    let app_data_dir = crate::utils::paths::data_dir()
-        .unwrap_or_else(|| std::path::PathBuf::from("."))
-        .join("com.chyin.kokoro")
-        .join("stt")
-        .join("vad");
+    let app_data_dir = crate::utils::paths::app_data_dir().join("stt").join("vad");
     fs::create_dir_all(&app_data_dir).map_err(|err| err.to_string())?;
     let model_path = app_data_dir.join(SILERO_VAD_MODEL_NAME);
     if model_path.is_file() {
@@ -823,4 +714,109 @@ fn resample_mono_chunk(
     }
 
     output
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::stt::SttConfig;
+    use std::future::{poll_fn, Future};
+    use std::task::Poll;
+    use tokio::sync::oneshot;
+
+    #[tokio::test]
+    async fn interrupt_cannot_start_while_an_unannounced_chat_owns_execution() {
+        let state = AIOrchestrator::new("sqlite::memory:").await.unwrap();
+        let stt = SttService::init_from_config(&SttConfig {
+            auto_send: true,
+            ..SttConfig::default()
+        })
+        .await;
+        let pet_turn = state.try_acquire_chat_turn("pet-before-ack").await.unwrap();
+        let started = tokio::task::spawn_blocking(move || {
+            start_interrupt(&state, &stt, || panic!("microphone must not start"))
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(!started);
+        drop(pet_turn);
+    }
+
+    #[tokio::test]
+    async fn interrupt_rechecks_stt_settings_after_device_preparation() {
+        let state = Arc::new(AIOrchestrator::new("sqlite::memory:").await.unwrap());
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("stt_config.json");
+        let enabled = SttConfig {
+            auto_send: true,
+            ..SttConfig::default()
+        };
+        let stt = SttService::init_from_config(&enabled).await;
+        let mut providers_off = enabled.clone();
+        for provider in &mut providers_off.providers {
+            provider.enabled = false;
+        }
+
+        for disabled in [
+            SttConfig {
+                auto_send: false,
+                ..enabled.clone()
+            },
+            providers_off,
+        ] {
+            stt.save_and_reload(&path, enabled.clone()).await.unwrap();
+            let (preparing, preparation_started) = oneshot::channel();
+            let (finish_setup, prepared) = mpsc::sync_channel(1);
+            let mic_state = state.clone();
+            let mic_stt = stt.clone();
+            let mic = tokio::task::spawn_blocking(move || {
+                assert!(mic_stt.with_interrupt_enabled(|| Ok(true)).unwrap());
+                preparing.send(()).unwrap();
+                prepared.recv_timeout(Duration::from_secs(5)).unwrap();
+                start_interrupt(&mic_state, &mic_stt, || {
+                    panic!("settings now forbid capture")
+                })
+            });
+            preparation_started.await.unwrap();
+            stt.save_and_reload(&path, disabled).await.unwrap();
+            finish_setup.send(()).unwrap();
+            assert!(!mic.await.unwrap().unwrap());
+        }
+    }
+
+    #[tokio::test]
+    async fn pet_chat_arriving_during_mic_start_waits_and_is_admitted() {
+        let state = Arc::new(AIOrchestrator::new("sqlite::memory:").await.unwrap());
+        let stt = SttService::init_from_config(&SttConfig {
+            auto_send: true,
+            ..SttConfig::default()
+        })
+        .await;
+        let (playing, play_started) = oneshot::channel();
+        let (finish_play, played) = mpsc::sync_channel(1);
+        let mic_state = state.clone();
+        let mic = tokio::task::spawn_blocking(move || {
+            start_interrupt(&mic_state, &stt, || {
+                playing.send(()).unwrap();
+                played.recv_timeout(Duration::from_secs(5)).unwrap();
+                Ok(())
+            })
+        });
+        play_started.await.unwrap();
+        assert!(!state.is_chat_busy());
+        let mut pet_turn = std::pin::pin!(state.try_acquire_chat_turn("pet-during-mic-start"));
+        poll_fn(|cx| {
+            assert!(pet_turn.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+        finish_play.send(()).unwrap();
+        assert!(mic.await.unwrap().unwrap());
+        let guard = pet_turn.await.unwrap();
+        assert_eq!(
+            guard.context().unwrap().client_request_id,
+            "pet-during-mic-start"
+        );
+    }
 }

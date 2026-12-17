@@ -555,14 +555,14 @@ impl OpenAIProvider {
         &self,
         request: serde_json::Value,
     ) -> Result<reqwest::Response, String> {
-        let response = self
-            .http_client
-            .post(format!("{}/chat/completions", self.base_url))
-            .bearer_auth(&self.api_key)
-            .json(&request)
-            .send()
-            .await
-            .map_err(|error| format!("Failed to call OpenAI-compatible chat API: {}", error))?;
+        let response = send_chat_request(|| {
+            self.http_client
+                .post(format!("{}/chat/completions", self.base_url))
+                .bearer_auth(&self.api_key)
+                .json(&request)
+        })
+        .await
+        .map_err(|error| format!("Failed to call OpenAI-compatible chat API: {}", error))?;
 
         if response.status().is_success() {
             return Ok(response);
@@ -791,6 +791,20 @@ impl LlmProvider for OpenAIProvider {
     }
 }
 
+// Only retry connection establishment. A read failure may already have a
+// billable response or tool effects, so leave it to explicit regeneration.
+pub(super) async fn send_chat_request(
+    build: impl Fn() -> reqwest::RequestBuilder,
+) -> reqwest::Result<reqwest::Response> {
+    match build().send().await {
+        Err(error) if error.is_connect() && !error.is_timeout() => {
+            tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+            build().send().await
+        }
+        result => result,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -811,6 +825,24 @@ mod tests {
             normalize_openai_base_url(" https://proxy.test/custom/responses/ "),
             "https://proxy.test/custom"
         );
+    }
+
+    #[tokio::test]
+    async fn retries_refused_connection_only_once() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let attempts = AtomicUsize::new(0);
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let address = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        let result = super::send_chat_request(|| {
+            attempts.fetch_add(1, Ordering::Relaxed);
+            client.post(format!("http://{address}"))
+        })
+        .await;
+        assert!(result.unwrap_err().is_connect());
+        assert_eq!(attempts.load(Ordering::Relaxed), 2);
     }
 
     #[tokio::test]

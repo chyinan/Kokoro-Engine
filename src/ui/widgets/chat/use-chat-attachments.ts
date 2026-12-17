@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { useTranslation } from "react-i18next";
 import { APP_SETTING_KEYS, readBooleanSetting, readJsonSetting } from "@/lib/app-settings";
 import { uploadVisionImage } from "@/lib/kokoro-bridge";
+import { moderationMessage } from "@/lib/moderation";
 import type { CharacterImageDraftContext, UseCharacterChatDraftResult } from "./use-character-draft";
 
 function cameraSetting() {
@@ -67,7 +68,7 @@ export function useChatAttachments(activeCharacterId: string, draft: UseCharacte
             fail(t("chat.errors.image_upload_cancelled", "图片上传已取消"));
           }
         } catch (err) {
-          fail(err instanceof Error ? err.message : t("chat.errors.upload_failed"));
+          fail(moderationMessage(err, t) ?? (err instanceof Error ? err.message : t("chat.errors.upload_failed")));
         }
       }
     } finally {

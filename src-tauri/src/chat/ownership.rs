@@ -110,6 +110,8 @@ type ConversationStates = HashMap<(String, String), OwnerState<ConversationProgr
 
 #[derive(Default)]
 pub(crate) struct RuntimeOwners {
+    /// Orders file-backed preference writes and their in-memory updates across WebViews.
+    pub settings_write: tokio::sync::Mutex<()>,
     /// Covers only final memory SQL work and deletion/toggle commits, never
     /// embedding or model requests.
     pub memory_commit: Arc<tokio::sync::RwLock<()>>,

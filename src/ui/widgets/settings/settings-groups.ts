@@ -1,5 +1,10 @@
 // pattern: Functional Core
 
+import { distribution } from "@/lib/distribution";
+
+const privacyTabs = distribution.channel === "steam" ? ["privacy"] as const : [];
+const jailbreakTabs = distribution.allowJailbreak ? ["jailbreak"] as const : [];
+
 export const SETTINGS_TAB_IDS = [
     "api",
     "persona",
@@ -13,7 +18,8 @@ export const SETTINGS_TAB_IDS = [
     "vision",
     "mcp",
     "bot",
-    "jailbreak",
+    ...privacyTabs,
+    ...jailbreakTabs,
     "backup",
     "pet",
     "about",
@@ -41,7 +47,7 @@ export const SETTINGS_GROUPS: Readonly<Record<SettingsGroupId, SettingsGroup>> =
     },
     advanced: {
         id: "advanced",
-        tabs: ["vision", "memory", "mcp", "mods", "bot", "api", "jailbreak", "pet", "backup", "about"],
+        tabs: [...privacyTabs, "vision", "memory", "mcp", "mods", "bot", "api", ...jailbreakTabs, "pet", "backup", "about"],
     },
 };
 

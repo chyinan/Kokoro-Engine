@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { AlertTriangle, CheckCircle2, ExternalLink, Github, Loader2, RefreshCw, Send, Tag } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { clsx } from "clsx";
+import { distribution } from "@/lib/distribution";
 import { getEngineInfo } from "../../../lib/kokoro-bridge";
 import { sectionHeadingClasses } from "../../styles/settings-primitives";
 import logoUrl from "../../../../src-tauri/icons/128x128@2x.png";
@@ -10,8 +11,10 @@ const GITHUB_REPO_URL = "https://github.com/chyinan/Kokoro-Engine";
 const GITHUB_RELEASES_URL = `${GITHUB_REPO_URL}/releases`;
 const GITHUB_LATEST_RELEASE_API = "https://api.github.com/repos/chyinan/Kokoro-Engine/releases/latest";
 const TELEGRAM_URL = "https://t.me/+U39dgiUspCo2NDNh";
+const LIVE2D_SAMPLE_TERMS_URL = "https://www.live2d.com/en/learn/sample/model-terms/";
+const VROID_SAMPLE_TERMS_URL = "https://vroid.pixiv.help/hc/ja/articles/4402394424089-AvatarSample-A-Z";
 
-type UpdateStatus = "idle" | "checking" | "latest" | "available" | "unknown" | "error";
+type UpdateRequestStatus = "idle" | "checking" | "ready" | "error";
 
 interface GithubRelease {
     tag_name: string;
@@ -57,7 +60,7 @@ function stringifyError(error: unknown): string {
     return String(error);
 }
 
-async function openExternalUrl(url: string): Promise<void> {
+export async function openExternalUrl(url: string): Promise<void> {
     try {
         const { openUrl } = await import("@tauri-apps/plugin-opener");
         await openUrl(url);
@@ -66,21 +69,14 @@ async function openExternalUrl(url: string): Promise<void> {
     }
 }
 
-export default function AboutTab() {
+function CommunityUpdates({ currentVersion }: { currentVersion: string }) {
     const { t, i18n } = useTranslation();
-    const [currentVersion, setCurrentVersion] = useState("");
     const [release, setRelease] = useState<GithubRelease | null>(null);
-    const [status, setStatus] = useState<UpdateStatus>("idle");
+    const [requestStatus, setRequestStatus] = useState<UpdateRequestStatus>("idle");
     const [error, setError] = useState<string | null>(null);
 
-    useEffect(() => {
-        getEngineInfo()
-            .then(info => setCurrentVersion(info.version))
-            .catch(() => setCurrentVersion(""));
-    }, []);
-
     const handleCheckUpdates = async () => {
-        setStatus("checking");
+        setRequestStatus("checking");
         setError(null);
         setRelease(null);
 
@@ -101,15 +97,18 @@ export default function AboutTab() {
             }
 
             setRelease(latest);
-            const comparison = currentVersion ? compareVersions(latest.tag_name, currentVersion) : null;
-            setStatus(comparison === null ? "unknown" : comparison > 0 ? "available" : "latest");
+            setRequestStatus("ready");
         } catch (e) {
             setError(stringifyError(e));
-            setStatus("error");
+            setRequestStatus("error");
         }
     };
 
-    const versionLabel = currentVersion || t("settings.about.version_unknown");
+    // The installed version and the release can arrive in either order.
+    const comparison = release && currentVersion ? compareVersions(release.tag_name, currentVersion) : null;
+    const status = requestStatus === "ready"
+        ? comparison === null ? "unknown" : comparison > 0 ? "available" : "latest"
+        : requestStatus;
     const releaseVersion = release?.tag_name ?? "";
     const releaseDate = release?.published_at
         ? new Date(release.published_at).toLocaleDateString(i18n.resolvedLanguage || i18n.language, {
@@ -118,6 +117,89 @@ export default function AboutTab() {
             day: "numeric",
         })
         : null;
+
+    return (
+        <>
+            <p className="mb-4 text-xs leading-relaxed text-[var(--color-text-muted)]">
+                {t("settings.about.updates_desc")}
+            </p>
+
+            <div className="flex flex-wrap items-center gap-3">
+                <button
+                    type="button"
+                    onClick={handleCheckUpdates}
+                    disabled={status === "checking"}
+                    className={clsx(
+                        "inline-flex items-center gap-2 rounded-md px-4 py-2 text-sm font-heading font-semibold tracking-wider uppercase transition-colors",
+                        "bg-[var(--color-accent)] text-black hover:bg-white",
+                        status === "checking" && "cursor-wait opacity-70"
+                    )}
+                >
+                    {status === "checking" ? (
+                        <Loader2 size={15} strokeWidth={1.5} className="animate-spin" />
+                    ) : (
+                        <RefreshCw size={15} strokeWidth={1.5} />
+                    )}
+                    <span className="leading-none translate-y-[2px]">
+                        {status === "checking" ? t("settings.about.checking") : t("settings.about.check_updates")}
+                    </span>
+                </button>
+
+                <button
+                    type="button"
+                    onClick={() => void openExternalUrl(release?.html_url ?? GITHUB_RELEASES_URL)}
+                    className="inline-flex items-center gap-2 rounded-md border border-[var(--color-border)] px-4 py-2 text-sm text-[var(--color-text-secondary)] transition-colors hover:border-[var(--color-accent)] hover:text-[var(--color-accent)]"
+                >
+                    <ExternalLink size={15} strokeWidth={1.5} />
+                    {t("settings.about.open_releases")}
+                </button>
+            </div>
+
+            {status === "latest" && release && (
+                <div className="mt-4 flex items-start gap-2 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-200">
+                    <CheckCircle2 size={15} strokeWidth={1.5} className="mt-0.5 shrink-0" />
+                    <div>
+                        <div>{t("settings.about.latest", { version: releaseVersion })}</div>
+                        {releaseDate && <div className="mt-1 opacity-80">{t("settings.about.published", { date: releaseDate })}</div>}
+                    </div>
+                </div>
+            )}
+
+            {(status === "available" || status === "unknown") && release && (
+                <div className="mt-4 flex items-start gap-2 rounded-md border border-[var(--color-accent)]/40 bg-[var(--color-accent)]/10 px-3 py-2 text-xs text-[var(--color-text-primary)]">
+                    <Tag size={15} strokeWidth={1.5} className="mt-0.5 shrink-0 text-[var(--color-accent)]" />
+                    <div>
+                        <div>
+                            {status === "available"
+                                ? t("settings.about.available", { version: releaseVersion })
+                                : t("settings.about.latest_release", { version: releaseVersion })}
+                        </div>
+                        {releaseDate && <div className="mt-1 text-[var(--color-text-muted)]">{t("settings.about.published", { date: releaseDate })}</div>}
+                    </div>
+                </div>
+            )}
+
+            {status === "error" && (
+                <div className="mt-4 flex items-start gap-2 rounded-md border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-200">
+                    <AlertTriangle size={15} strokeWidth={1.5} className="mt-0.5 shrink-0" />
+                    <div>{t("settings.about.error", { error })}</div>
+                </div>
+            )}
+        </>
+    );
+}
+
+export default function AboutTab() {
+    const { t } = useTranslation();
+    const [currentVersion, setCurrentVersion] = useState("");
+
+    useEffect(() => {
+        getEngineInfo()
+            .then(info => setCurrentVersion(info.version))
+            .catch(() => setCurrentVersion(""));
+    }, []);
+
+    const versionLabel = currentVersion || t("settings.about.version_unknown");
 
     return (
         <div className="space-y-5">
@@ -182,71 +264,44 @@ export default function AboutTab() {
                     <Tag size={16} strokeWidth={1.5} className="text-[var(--color-accent)]" />
                     <div className={sectionHeadingClasses}>{t("settings.about.updates_title")}</div>
                 </div>
-                <p className="mb-4 text-xs leading-relaxed text-[var(--color-text-muted)]">
-                    {t("settings.about.updates_desc")}
+                {distribution.channel === "steam" ? (
+                    <p className="text-xs leading-relaxed text-[var(--color-text-muted)]">
+                        {t("settings.about.steam_updates")}
+                    </p>
+                ) : (
+                    <CommunityUpdates currentVersion={currentVersion} />
+                )}
+            </div>
+
+            {distribution.restrictExplicitContent && (
+                <p className="text-xs leading-relaxed text-[var(--color-text-muted)]">
+                    {t("settings.about.steam_moderation")}
                 </p>
-
-                <div className="flex flex-wrap items-center gap-3">
-                    <button
-                        type="button"
-                        onClick={handleCheckUpdates}
-                        disabled={status === "checking"}
-                        className={clsx(
-                            "inline-flex items-center gap-2 rounded-md px-4 py-2 text-sm font-heading font-semibold tracking-wider uppercase transition-colors",
-                            "bg-[var(--color-accent)] text-black hover:bg-white",
-                            status === "checking" && "cursor-wait opacity-70"
-                        )}
-                    >
-                        {status === "checking" ? (
-                            <Loader2 size={15} strokeWidth={1.5} className="animate-spin" />
-                        ) : (
-                            <RefreshCw size={15} strokeWidth={1.5} />
-                        )}
-                        <span className="leading-none translate-y-[2px]">
-                            {status === "checking" ? t("settings.about.checking") : t("settings.about.check_updates")}
-                        </span>
-                    </button>
-
-                    <button
-                        type="button"
-                        onClick={() => void openExternalUrl(release?.html_url ?? GITHUB_RELEASES_URL)}
-                        className="inline-flex items-center gap-2 rounded-md border border-[var(--color-border)] px-4 py-2 text-sm text-[var(--color-text-secondary)] transition-colors hover:border-[var(--color-accent)] hover:text-[var(--color-accent)]"
-                    >
-                        <ExternalLink size={15} strokeWidth={1.5} />
-                        {t("settings.about.open_releases")}
-                    </button>
-                </div>
-
-                {status === "latest" && release && (
-                    <div className="mt-4 flex items-start gap-2 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-200">
-                        <CheckCircle2 size={15} strokeWidth={1.5} className="mt-0.5 shrink-0" />
-                        <div>
-                            <div>{t("settings.about.latest", { version: releaseVersion })}</div>
-                            {releaseDate && <div className="mt-1 opacity-80">{t("settings.about.published", { date: releaseDate })}</div>}
-                        </div>
-                    </div>
-                )}
-
-                {(status === "available" || status === "unknown") && release && (
-                    <div className="mt-4 flex items-start gap-2 rounded-md border border-[var(--color-accent)]/40 bg-[var(--color-accent)]/10 px-3 py-2 text-xs text-[var(--color-text-primary)]">
-                        <Tag size={15} strokeWidth={1.5} className="mt-0.5 shrink-0 text-[var(--color-accent)]" />
-                        <div>
-                            <div>
-                                {status === "available"
-                                    ? t("settings.about.available", { version: releaseVersion })
-                                    : t("settings.about.latest_release", { version: releaseVersion })}
-                            </div>
-                            {releaseDate && <div className="mt-1 text-[var(--color-text-muted)]">{t("settings.about.published", { date: releaseDate })}</div>}
-                        </div>
-                    </div>
-                )}
-
-                {status === "error" && (
-                    <div className="mt-4 flex items-start gap-2 rounded-md border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-200">
-                        <AlertTriangle size={15} strokeWidth={1.5} className="mt-0.5 shrink-0" />
-                        <div>{t("settings.about.error", { error })}</div>
-                    </div>
-                )}
+            )}
+            <div className="space-y-1 text-xs leading-relaxed text-[var(--color-text-muted)]">
+                <p>Hiyori Momose © Live2D Inc.</p>
+                <p>{t("settings.about.model_credits")}</p>
+                <p>{t("settings.about.sample_notice")}</p>
+                <button
+                    type="button"
+                    onClick={() => void openExternalUrl(LIVE2D_SAMPLE_TERMS_URL)}
+                    className="inline-flex items-center gap-1 text-[var(--color-accent)] hover:underline"
+                >
+                    {t("settings.about.sample_terms")}
+                    <ExternalLink size={12} strokeWidth={1.5} />
+                </button>
+            </div>
+            <div className="space-y-1 text-xs leading-relaxed text-[var(--color-text-muted)]">
+                <p>AvatarSample_A · Kokoro</p>
+                <p>{t("settings.about.vrm_credits")}</p>
+                <button
+                    type="button"
+                    onClick={() => void openExternalUrl(VROID_SAMPLE_TERMS_URL)}
+                    className="inline-flex items-center gap-1 text-[var(--color-accent)] hover:underline"
+                >
+                    {t("settings.about.vrm_terms")}
+                    <ExternalLink size={12} strokeWidth={1.5} />
+                </button>
             </div>
         </div>
     );

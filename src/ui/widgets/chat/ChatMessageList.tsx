@@ -1,6 +1,7 @@
 import { memo, useCallback, useDeferredValue, useMemo, useState, type RefObject } from "react";
 import { AnimatePresence, motion, useIsPresent } from "framer-motion";
 import { useTranslation } from "react-i18next";
+import { moderationMessage } from "@/lib/moderation";
 import { APP_SETTING_KEYS, readJsonSetting } from "@/lib/app-settings";
 import { chatApplication, type ChatMessageTarget } from "@/lib/chat/application";
 import { projectMessages, isActiveTurn, chatEventMatchesView } from "@/lib/chat/projection";
@@ -110,7 +111,7 @@ const ChatMessageRow = memo(function ChatMessageRow({
       message={message.failureScope ? {
         ...message,
         announceError: announceFailure,
-        text: message.persistenceFailure ? t("chat.persistence_failed") : message.text,
+        text: message.persistenceFailure ? t("chat.persistence_failed") : moderationMessage(message.text, t) ?? message.text,
       } : message}
       index={globalIndex}
       isStreaming={isStreaming}

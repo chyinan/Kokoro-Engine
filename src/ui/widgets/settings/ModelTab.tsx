@@ -6,6 +6,9 @@ import { motion, AnimatePresence } from "framer-motion";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { labelClasses } from "../../styles/settings-primitives";
 import { Select } from "@/components/ui/select";
+import { distribution } from "@/lib/distribution";
+import { DEFAULT_VRM_MODEL_ID } from "@/lib/generated/ipc";
+import VrmModelPicker, { type VrmMutation } from "./VrmModelPicker";
 import {
     importLive2dZip,
     importLive2dFolder,
@@ -20,7 +23,8 @@ import {
     BUILTIN_LIVE2D_MODEL_PATH,
 } from "../../../lib/kokoro-bridge";
 import type { Live2dCueBinding, Live2dModelInfo, Live2dModelProfile } from "../../../lib/kokoro-bridge";
-import type { Live2DDisplayMode } from "../../../features/live2d/Live2DViewer";
+import type { AvatarDisplayMode } from "@/features/avatar/AvatarStage";
+import type { VrmQuality } from "@/features/vrm/vrm-quality";
 
 const INTERACTION_GESTURES = [
     { value: "tap" },
@@ -47,6 +51,21 @@ const INTERACTION_AREAS = [
 
 const PRESET_INTERACTION_AREA_VALUES = INTERACTION_AREAS.map((area) => area.value);
 
+const emptyCueDraft = { key: null as string | null, name: "", expression: "", motionGroup: "" };
+const emptyInteractionDraft = { key: null as string | null, gesture: "tap", area: "face", cue: "" };
+
+// Closing the panel can unmount this editor before its full-profile write completes.
+const pendingProfileWrites = new Map<string, Promise<Live2dModelProfile>>();
+
+function finishDraft<T extends { key: string | null }>(submitted: T, savedKey: string, empty: T) {
+    return (current: T): T => {
+        if (current === submitted) return empty;
+        // A further edit of the renamed entry must target its new key.
+        if (submitted.key && current.key === submitted.key) return { ...current, key: savedKey };
+        return current;
+    };
+}
+
 export function sanitizeSemanticCueMap(input: Record<string, string>): Record<string, string> {
     return Object.fromEntries(
         Object.entries(input).filter(([key]) => key.startsWith("interaction:")),
@@ -64,322 +83,120 @@ const parseInteractionSemanticKey = (key: string) => {
 };
 
 export interface ModelTabProps {
-    displayMode: Live2DDisplayMode;
-    onDisplayModeChange: (mode: Live2DDisplayMode) => void;
+    displayMode: AvatarDisplayMode;
+    onDisplayModeChange: (mode: AvatarDisplayMode) => void;
     customModelPath: string | null;
     onCustomModelPathChange: (path: string | null) => void;
+    vrmModel?: string | null;
+    vrmQuality?: VrmQuality;
+    onVrmQualityChange?: (quality: VrmQuality) => void;
+    savedVrmModel?: string | null;
+    onVrmModelChange?: (id: string | null) => void;
+    onVrmMutationChange?: (operation: VrmMutation | null) => void;
+    vrmDeletePending?: boolean;
+    settingsWritePending?: boolean;
     gazeTracking?: boolean;
     onGazeTrackingChange?: (enabled: boolean) => void;
     renderFps: number;
     onRenderFpsChange: (fps: number) => void;
 }
 
-export default function ModelTab({
+export default function ModelTab(props: ModelTabProps) {
+    const { vrmModel = null, onVrmModelChange, onVrmMutationChange, vrmQuality, onVrmQualityChange } = props;
+    const { t } = useTranslation();
+    const lastVrm = useRef<string | null>(null);
+    const [choosingVrm, setChoosingVrm] = useState(false);
+    const showVrm = choosingVrm || vrmModel !== null || !import.meta.env.KOKORO_HAS_HIYORI;
+
+    const switchModelType = (vrm: boolean) => {
+        if (vrm === showVrm) return;
+        if (vrm && !lastVrm.current && !import.meta.env.KOKORO_HAS_DEFAULT_VRM) {
+            setChoosingVrm(true);
+            return;
+        }
+        setChoosingVrm(false);
+        if (!vrm) lastVrm.current = vrmModel;
+        // The built-in ID is available even before an asynchronous library scan finishes.
+        onVrmModelChange?.(vrm ? lastVrm.current ?? DEFAULT_VRM_MODEL_ID : null);
+    };
+
+    return (
+        <div className="space-y-5">
+            {onVrmModelChange && import.meta.env.KOKORO_HAS_HIYORI && (
+                <div role="group" aria-label={t("settings.model.type")}
+                    className="grid grid-cols-2 gap-1 rounded-lg border border-[var(--color-border)] bg-black/10 p-1">
+                    {(["Live2D", "VRM"] as const).map(format => {
+                        const active = showVrm === (format === "VRM");
+                        return (
+                            <button key={format} type="button" aria-pressed={active}
+                                disabled={props.vrmDeletePending}
+                                onClick={() => switchModelType(format === "VRM")}
+                                className={clsx(
+                                    "rounded-md py-2 text-sm font-medium transition-colors",
+                                    active ? "bg-[var(--color-accent-subtle)] text-[var(--color-accent)]"
+                                        : "text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)]"
+                                )}>
+                                {format}
+                            </button>
+                        );
+                    })}
+                </div>
+            )}
+            {showVrm && onVrmModelChange && (
+                <VrmModelPicker
+                    selectedId={vrmModel ?? DEFAULT_VRM_MODEL_ID}
+                    onSelect={id => {
+                        setChoosingVrm(false);
+                        onVrmModelChange(id ?? props.savedVrmModel ?? (import.meta.env.KOKORO_HAS_DEFAULT_VRM ? DEFAULT_VRM_MODEL_ID : null));
+                    }}
+                    onMutationChange={onVrmMutationChange}
+                    deleteDisabled={props.settingsWritePending}
+                />
+            )}
+            {showVrm && vrmQuality && onVrmQualityChange && (
+                <fieldset>
+                    <legend className={labelClasses}>{t("settings.model.vrm_quality.label")}</legend>
+                    <div className="grid grid-cols-3 gap-2">
+                        {(["eco", "standard", "high"] as const).map(quality => (
+                            <button
+                                type="button"
+                                key={quality}
+                                data-vrm-quality-option={quality}
+                                aria-pressed={vrmQuality === quality}
+                                onClick={() => onVrmQualityChange(quality)}
+                                className={clsx(
+                                    "rounded-lg border px-2 py-2 text-sm font-medium transition-colors",
+                                    vrmQuality === quality
+                                        ? "border-[var(--color-accent)]/40 bg-[var(--color-accent-subtle)] text-[var(--color-accent)]"
+                                        : "border-[var(--color-border)] text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)]"
+                                )}
+                            >
+                                {t(`settings.model.vrm_quality.${quality}`)}
+                            </button>
+                        ))}
+                    </div>
+                    <p className="mt-2 text-xs text-[var(--color-text-muted)]" aria-live="polite">
+                        {t(`settings.model.vrm_quality.${vrmQuality}_desc`)}
+                    </p>
+                </fieldset>
+            )}
+            <ModelDisplayControls {...props} />
+            {!showVrm && <Live2DModelEditor {...props} />}
+        </div>
+    );
+}
+
+function ModelDisplayControls({
     displayMode, onDisplayModeChange,
-    customModelPath, onCustomModelPathChange,
     gazeTracking = true, onGazeTrackingChange,
     renderFps, onRenderFpsChange,
 }: ModelTabProps) {
     const { t } = useTranslation();
-    const interactionGestureLabel = (value: string) => t(`settings.model.mapping.gestures.${value === "*" ? "any" : value}`);
-    const interactionAreaLabel = (value: string) => {
-        const key = value === "*" ? "any" : value;
-        const translated = t(`settings.model.mapping.areas.${key}`);
-        return translated === `settings.model.mapping.areas.${key}` ? value : translated;
-    };
-    const [isImporting, setIsImporting] = useState(false);
-    const exportInFlight = useRef(false);
-    const [isExporting, setIsExporting] = useState(false);
-    const [exportFeedback, setExportFeedback] = useState<
-        { name: string; error?: string } | null
-    >(null);
-    const [models, setModels] = useState<Live2dModelInfo[]>([]);
-    const [isLoadingModels, setIsLoadingModels] = useState(false);
-    const listRevision = useRef(0);
-    const selectedPath = useRef(customModelPath);
-    useLayoutEffect(() => {
-        selectedPath.current = customModelPath;
-        return () => { selectedPath.current = null; };
-    }, [customModelPath]);
-    const [showBuiltin, setShowBuiltin] = useState(
-        () => localStorage.getItem("modelTab.showBuiltin") !== "false"
-    );
-    const [modelProfile, setModelProfile] = useState<Live2dModelProfile | null>(null);
-    const [isProfileLoading, setIsProfileLoading] = useState(false);
-    const [editingCueKey, setEditingCueKey] = useState<string | null>(null);
-    const [draftCue, setDraftCue] = useState("");
-    const [draftExpression, setDraftExpression] = useState("");
-    const [draftMotionGroup, setDraftMotionGroup] = useState("");
-    const [excludedPromptCue, setExcludedPromptCue] = useState("");
-    const [interactionGesture, setInteractionGesture] = useState<(typeof INTERACTION_GESTURES)[number]["value"]>("tap");
-    const [interactionArea, setInteractionArea] = useState("face");
-    const [interactionCue, setInteractionCue] = useState("");
-    const [editingInteractionKey, setEditingInteractionKey] = useState<string | null>(null);
-    const effectiveModelPath = customModelPath ?? BUILTIN_LIVE2D_MODEL_PATH;
-    const profileRevision = useRef(0);
-
-    // Fetch available models on mount
-    useEffect(() => {
-        fetchModels();
-    }, []);
-
-    // Clear the editor before paint. A path check alone cannot distinguish A → B → A.
-    useLayoutEffect(() => {
-        const revision = profileRevision.current;
-        setModelProfile(null);
-        resetCueDraft();
-        resetInteractionDraft();
-        setExcludedPromptCue("");
-        setIsProfileLoading(true);
-        getLive2dModelProfile(effectiveModelPath)
-            .then(async (profile) => {
-                if (revision !== profileRevision.current) return;
-                const original = profile.semantic_cue_map ?? {};
-                const sanitized = sanitizeSemanticCueMap(original);
-                const result = Object.keys(sanitized).length === Object.keys(original).length
-                    ? profile
-                    : await saveLive2dModelProfile({ ...profile, semantic_cue_map: sanitized });
-                if (revision === profileRevision.current) setModelProfile(result);
-            })
-            .catch((error) => {
-                console.error("Failed to load Live2D profile:", error);
-            })
-            .finally(() => {
-                if (revision === profileRevision.current) setIsProfileLoading(false);
-            });
-        return () => { profileRevision.current++; };
-    }, [effectiveModelPath]);
-
-    const fetchModels = async () => {
-        // Imports and edits may start a new scan while a manual refresh is pending.
-        const revision = ++listRevision.current;
-        setIsLoadingModels(true);
-        try {
-            const list = await listLive2dModels();
-            if (revision === listRevision.current) setModels(list);
-        } catch (e) {
-            console.error("Failed to list Live2D models:", e);
-        } finally {
-            if (revision === listRevision.current) setIsLoadingModels(false);
-        }
-    };
-
-    const handleImportModel = async () => {
-        try {
-            const selected = await open({
-                multiple: false,
-                filters: [
-                    { name: 'Live2D Package (zip)', extensions: ['zip'] },
-                    { name: 'Live2D Model', extensions: ['model3.json'] },
-                ]
-            });
-
-            if (selected && typeof selected === 'string') {
-                if (selected.toLowerCase().endsWith('.zip')) {
-                    setIsImporting(true);
-                    try {
-                        const modelPath = await importLive2dZip(selected);
-                        onCustomModelPathChange(modelPath);
-                        // Refresh model list after import
-                        await fetchModels();
-                    } catch (e) {
-                        console.error("Failed to import Live2D zip:", e);
-                    } finally {
-                        setIsImporting(false);
-                    }
-                } else {
-                    // .model3.json selected — copy the folder into app data
-                    setIsImporting(true);
-                    try {
-                        const modelPath = await importLive2dFolder(selected);
-                        onCustomModelPathChange(modelPath);
-                        await fetchModels();
-                    } catch (e) {
-                        console.error("Failed to import Live2D folder:", e);
-                    } finally {
-                        setIsImporting(false);
-                    }
-                }
-            }
-        } catch (err) {
-            console.error("Failed to open file dialog:", err);
-        }
-    };
-
-    const handleDeleteModel = async (modelName: string, modelPath: string) => {
-        try {
-            await deleteLive2dModel(modelName);
-            // If we deleted the currently active model, switch to default
-            if (selectedPath.current === modelPath) {
-                onCustomModelPathChange(null);
-            }
-            // Refresh list
-            await fetchModels();
-        } catch (e) {
-            console.error("Failed to delete model:", e);
-        }
-    };
-
-    const handleRenameModel = async (model: Live2dModelInfo) => {
-        const nextName = window.prompt(t("settings.model.rename.prompt"), model.name);
-        if (!nextName || nextName.trim() === model.name) return;
-        try {
-            const nextPath = await renameLive2dModel(model.path, nextName);
-            if (selectedPath.current === model.path) {
-                onCustomModelPathChange(nextPath);
-            }
-            await fetchModels();
-        } catch (e) {
-            console.error("Failed to rename model:", e);
-        }
-    };
-
-    const selectedImportedModel = models.find((model) => model.path === customModelPath) ?? null;
-
-    const handleExportModel = async () => {
-        if (!selectedImportedModel || exportInFlight.current) return;
-        const { path, name } = selectedImportedModel;
-        exportInFlight.current = true;
-        setIsExporting(true);
-        setExportFeedback(null);
-        try {
-            const filePath = await save({
-                defaultPath: `${name}.zip`,
-                filters: [{ name: "Live2D Package", extensions: ["zip"] }],
-            });
-            if (!filePath) return;
-
-            await exportLive2dModel(path, filePath);
-            setExportFeedback({ name });
-        } catch (error) {
-            setExportFeedback({ name, error: getKokoroErrorMessage(error) });
-        } finally {
-            exportInFlight.current = false;
-            setIsExporting(false);
-        }
-    };
-
-    const isSelected = (path: string | null) => {
-        return customModelPath === path;
-    };
-
-    const resetCueDraft = () => {
-        setEditingCueKey(null);
-        setDraftCue("");
-        setDraftExpression("");
-        setDraftMotionGroup("");
-    };
-
-    const resetInteractionDraft = () => {
-        setEditingInteractionKey(null);
-        setInteractionGesture("tap");
-        setInteractionArea("face");
-        setInteractionCue("");
-    };
-
-
-    const persistProfile = async (profile: Live2dModelProfile, finishEdit?: () => void) => {
-        const revision = profileRevision.current;
-        try {
-            const saved = await saveLive2dModelProfile(profile);
-            if (revision === profileRevision.current) setModelProfile(saved);
-        } catch (error) {
-            console.error("Failed to save Live2D profile:", error);
-        }
-        if (revision === profileRevision.current) finishEdit?.();
-    };
-
-    const handleSaveCue = async () => {
-        const cue = draftCue.trim();
-        if (!cue || !modelProfile) return;
-        if (!draftExpression && !draftMotionGroup) return;
-
-        const nextCueMap = {
-            ...modelProfile.cue_map,
-            [cue]: {
-                expression: draftExpression || null,
-                motion_group: draftMotionGroup || null,
-                exclude_from_prompt: modelProfile.cue_map[editingCueKey ?? cue]?.exclude_from_prompt ?? false,
-            },
-        };
-
-        if (editingCueKey && editingCueKey !== cue) {
-            delete nextCueMap[editingCueKey];
-        }
-
-        await persistProfile({ ...modelProfile, cue_map: nextCueMap }, resetCueDraft);
-    };
-
-    const handleEditCue = (cue: string, binding: Live2dCueBinding) => {
-        setEditingCueKey(cue);
-        setDraftCue(cue);
-        setDraftExpression(binding.expression ?? "");
-        setDraftMotionGroup(binding.motion_group ?? "");
-    };
-
-    const handleDeleteCue = async (cue: string) => {
-        if (!modelProfile) return;
-        const nextCueMap = { ...modelProfile.cue_map };
-        delete nextCueMap[cue];
-        await persistProfile({ ...modelProfile, cue_map: nextCueMap }, draftCue.trim() === cue ? resetCueDraft : undefined);
-    };
-
-    const handleToggleCuePrompt = async (cue: string, excluded: boolean) => {
-        if (!modelProfile) return;
-        const binding = modelProfile.cue_map[cue];
-        if (!binding) return;
-        const cueMap = {
-            ...modelProfile.cue_map,
-            [cue]: { ...binding, exclude_from_prompt: excluded },
-        };
-        await persistProfile({ ...modelProfile, cue_map: cueMap }, () => {
-            if (excluded) setExcludedPromptCue("");
-        });
-    };
-
-    const handlePreviewCue = async (cue: string) => {
-        const trimmed = cue.trim();
-        if (!trimmed) return;
-        try {
-            await playCue(trimmed);
-        } catch (error) {
-            console.error("Failed to preview cue:", error);
-        }
-    };
-
-    const handleSaveInteractionMapping = async () => {
-        if (!modelProfile) return;
-        const cue = interactionCue.trim();
-        if (!cue) return;
-
-        const key = buildInteractionSemanticKey(interactionGesture, interactionArea);
-        const nextMap = { ...modelProfile.semantic_cue_map, [key]: cue };
-        if (editingInteractionKey && editingInteractionKey !== key) {
-            delete nextMap[editingInteractionKey];
-        }
-        await persistProfile({ ...modelProfile, semantic_cue_map: nextMap }, resetInteractionDraft);
-    };
-
-    const handleEditInteractionMapping = (key: string, cue: string) => {
-        setEditingInteractionKey(key);
-        const { gesture, area } = parseInteractionSemanticKey(key);
-        setInteractionGesture((INTERACTION_GESTURES.some((item) => item.value === gesture) ? gesture : "tap") as (typeof INTERACTION_GESTURES)[number]["value"]);
-        setInteractionArea(area);
-        setInteractionCue(cue);
-    };
-
-    const handleDeleteInteractionMapping = async (key: string) => {
-        if (!modelProfile) return;
-        const nextMap = { ...modelProfile.semantic_cue_map };
-        delete nextMap[key];
-        await persistProfile({ ...modelProfile, semantic_cue_map: nextMap });
-    };
-
     const displayModes = [
-        { mode: "full" as Live2DDisplayMode, label: t("settings.model.display_mode.full"), desc: t("settings.model.display_mode.full_desc") },
-        { mode: "upper-thigh" as Live2DDisplayMode, label: t("settings.model.display_mode.upper_thigh"), desc: t("settings.model.display_mode.upper_thigh_desc") },
-        { mode: "upper" as Live2DDisplayMode, label: t("settings.model.display_mode.upper"), desc: t("settings.model.display_mode.upper_desc") },
-    ];
+        { mode: "full", label: t("settings.model.display_mode.full"), desc: t("settings.model.display_mode.full_desc") },
+        { mode: "upper-thigh", label: t("settings.model.display_mode.upper_thigh"), desc: t("settings.model.display_mode.upper_thigh_desc") },
+        { mode: "upper", label: t("settings.model.display_mode.upper"), desc: t("settings.model.display_mode.upper_desc") },
+    ] as const;
 
     const renderFpsPreset = renderFps === 30 || renderFps === 60 || renderFps === 0
         ? String(renderFps)
@@ -398,28 +215,6 @@ export default function ModelTab({
         const parsed = Number.parseInt(value, 10);
         onRenderFpsChange(Number.isFinite(parsed) && parsed > 0 ? parsed : 1);
     };
-
-    const interactionEntries = modelProfile
-        ? Object.entries(modelProfile.semantic_cue_map).filter(([key]) => key.startsWith("interaction:"))
-        : [];
-    const availableCueNames = modelProfile
-        ? Object.keys(modelProfile.cue_map).sort((a, b) => a.localeCompare(b))
-        : [];
-    const interactionAreaOptions = Array.from(new Set([
-        ...PRESET_INTERACTION_AREA_VALUES,
-        ...(modelProfile?.available_hit_areas ?? []).map((area) => area.toLowerCase()),
-        interactionArea,
-        ...interactionEntries.map(([key]) => parseInteractionSemanticKey(key).area.toLowerCase()),
-    ]));
-    const excludedPromptCueNames = modelProfile
-        ? Object.entries(modelProfile.cue_map)
-            .filter(([, binding]) => binding.exclude_from_prompt)
-            .map(([cue]) => cue)
-            .sort((a, b) => a.localeCompare(b))
-        : [];
-    const includablePromptCueNames = modelProfile
-        ? availableCueNames.filter((cue) => !modelProfile.cue_map[cue]?.exclude_from_prompt)
-        : [];
 
     return (
         <div className="space-y-5">
@@ -509,9 +304,327 @@ export default function ModelTab({
                     )}
                 </div>
             </div>
+        </div>
+    );
+}
 
+function Live2DModelEditor({ customModelPath, onCustomModelPathChange }: ModelTabProps) {
+    const { t } = useTranslation();
+    const interactionGestureLabel = (value: string) => t(`settings.model.mapping.gestures.${value === "*" ? "any" : value}`);
+    const interactionAreaLabel = (value: string) => {
+        const key = value === "*" ? "any" : value;
+        const translated = t(`settings.model.mapping.areas.${key}`);
+        return translated === `settings.model.mapping.areas.${key}` ? value : translated;
+    };
+    const [isImporting, setIsImporting] = useState(false);
+    const exportInFlight = useRef(false);
+    const [isExporting, setIsExporting] = useState(false);
+    const [exportFeedback, setExportFeedback] = useState<
+        { name: string; error?: string } | null
+    >(null);
+    const [models, setModels] = useState<Live2dModelInfo[]>([]);
+    const [isLoadingModels, setIsLoadingModels] = useState(false);
+    const listRevision = useRef(0);
+    const selectedPath = useRef(customModelPath);
+    useLayoutEffect(() => {
+        selectedPath.current = customModelPath;
+        return () => { selectedPath.current = null; };
+    }, [customModelPath]);
+    const [showBuiltin, setShowBuiltin] = useState(
+        () => localStorage.getItem("modelTab.showBuiltin") !== "false"
+    );
+    const [modelProfile, setModelProfile] = useState<Live2dModelProfile | null>(null);
+    const [isProfileLoading, setIsProfileLoading] = useState(false);
+    const [isProfileSaving, setIsProfileSaving] = useState(false);
+    const [profileSaveError, setProfileSaveError] = useState<string | null>(null);
+    const [cueDraft, setCueDraft] = useState(emptyCueDraft);
+    const [excludedPromptCue, setExcludedPromptCue] = useState("");
+    const [interactionDraft, setInteractionDraft] = useState(emptyInteractionDraft);
+    const effectiveModelPath = distribution.allowCustomLive2d && customModelPath
+        ? customModelPath
+        : BUILTIN_LIVE2D_MODEL_PATH;
+    const profileRevision = useRef(0);
+
+    // Fetch available models on mount
+    useEffect(() => {
+        if (distribution.allowCustomLive2d) void fetchModels();
+    }, []);
+
+    const persistProfile = async (profile: Live2dModelProfile, finishEdit?: () => void) => {
+        if (pendingProfileWrites.has(effectiveModelPath)) return;
+        const revision = profileRevision.current;
+        setProfileSaveError(null);
+        setIsProfileSaving(true);
+        try {
+            const write = saveLive2dModelProfile(profile);
+            pendingProfileWrites.set(effectiveModelPath, write);
+            const saved = await write;
+            if (revision !== profileRevision.current) return;
+            setModelProfile(saved);
+            finishEdit?.();
+        } catch (error) {
+            if (revision === profileRevision.current) setProfileSaveError(getKokoroErrorMessage(error));
+        } finally {
+            pendingProfileWrites.delete(effectiveModelPath);
+            if (revision === profileRevision.current) setIsProfileSaving(false);
+        }
+    };
+
+    // Clear the editor before paint. A path check alone cannot distinguish A → B → A.
+    useLayoutEffect(() => {
+        const revision = profileRevision.current;
+        setModelProfile(null);
+        setProfileSaveError(null);
+        setIsProfileSaving(false);
+        setCueDraft(emptyCueDraft);
+        setInteractionDraft(emptyInteractionDraft);
+        setExcludedPromptCue("");
+        setIsProfileLoading(true);
+        const loadProfile = async () => {
+            // Reread the committed file even when an earlier write failed.
+            const pending = pendingProfileWrites.get(effectiveModelPath);
+            if (pending) await pending.catch(() => {});
+            if (revision !== profileRevision.current) return;
+            const profile = await getLive2dModelProfile(effectiveModelPath);
+            if (revision !== profileRevision.current) return;
+            const original = profile.semantic_cue_map ?? {};
+            const sanitized = sanitizeSemanticCueMap(original);
+            const cleaned = { ...profile, semantic_cue_map: sanitized };
+            setModelProfile(cleaned);
+            if (Object.keys(sanitized).length !== Object.keys(original).length) await persistProfile(cleaned);
+        };
+        void loadProfile()
+            .catch((error) => {
+                console.error("Failed to load Live2D profile:", error);
+            })
+            .finally(() => {
+                if (revision === profileRevision.current) setIsProfileLoading(false);
+            });
+        return () => { profileRevision.current++; };
+    }, [effectiveModelPath]);
+
+    const fetchModels = async () => {
+        // Imports and edits may start a new scan while a manual refresh is pending.
+        const revision = ++listRevision.current;
+        setIsLoadingModels(true);
+        try {
+            const list = await listLive2dModels();
+            if (revision === listRevision.current) setModels(list);
+        } catch (e) {
+            console.error("Failed to list Live2D models:", e);
+        } finally {
+            if (revision === listRevision.current) setIsLoadingModels(false);
+        }
+    };
+
+    const handleImportModel = async () => {
+        const revision = profileRevision.current;
+        setIsImporting(true);
+        try {
+            const selected = await open({
+                multiple: false,
+                filters: [
+                    { name: 'Live2D Package (zip)', extensions: ['zip'] },
+                    { name: 'Live2D Model', extensions: ['model3.json'] },
+                ]
+            });
+            if (!selected || revision !== profileRevision.current) return;
+            const importModel = selected.toLowerCase().endsWith(".zip") ? importLive2dZip : importLive2dFolder;
+            const modelPath = await importModel(selected);
+            // A character or renderer change invalidates the old editor.
+            if (revision === profileRevision.current) onCustomModelPathChange(modelPath);
+            await fetchModels();
+        } catch (error) {
+            console.error("Failed to import Live2D model:", error);
+        } finally {
+            setIsImporting(false);
+        }
+    };
+
+    const handleDeleteModel = async (modelName: string, modelPath: string) => {
+        try {
+            await deleteLive2dModel(modelName);
+            // If we deleted the currently active model, switch to default
+            if (selectedPath.current === modelPath) {
+                onCustomModelPathChange(null);
+            }
+            // Refresh list
+            await fetchModels();
+        } catch (e) {
+            console.error("Failed to delete model:", e);
+        }
+    };
+
+    const handleRenameModel = async (model: Live2dModelInfo) => {
+        const nextName = window.prompt(t("settings.model.rename.prompt"), model.name);
+        if (!nextName || nextName.trim() === model.name) return;
+        try {
+            const nextPath = await renameLive2dModel(model.path, nextName);
+            if (selectedPath.current === model.path) {
+                onCustomModelPathChange(nextPath);
+            }
+            await fetchModels();
+        } catch (e) {
+            console.error("Failed to rename model:", e);
+        }
+    };
+
+    const selectedImportedModel = models.find((model) => model.path === customModelPath) ?? null;
+
+    const handleExportModel = async () => {
+        if (!selectedImportedModel || exportInFlight.current) return;
+        const { path, name } = selectedImportedModel;
+        exportInFlight.current = true;
+        setIsExporting(true);
+        setExportFeedback(null);
+        try {
+            const filePath = await save({
+                defaultPath: `${name}.zip`,
+                filters: [{ name: "Live2D Package", extensions: ["zip"] }],
+            });
+            if (!filePath) return;
+
+            await exportLive2dModel(path, filePath);
+            setExportFeedback({ name });
+        } catch (error) {
+            setExportFeedback({ name, error: getKokoroErrorMessage(error) });
+        } finally {
+            exportInFlight.current = false;
+            setIsExporting(false);
+        }
+    };
+
+    const isSelected = (path: string | null) => {
+        return effectiveModelPath === (path ?? BUILTIN_LIVE2D_MODEL_PATH);
+    };
+
+    const handleSaveCue = async () => {
+        const cue = cueDraft.name.trim();
+        if (!cue || !modelProfile) return;
+        if (!cueDraft.expression && !cueDraft.motionGroup) return;
+
+        const nextCueMap = {
+            ...modelProfile.cue_map,
+            [cue]: {
+                expression: cueDraft.expression || null,
+                motion_group: cueDraft.motionGroup || null,
+                exclude_from_prompt: modelProfile.cue_map[cueDraft.key ?? cue]?.exclude_from_prompt ?? false,
+            },
+        };
+
+        const renamedCue = cueDraft.key && cueDraft.key !== cue ? cueDraft.key : null;
+        const nextProfile = { ...modelProfile, cue_map: nextCueMap };
+        if (renamedCue) {
+            delete nextCueMap[renamedCue];
+            // Model interaction bindings refer to the cue name, not its motion.
+            nextProfile.semantic_cue_map = Object.fromEntries(
+                Object.entries(modelProfile.semantic_cue_map).map(([key, target]) => [
+                    key, key.startsWith("interaction:") && target === renamedCue ? cue : target,
+                ]),
+            );
+        }
+
+        await persistProfile(nextProfile, () => {
+            setCueDraft(finishDraft(cueDraft, cue, emptyCueDraft));
+            if (renamedCue) {
+                setInteractionDraft(current => current.cue === renamedCue ? { ...current, cue } : current);
+                setExcludedPromptCue(current => current === renamedCue ? cue : current);
+            }
+        });
+    };
+
+    const handleEditCue = (cue: string, binding: Live2dCueBinding) => {
+        setCueDraft({ key: cue, name: cue, expression: binding.expression ?? "", motionGroup: binding.motion_group ?? "" });
+    };
+
+    const handleDeleteCue = async (cue: string) => {
+        if (!modelProfile) return;
+        const nextCueMap = { ...modelProfile.cue_map };
+        delete nextCueMap[cue];
+        await persistProfile({ ...modelProfile, cue_map: nextCueMap }, () => {
+            setCueDraft(current => current === cueDraft && current.name.trim() === cue ? emptyCueDraft : current);
+        });
+    };
+
+    const handleToggleCuePrompt = async (cue: string, excluded: boolean) => {
+        if (!modelProfile) return;
+        const binding = modelProfile.cue_map[cue];
+        if (!binding) return;
+        const cueMap = {
+            ...modelProfile.cue_map,
+            [cue]: { ...binding, exclude_from_prompt: excluded },
+        };
+        await persistProfile({ ...modelProfile, cue_map: cueMap }, () => {
+            if (excluded) setExcludedPromptCue(current => current === cue ? "" : current);
+        });
+    };
+
+    const handlePreviewCue = async (cue: string) => {
+        const trimmed = cue.trim();
+        if (!trimmed) return;
+        try {
+            await playCue(trimmed);
+        } catch (error) {
+            console.error("Failed to preview cue:", error);
+        }
+    };
+
+    const handleSaveInteractionMapping = async () => {
+        if (!modelProfile) return;
+        const cue = interactionDraft.cue.trim();
+        if (!cue) return;
+
+        const key = buildInteractionSemanticKey(interactionDraft.gesture, interactionDraft.area);
+        const nextMap = { ...modelProfile.semantic_cue_map, [key]: cue };
+        if (interactionDraft.key && interactionDraft.key !== key) {
+            delete nextMap[interactionDraft.key];
+        }
+        await persistProfile({ ...modelProfile, semantic_cue_map: nextMap }, () => {
+            setInteractionDraft(finishDraft(interactionDraft, key, emptyInteractionDraft));
+        });
+    };
+
+    const handleEditInteractionMapping = (key: string, cue: string) => {
+        const { gesture, area } = parseInteractionSemanticKey(key);
+        setInteractionDraft({
+            key, area, cue,
+            gesture: INTERACTION_GESTURES.some(item => item.value === gesture) ? gesture : "tap",
+        });
+    };
+
+    const handleDeleteInteractionMapping = async (key: string) => {
+        if (!modelProfile) return;
+        const nextMap = { ...modelProfile.semantic_cue_map };
+        delete nextMap[key];
+        await persistProfile({ ...modelProfile, semantic_cue_map: nextMap });
+    };
+
+    const interactionEntries = modelProfile
+        ? Object.entries(modelProfile.semantic_cue_map).filter(([key]) => key.startsWith("interaction:"))
+        : [];
+    const availableCueNames = modelProfile
+        ? Object.keys(modelProfile.cue_map).sort((a, b) => a.localeCompare(b))
+        : [];
+    const interactionAreaOptions = Array.from(new Set([
+        ...PRESET_INTERACTION_AREA_VALUES,
+        ...(modelProfile?.available_hit_areas ?? []).map((area) => area.toLowerCase()),
+        interactionDraft.area,
+        ...interactionEntries.map(([key]) => parseInteractionSemanticKey(key).area.toLowerCase()),
+    ]));
+    const excludedPromptCueNames = modelProfile
+        ? Object.entries(modelProfile.cue_map)
+            .filter(([, binding]) => binding.exclude_from_prompt)
+            .map(([cue]) => cue)
+            .sort((a, b) => a.localeCompare(b))
+        : [];
+    const includablePromptCueNames = modelProfile
+        ? availableCueNames.filter((cue) => !modelProfile.cue_map[cue]?.exclude_from_prompt)
+        : [];
+
+    return (
+        <div className="space-y-5">
             {/* Model List Section */}
-            <div>
+            {distribution.allowCustomLive2d && <div>
                 <div className="flex items-center justify-between mb-2">
                     <label className={labelClasses}>{t("settings.model.list.label")}</label>
                     <motion.button
@@ -699,7 +812,7 @@ export default function ModelTab({
                             : t("settings.model.export.error", { name: exportFeedback.name, error: exportFeedback.error })}
                     </p>
                 )}
-            </div>
+            </div>}
 
             <div className="space-y-3 rounded-xl border border-[var(--color-border)] bg-black/10 p-4">
                 <div>
@@ -713,6 +826,12 @@ export default function ModelTab({
                     <p className="text-sm text-[var(--color-text-muted)]">{t("settings.model.mapping.loading_profile")}</p>
                 )}
 
+                {profileSaveError !== null && (
+                    <p role="alert" className="break-words text-sm text-red-400">
+                        {t("settings.model.mapping.save_error", { error: profileSaveError })}
+                    </p>
+                )}
+
                 {!isProfileLoading && !modelProfile && (
                     <p className="text-sm text-[var(--color-text-muted)]">
                         {t("settings.model.mapping.select_model")}
@@ -723,22 +842,22 @@ export default function ModelTab({
                     <>
                         <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
                             <input
-                                value={draftCue}
-                                onChange={(e) => setDraftCue(e.target.value)}
+                                value={cueDraft.name}
+                                onChange={(e) => setCueDraft({ ...cueDraft, name: e.target.value })}
                                 placeholder={t("settings.model.mapping.placeholders.cue_name")}
                                 className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-surface-soft)] px-3 py-2 text-sm text-[var(--color-text-primary)] outline-none"
                             />
                             <Select
-                                value={draftExpression}
-                                onChange={setDraftExpression}
+                                value={cueDraft.expression}
+                                onChange={expression => setCueDraft({ ...cueDraft, expression })}
                                 options={[
                                     { value: "", label: t("settings.model.mapping.options.no_expression") },
                                     ...modelProfile.available_expressions.map((expression) => ({ value: expression, label: expression })),
                                 ]}
                             />
                             <Select
-                                value={draftMotionGroup}
-                                onChange={setDraftMotionGroup}
+                                value={cueDraft.motionGroup}
+                                onChange={motionGroup => setCueDraft({ ...cueDraft, motionGroup })}
                                 options={[
                                     { value: "", label: t("settings.model.mapping.options.no_motion_group") },
                                     ...Object.entries(modelProfile.available_motion_groups).map(([group, count]) => ({ value: group, label: `${group} (${count})` })),
@@ -749,13 +868,13 @@ export default function ModelTab({
                         <div className="flex items-center gap-2">
                             <button
                                 onClick={handleSaveCue}
-                                disabled={!draftCue.trim() || (!draftExpression && !draftMotionGroup)}
+                                disabled={isProfileSaving || !cueDraft.name.trim() || (!cueDraft.expression && !cueDraft.motionGroup)}
                                 className="rounded-lg bg-[var(--color-accent)] px-3 py-2 text-sm font-medium text-white disabled:cursor-not-allowed disabled:opacity-50"
                             >
                                 {t("settings.model.mapping.actions.save_cue")}
                             </button>
                             <button
-                                onClick={resetCueDraft}
+                                onClick={() => setCueDraft(emptyCueDraft)}
                                 className="rounded-lg border border-[var(--color-border)] px-3 py-2 text-sm text-[var(--color-text-secondary)]"
                             >
                                 {t("settings.model.mapping.actions.clear")}
@@ -837,7 +956,8 @@ export default function ModelTab({
                                         </button>
                                         <button
                                             onClick={() => handleDeleteCue(cue)}
-                                            className="rounded-md border border-red-500/40 px-2 py-1 text-xs text-red-300"
+                                            disabled={isProfileSaving}
+                                            className="rounded-md border border-red-500/40 px-2 py-1 text-xs text-red-300 disabled:opacity-50"
                                         >
                                             {t("common.actions.delete")}
                                         </button>
@@ -873,7 +993,7 @@ export default function ModelTab({
                                         if (!cue) return;
                                         await handleToggleCuePrompt(cue, true);
                                     }}
-                                    disabled={!excludedPromptCue.trim()}
+                                    disabled={isProfileSaving || !excludedPromptCue.trim()}
                                     className="rounded-lg border border-[var(--color-border)] px-3 py-2 text-sm text-[var(--color-text-secondary)] disabled:cursor-not-allowed disabled:opacity-50"
                                 >
                                     {t("settings.model.mapping.actions.exclude_from_prompt")}
@@ -894,7 +1014,8 @@ export default function ModelTab({
                                         <span className="font-mono text-sm text-[var(--color-text-primary)]">{cue}</span>
                                         <button
                                             onClick={() => handleToggleCuePrompt(cue, false)}
-                                            className="rounded-md border border-[var(--color-border)] px-2 py-1 text-xs text-[var(--color-text-secondary)]"
+                                            disabled={isProfileSaving}
+                                            className="rounded-md border border-[var(--color-border)] px-2 py-1 text-xs text-[var(--color-text-secondary)] disabled:opacity-50"
                                         >
                                             {t("settings.model.mapping.actions.include_in_prompt")}
                                         </button>
@@ -915,18 +1036,18 @@ export default function ModelTab({
 
                             <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
                                 <Select
-                                    value={interactionGesture}
-                                    onChange={(v) => setInteractionGesture(v as (typeof INTERACTION_GESTURES)[number]["value"])}
+                                    value={interactionDraft.gesture}
+                                    onChange={gesture => setInteractionDraft({ ...interactionDraft, gesture })}
                                     options={INTERACTION_GESTURES.map((gesture) => ({ value: gesture.value, label: interactionGestureLabel(gesture.value) }))}
                                 />
                                 <Select
-                                    value={interactionArea}
-                                    onChange={setInteractionArea}
+                                    value={interactionDraft.area}
+                                    onChange={area => setInteractionDraft({ ...interactionDraft, area })}
                                     options={interactionAreaOptions.map((area) => ({ value: area, label: interactionAreaLabel(area) }))}
                                 />
                                 <Select
-                                    value={interactionCue}
-                                    onChange={setInteractionCue}
+                                    value={interactionDraft.cue}
+                                    onChange={cue => setInteractionDraft({ ...interactionDraft, cue })}
                                     options={[
                                         { value: "", label: t("settings.model.mapping.options.select_cue") },
                                         ...availableCueNames.map((cue) => ({ value: cue, label: cue })),
@@ -937,13 +1058,13 @@ export default function ModelTab({
                             <div className="flex items-center gap-2">
                                 <button
                                     onClick={handleSaveInteractionMapping}
-                                    disabled={!interactionCue.trim()}
+                                    disabled={isProfileSaving || !interactionDraft.cue.trim()}
                                     className="rounded-lg bg-[var(--color-accent)] px-3 py-2 text-sm font-medium text-white disabled:cursor-not-allowed disabled:opacity-50"
                                 >
                                     {t("settings.model.mapping.actions.save_interaction")}
                                 </button>
                                 <button
-                                    onClick={resetInteractionDraft}
+                                    onClick={() => setInteractionDraft(emptyInteractionDraft)}
                                     className="rounded-lg border border-[var(--color-border)] px-3 py-2 text-sm text-[var(--color-text-secondary)]"
                                 >
                                     {t("settings.model.mapping.actions.clear")}
@@ -975,7 +1096,8 @@ export default function ModelTab({
                                             </button>
                                             <button
                                                 onClick={() => handleDeleteInteractionMapping(key)}
-                                                className="rounded-md border border-red-500/40 px-2 py-1 text-xs text-red-300"
+                                                disabled={isProfileSaving}
+                                                className="rounded-md border border-red-500/40 px-2 py-1 text-xs text-red-300 disabled:opacity-50"
                                             >
                                                 {t("common.actions.delete")}
                                             </button>

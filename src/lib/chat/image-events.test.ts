@@ -19,6 +19,21 @@ function fixture() {
 }
 
 describe("App image event handlers", () => {
+  it("reports image moderation only for the originating view, including asynchronous rejections", async () => {
+    const { handlers, deps, set } = fixture();
+    const error = { ...scope, message: "content_blocked" };
+    handlers.onImageError(error);
+    expect(deps.onError).toHaveBeenCalledExactlyOnceWith("content_blocked");
+    deps.generate.mockRejectedValueOnce(new Error("image_moderation_unavailable"));
+    const pending = handlers.onBackgroundRequested({ ...scope, prompt: "garden" });
+    set({ character_id: "other" });
+    handlers.onImageError(error);
+    await pending;
+    expect(deps.onError).toHaveBeenCalledTimes(1);
+    expect(deps.showImage).not.toHaveBeenCalled();
+    expect(deps.selectGeneratedBackground).not.toHaveBeenCalled();
+  });
+
   it("shows a reserved image before the journal or SQLite conversation arrives", () => {
     const { handlers, deps } = fixture();
     handlers.onImageDone({ ...image, ...scope });

@@ -3,9 +3,12 @@ import type { ChatPanelMessage } from "@/lib/chat/turn-state";
 import { chatApplication } from "@/lib/chat/application";
 import { chatEventMatchesView } from "@/lib/chat/projection";
 import { createEventSubscriptions } from "@/lib/event-subscriptions";
+import { moderationCode } from "@/lib/moderation";
 import { onChatWarning, type ChatTurnSnapshot, type ChatViewSnapshot } from "@/lib/kokoro-bridge";
 
 export function getAsyncErrorMessage(error: unknown): string {
+  const blocked = moderationCode(error);
+  if (blocked) return blocked;
   if (typeof error === "object" && error !== null && "message" in error && typeof error.message === "string") {
     return error.message;
   }

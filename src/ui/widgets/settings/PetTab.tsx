@@ -93,7 +93,7 @@ export default function PetTab({ isActive }: { isActive: boolean }) {
         const pressedKeys = recordingKeys.current;
         const onKeyDown = (e: KeyboardEvent) => {
             e.preventDefault();
-            pressedKeys.add(e.key);
+            pressedKeys.add(e.key === " " ? "Space" : e.key);
             // Build display string live
             const parts: string[] = [];
             if (pressedKeys.has("Meta")) parts.push(isMac ? "⌘" : "Win");

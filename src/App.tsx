@@ -8,14 +8,14 @@ import { useModBackup } from "./ui/mods/useModBackup";
 import { parseMcpJson } from "./lib/mcp-server-config";
 import { chatApplication, submitChat } from "./lib/chat/application";
 import { createImageEventHandlers } from "./lib/chat/image-events";
+import { moderationCode, moderationMessage, type ModerationCode } from "./lib/moderation";
 import { createEventSubscriptions } from "./lib/event-subscriptions";
 import { pickBackgroundImages } from "./lib/background-images";
-import { parseCharacterCard } from "./lib/character-card-parser";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { readTextFile, writeTextFile } from "@tauri-apps/plugin-fs";
 // pattern: Imperative Shell
 
-import { useState, useEffect, useMemo, useSyncExternalStore, useCallback, useRef } from "react";
+import { lazy, Suspense, useState, useEffect, useMemo, useSyncExternalStore, useCallback, useRef } from "react";
 import { motion } from "framer-motion";
 import { Settings } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -30,7 +30,7 @@ import { normalizeSettingsTabId, type SettingsTabId } from "./ui/widgets/setting
 import BackgroundLayer from "./ui/widgets/BackgroundLayer";
 import { mapBackgroundAssetUrl } from "./ui/widgets/background-asset-url";
 import WindowTitleBar from "./ui/widgets/WindowTitleBar";
-import OnboardingOverlay, {
+import {
   type OnboardingCharacter,
   type OnboardingLanguageCode,
 } from "./ui/widgets/OnboardingOverlay";
@@ -47,7 +47,8 @@ import {
   type CharacterCapabilityRecommendations,
 } from "./ui/widgets/CharacterRecommendationDialog";
 import { useBackgroundSlideshow } from "./ui/hooks/useBackgroundSlideshow";
-import type { Live2DDisplayMode } from "./features/live2d/Live2DViewer";
+import type { AvatarDisplayMode, BackgroundLight } from "./features/avatar/AvatarStage";
+import { distribution } from "./lib/distribution";
 import { migrateLegacyCharactersToSqlite } from "./lib/legacy-character-migration";
 import {
   APP_SETTING_KEYS,
@@ -87,11 +88,14 @@ import {
 import { convertFileSrc } from "@tauri-apps/api/core";
 import {
   onImageGenDone,
+  onChatImageGenError,
   unloadMod,
   loadMod,
   installMod,
   listLive2dModels,
   getTtsConfig,
+  listTtsProviders,
+  listTtsVoices,
   prepareCharacterActivation,
   commitCharacterActivation,
   getCommittedCharacterRuntime,
@@ -123,8 +127,6 @@ import {
   getSttConfig,
   listMcpServers,
   listMods,
-  listTtsProviders,
-  listTtsVoices,
   // Actions
   fetchModels,
   listAnthropicModels,
@@ -180,8 +182,6 @@ import {
   type ModManifest,
   type McpServerConfig,
   type McpServerStatus,
-  type ProviderStatus,
-  type VoiceProfile,
   type GptSovitsModels,
   type MemoryRecord,
   type TelegramStatus,
@@ -196,6 +196,8 @@ import {
 } from "./lib/kokoro-bridge";
 import { CameraWatcher } from "./features/camera/CameraWatcher";
 import { mapCharacterAvatarUrl } from "./ui/widgets/character-avatar-url";
+
+const OnboardingOverlay = lazy(() => import("./ui/widgets/OnboardingOverlay"));
 
 // Register the default slots before the first render. Mods may replace them later.
 registerCoreComponents();
@@ -227,8 +229,8 @@ function App() {
     const saved = readStringSetting(APP_SETTING_KEYS.settingsActiveTab, "");
     return normalizeSettingsTabId(saved);
   });
-  const [displayMode, setDisplayMode] = useState<Live2DDisplayMode>(
-    () => readStringSetting(APP_SETTING_KEYS.displayMode, "full") as Live2DDisplayMode
+  const [displayMode, setDisplayMode] = useState<AvatarDisplayMode>(
+    () => readStringSetting(APP_SETTING_KEYS.displayMode, "full") as AvatarDisplayMode
   );
   const bgSlideshow = useBackgroundSlideshow();
   const [generatedImage, setGeneratedImage] = useState<string | null>(null);
@@ -237,7 +239,7 @@ function App() {
   useSyncExternalStore(_subscribeFn, _getSnap);
 
   const [customModelPath, setCustomModelPath] = useState<string | null>(
-    () => readStringSetting(APP_SETTING_KEYS.customModelPath, "") || null
+    () => distribution.allowCustomLive2d ? readStringSetting(APP_SETTING_KEYS.customModelPath, "") || null : null
   );
   const [characterBackground, setCharacterBackground] = useState<string | null>(
     () => readStringSetting(APP_SETTING_KEYS.characterBackground, "") || null
@@ -246,12 +248,16 @@ function App() {
     () => readStringSetting(APP_SETTING_KEYS.activeCharacterId, ""),
   );
   const [runtimeReady, setRuntimeReady] = useState(false);
+  const [vrmModel, setVrmModel] = useState<string | null>(null);
+  const [backgroundLight, setBackgroundLight] = useState<BackgroundLight | null>(null);
+  // Activation callbacks outlive renders. Capture the current selection for rollback.
+  const activeVrmModel = useRef<string | null>(null);
   const pendingOnboardingResponseLanguageRef = useRef<string | null>(null);
 
   const [gazeTracking, setGazeTracking] = useState<boolean>(
     () => readBooleanSetting(APP_SETTING_KEYS.gazeTracking, true)
   );
-  const [renderFps, setRenderFps] = useState<number>(60);
+  const [renderFps = 60, setRenderFps] = useState<number>();
   const handleGazeTrackingChange = (enabled: boolean) => {
     setGazeTracking(enabled);
     writeBooleanSetting(APP_SETTING_KEYS.gazeTracking, enabled);
@@ -280,8 +286,6 @@ function App() {
   // Lists
   const [mcpServers, setMcpServers] = useState<McpServerStatus[]>([]);
   const [modList, setModList] = useState<ModManifest[]>([]);
-  const [ttsProviders, setTtsProviders] = useState<ProviderStatus[]>([]);
-  const [ttsVoices, setTtsVoices] = useState<VoiceProfile[]>([]);
 
   // Character list for mod settings
   const [characters, setCharacters] = useState<CharacterRecord[]>([]);
@@ -325,6 +329,7 @@ function App() {
     return {
       activeCharacterId: readStringSetting(APP_SETTING_KEYS.activeCharacterId, "") || null,
       live2dModel,
+      vrmModel: activeVrmModel.current,
       live2dModelSource: readAssetSource(APP_SETTING_KEYS.characterLive2dSource, live2dModel),
       background,
       backgroundSource: readAssetSource(APP_SETTING_KEYS.characterBackgroundSource, background),
@@ -352,15 +357,20 @@ function App() {
       writeStringSetting(APP_SETTING_KEYS.activeCharacterId, runtime.activeCharacterId);
       setActiveCharacterIdState(runtime.activeCharacterId);
     }
-    if (runtime.live2dModel === null) {
-      removeSetting(APP_SETTING_KEYS.customModelPath);
-    } else {
-      writeStringSetting(APP_SETTING_KEYS.customModelPath, runtime.live2dModel);
+    activeVrmModel.current = runtime.vrmModel ?? null;
+    setVrmModel(activeVrmModel.current);
+    if (distribution.allowCustomLive2d) {
+      if (runtime.live2dModel === null) {
+        removeSetting(APP_SETTING_KEYS.customModelPath);
+      } else {
+        writeStringSetting(APP_SETTING_KEYS.customModelPath, runtime.live2dModel);
+      }
+      writeStringSetting(
+        APP_SETTING_KEYS.characterLive2dSource,
+        runtime.live2dModelSource ?? (runtime.live2dModel === null ? "none" : "user"),
+      );
+      setCustomModelPath(runtime.live2dModel);
     }
-    writeStringSetting(
-      APP_SETTING_KEYS.characterLive2dSource,
-      runtime.live2dModelSource ?? (runtime.live2dModel === null ? "none" : "user"),
-    );
     if (runtime.background === null) {
       removeSetting(APP_SETTING_KEYS.characterBackground);
     } else {
@@ -403,7 +413,6 @@ function App() {
     writeStringSetting(APP_SETTING_KEYS.ttsVoice, runtime.tts.voice ?? "");
     writeStringSetting(APP_SETTING_KEYS.ttsSpeed, String(runtime.tts.speed));
     writeStringSetting(APP_SETTING_KEYS.ttsPitch, String(runtime.tts.pitch));
-    setCustomModelPath(runtime.live2dModel);
     setCharacterBackground(runtime.background);
   }
 
@@ -607,28 +616,23 @@ function App() {
     registry.setModPermissions(modPermissions);
   }, [modPermissions]);
 
-  const handleDisplayModeChange = (mode: Live2DDisplayMode) => {
+  const handleDisplayModeChange = (mode: AvatarDisplayMode) => {
     setDisplayMode(mode);
     writeStringSetting(APP_SETTING_KEYS.displayMode, mode);
   };
 
   const handleCustomModelChange = (path: string | null) => {
-    void updateActiveCharacterRuntime({ live2dModel: path }).catch((error) => {
+    if (!distribution.allowCustomLive2d) return;
+    void updateActiveCharacterRuntime({ live2dModel: path, vrmModel: null }).catch((error) => {
       console.error("[App] Failed to update active character model:", error);
     });
   };
 
   const handleRenderFpsChange = async (fps: number) => {
+    const config = await commands.getPetConfig();
+    // The native save broadcasts the persisted settings to the pet window.
+    await commands.savePetConfig({ ...config, render_fps: fps });
     setRenderFps(fps);
-
-    try {
-      const cfg = await commands.getPetConfig();
-      const nextConfig = { ...cfg, render_fps: fps };
-      await commands.savePetConfig(nextConfig);
-      await events.petConfigUpdated.emit(nextConfig);
-    } catch (e) {
-      console.error("[App] Failed to persist render FPS:", e);
-    }
   };
 
   const applyOnboardingLanguage = (language: OnboardingLanguageCode) => {
@@ -655,9 +659,26 @@ function App() {
     applyLanguage: applyOnboardingLanguage,
   });
   const layout = useHomeLayout({
-    displayMode, customModelPath, gazeTracking, renderFps, onboardingOpen: onboarding.open,
+    displayMode, customModelPath, vrmModel, backgroundLight, runtimeReady, gazeTracking, renderFps, onboardingOpen: onboarding.open,
   });
-  const memoryModelDialog = useMemoryModelDownload(onboarding.open && onboarding.overlay.draft.step === "chat");
+  const memoryModelDialog = useMemoryModelDownload(
+    (onboarding.open && onboarding.overlay.draft.step === "chat") || (settingsOpen && activeSettingsTab === "memory"),
+  );
+  // The built-in settings editor owns its speech lists. Only a replacement
+  // settings component needs the host to supply them.
+  const [modSpeech, setModSpeech] = useState<{
+    ttsProviders: Awaited<ReturnType<typeof listTtsProviders>>;
+    ttsVoices: Awaited<ReturnType<typeof listTtsVoices>>;
+  }>({ ttsProviders: [], ttsVoices: [] });
+  const modSettingsOpen = settingsOpen && registry.isModComponent("SettingsPanel");
+  useEffect(() => {
+    if (!modSettingsOpen) return;
+    let current = true;
+    void Promise.all([listTtsProviders(), listTtsVoices()])
+      .then(([ttsProviders, ttsVoices]) => { if (current) setModSpeech({ ttsProviders, ttsVoices }); })
+      .catch(() => console.warn("[App] Could not load Mod speech settings"));
+    return () => { current = false; };
+  }, [modSettingsOpen, ttsConfig]);
   const authorizationDialog = useQQAuthorization(applyBotConfig);
 
   useEffect(() => {
@@ -685,43 +706,34 @@ function App() {
     ttsService.init();
 
     commands.getPetConfig()
-      .then((cfg) => setRenderFps(typeof cfg.render_fps === "number" ? cfg.render_fps : 60))
+      .then(cfg => setRenderFps(current => current ?? cfg.render_fps))
       .catch(err => console.error("[App] Failed to load pet config:", err));
 
-    // Fetch initial data for settings
-    // Fetch initial data — split into fast (configs) and slow (scans) batches
-    // so core settings reach the mod iframe faster.
-    Promise.all([
-      getTtsConfig(),
-      getLlmConfig(),
-      getSttConfig(),
-      getVisionConfig(),
-      getImageGenConfig(),
-      listMcpServers(),
-      listMods(),
-      getProactiveEnabled(),
-      getTelegramStatus(),
-      getBotConfig(),
-      getBotStatus(),
-      getAutoBackupConfig(),
-    ]).then(([tts, llm, stt, vision, imageGen, mcp, mods, proactive, telegramStatus, botConfig, botStatus, autoBackup]) => {
-      setTtsConfig(tts);
+    // Deliver each domain independently. A slow integration must not hold up first chat.
+    let active = true;
+    function load<T>(domain: string, read: () => Promise<T>, apply: (value: T) => void) {
+      void read().then(value => { if (active) apply(value); })
+        .catch(() => console.warn("[App] Could not load", domain));
+    }
+    load("llm", getLlmConfig, llm => {
       setLlmConfig(llm);
-      const activeProvider = llm.providers.find((provider) => provider.id === llm.active_provider) ?? llm.providers[0];
-      if (activeProvider) onboarding.setProviderSetup(providerToSetup(activeProvider));
-      setSttConfig(stt);
-      setVisionConfig(vision);
-      // A duplicate startup read must not replace a config already in use.
-      setImageGenConfig(current => current ?? imageGen);
-      setMcpServers(mcp);
-      setModList(mods);
-      setProactiveEnabledState(proactive);
-      writeBooleanSetting(APP_SETTING_KEYS.proactiveEnabled, proactive);
-      setTelegramStatus(telegramStatus);
-      applyBotConfig(botConfig);
-      setBotStatus(botStatus);
-      backup.setAutoBackupConfig(autoBackup);
-    }).catch(err => console.error("[App] Failed to fetch initial configs:", err));
+      const provider = llm.providers.find(item => item.id === llm.active_provider) ?? llm.providers[0];
+      if (provider) onboarding.setProviderSetup(providerToSetup(provider));
+    });
+    load("tts", getTtsConfig, setTtsConfig);
+    load("stt", getSttConfig, setSttConfig);
+    load("vision", getVisionConfig, setVisionConfig);
+    load("images", getImageGenConfig, config => setImageGenConfig(current => current ?? config));
+    load("mcp", listMcpServers, setMcpServers);
+    load("mods", listMods, setModList);
+    load("proactive", getProactiveEnabled, value => {
+      setProactiveEnabledState(value);
+      writeBooleanSetting(APP_SETTING_KEYS.proactiveEnabled, value);
+    });
+    load("telegram", getTelegramStatus, setTelegramStatus);
+    load("bot config", getBotConfig, applyBotConfig);
+    load("bot status", getBotStatus, setBotStatus);
+    load("backup", getAutoBackupConfig, backup.setAutoBackupConfig);
 
     // User language is application-wide. Character response language is
     // restored by the committed activation runtime below.
@@ -737,16 +749,11 @@ function App() {
       .catch(err => console.error("[App] Failed to restore user profile:", err));
 
     // These may be slower (file system scans, network)
-    listLive2dModels()
-      .then(models => setAvailableModels(models))
-      .catch(err => console.error("[App] Failed to list Live2D models:", err));
-    listTtsProviders()
-      .then(prov => setTtsProviders(prov))
-      .catch(err => console.error("[App] Failed to list TTS providers:", err));
-    listTtsVoices()
-      .then(voices => setTtsVoices(voices))
-      .catch(err => console.error("[App] Failed to list TTS voices:", err));
-
+    if (distribution.allowCustomLive2d) {
+      listLive2dModels()
+        .then(models => setAvailableModels(models))
+        .catch(err => console.error("[App] Failed to list Live2D models:", err));
+    }
     // Backend committed runtime is authoritative for startup and window recreation.
     userProfileHydration.finally(async () => {
       try {
@@ -772,8 +779,20 @@ function App() {
       }
     });
 
-    return () => ttsService.cleanup();
+    return () => { active = false; ttsService.cleanup(); };
   }, []);
+
+  const [contentNotice, setContentNotice] = useState<ModerationCode | null>(null);
+  const reportActionFailure = useCallback((label: string, error: unknown) => {
+    const code = moderationCode(error);
+    if (code) setContentNotice(code);
+    else console.error(label, error);
+  }, []);
+  useEffect(() => {
+    if (!contentNotice) return;
+    const timer = window.setTimeout(() => setContentNotice(null), 5000);
+    return () => window.clearTimeout(timer);
+  }, [contentNotice]);
 
   useEffect(() => {
     const subscriptions = createEventSubscriptions();
@@ -782,13 +801,14 @@ function App() {
       generate: generateImage,
       showImage: result => setGeneratedImage(convertFileSrc(result.image_url)),
       selectGeneratedBackground: () => bgSlideshow.setConfig({ mode: "generated" }),
-      onError: error => console.error("[App] chat-imagegen generation failed:", error),
+      onError: error => reportActionFailure("[App] chat-imagegen generation failed:", error),
     });
     subscriptions.listen(onImageGenDone, imageEvents.onImageDone);
+    if (distribution.restrictExplicitContent) subscriptions.listen(onChatImageGenError, imageEvents.onImageError);
     subscriptions.listen(onChatImageGen, imageEvents.onBackgroundRequested);
 
     return subscriptions.dispose;
-  }, []);
+  }, [reportActionFailure]);
 
   useModEvents();
 
@@ -805,7 +825,7 @@ function App() {
       if (data && typeof data === "object") {
         const mode = (data as { mode?: unknown }).mode;
         if (mode) {
-          handleDisplayModeChange(String(mode) as Live2DDisplayMode);
+          handleDisplayModeChange(String(mode) as AvatarDisplayMode);
         }
       }
     },
@@ -817,7 +837,7 @@ function App() {
       const raw = (data as { fps?: unknown } | undefined)?.fps;
       const fps = Number.parseInt(String(raw), 10);
       if (Number.isFinite(fps)) {
-        void handleRenderFpsChange(Math.max(0, fps));
+        return handleRenderFpsChange(Math.max(0, fps));
       }
     },
     set_background: ({ data }) => {
@@ -864,6 +884,7 @@ function App() {
         }
         void (async () => {
           try {
+            const { parseCharacterCard } = await import("./lib/character-card-parser");
             const profile = await parseCharacterCard(file);
             const id = crypto.randomUUID();
             const now = Date.now();
@@ -917,6 +938,12 @@ function App() {
   };
 
   const handleLegacyModAction = (detail: LegacyModActionEnvelope) => {
+    if (!distribution.allowJailbreak &&
+      (detail.action === "export_jailbreak_prompt" || detail.action === "import_jailbreak_prompt")) return;
+    if (!distribution.allowCustomLive2d && [
+      "set_model", "set_custom_model", "import_model", "export_live2d_model",
+      "delete_live2d_model", "rename_live2d_model", "refresh_live2d_models", "refresh_models",
+    ].includes(detail.action)) return;
     if (detail.action === 'send_message' && detail.data?.message) {
       const message = detail.data.message;
       void (async () => {
@@ -928,7 +955,7 @@ function App() {
               client_request_id: clientRequestId,
             });
         } catch (err) {
-          console.error("[App] Mod send_message failed:", err);
+          reportActionFailure("[App] Mod send_message failed:", err);
         }
       })();
     }
@@ -936,10 +963,11 @@ function App() {
     if (detail.action === 'set_model' && detail.data?.model) {
       const model = detail.data.model;
       const target = availableModels.find(m => m.name === model || m.path === model);
-      if (target) void updateActiveCharacterRuntime({ live2dModel: target.path }).catch(console.error);
+      if (target) handleCustomModelChange(target.path);
     }
     if (detail.action === 'set_persona' && detail.data?.persona) {
-      void updateActiveCharacterRuntime({ persona: detail.data.persona }).catch(console.error);
+      void updateActiveCharacterRuntime({ persona: detail.data.persona })
+        .catch(error => reportActionFailure("[App] Persona update failed:", error));
     }
     if (detail.action === 'set_language' && detail.data?.language) {
       void updateActiveCharacterRuntime({ responseLanguage: detail.data.language }).catch(console.error);
@@ -953,11 +981,6 @@ function App() {
       const config = detail.data.config as TtsSystemConfig;
       setTtsConfig(config);
       saveTtsConfig(config).then(() => {
-        // Refresh providers & voices after save
-        Promise.all([listTtsProviders(), listTtsVoices()]).then(([p, v]) => {
-          setTtsProviders(p);
-          setTtsVoices(v);
-        }).catch(err => console.error("[App] Failed to refresh TTS lists:", err));
         const provider = config.providers.find((candidate) => candidate.id === config.default_provider) ?? null;
         return updateActiveCharacterRuntime({
           tts: {
@@ -1158,7 +1181,7 @@ function App() {
         voice: readStringSetting(APP_SETTING_KEYS.ttsVoice, "") || undefined,
         speed: readNumberSetting(APP_SETTING_KEYS.ttsSpeed, 1.0),
         pitch: readNumberSetting(APP_SETTING_KEYS.ttsPitch, 1.0),
-      }).catch(err => console.error('[App] TTS test failed:', err));
+      }).catch(err => reportActionFailure('[App] TTS test failed:', err));
     }
     if (detail.action === 'set_tts_playback' && detail.data) {
       const { speed, pitch, voice, provider } = detail.data;
@@ -1268,7 +1291,7 @@ function App() {
         .then(() => {
           if (detail.data?.tier) return updateMemoryTier(characterId, id, detail.data.tier);
         })
-        .catch(err => console.error('[App] Memory update failed:', err));
+        .catch(err => reportActionFailure('[App] Memory update failed:', err));
     }
     if (detail.action === 'delete_memory' && detail.data?.id !== undefined) {
       const characterId = activeCharacterId.trim();
@@ -1286,7 +1309,7 @@ function App() {
     if (detail.action === 'test_image_gen') {
       generateImage("A cute chibi anime character, white background, high quality", detail.data?.providerId)
         .then(result => console.log('[App] Image generation test completed:', result.image_url))
-        .catch(err => console.error('[App] Image generation test failed:', err));
+        .catch(err => reportActionFailure('[App] Image generation test failed:', err));
     }
 
     // ── Vision Actions ─────────────────────────────
@@ -1310,7 +1333,7 @@ function App() {
     }
     if (detail.action === 'set_custom_model') {
       const newPath = detail.data?.path ?? null;
-      void updateActiveCharacterRuntime({ live2dModel: newPath }).catch(console.error);
+      handleCustomModelChange(newPath);
     }
     if (detail.action === 'import_model') {
       void open({
@@ -1323,7 +1346,7 @@ function App() {
         if (!selected) return;
         const importModel = selected.toLowerCase().endsWith('.zip') ? importLive2dZip : importLive2dFolder;
         const modelPath = await importModel(selected);
-        await updateActiveCharacterRuntime({ live2dModel: modelPath });
+        await updateActiveCharacterRuntime({ live2dModel: modelPath, vrmModel: null });
         setAvailableModels(await listLive2dModels());
       }).catch(error => console.error('[App] Live2D import failed:', error));
     }
@@ -1370,12 +1393,16 @@ function App() {
 
     // ── User Profile Actions ───────────────────────
     if (detail.action === 'set_user_name' && detail.data?.name) {
-      writeStringSetting(APP_SETTING_KEYS.userName, detail.data.name);
-      setUserName(detail.data.name).catch(console.error);
+      const { name } = detail.data;
+      setUserName(name)
+        .then(() => writeStringSetting(APP_SETTING_KEYS.userName, name))
+        .catch(error => reportActionFailure("[App] User name update failed:", error));
     }
     if (detail.action === 'set_user_persona' && detail.data?.persona) {
-      writeStringSetting(APP_SETTING_KEYS.userPersona, detail.data.persona);
-      setUserPersona(detail.data.persona).catch(console.error);
+      const { persona } = detail.data;
+      setUserPersona(persona)
+        .then(() => writeStringSetting(APP_SETTING_KEYS.userPersona, persona))
+        .catch(error => reportActionFailure("[App] User persona update failed:", error));
     }
 
     // ── Character Actions ─────────────────────────
@@ -1407,7 +1434,7 @@ function App() {
     }
     if (detail.action === 'import_character') {
       void importCharacterFromFile().catch((error) => {
-        setCharacterImportError(getKokoroErrorMessage(error));
+        setCharacterImportError(moderationMessage(error, t) ?? getKokoroErrorMessage(error));
         console.error("[App] import character failed:", error);
       });
     }
@@ -1580,6 +1607,7 @@ function App() {
         backgroundLayer={
           <BackgroundLayer
             imageUrl={renderedBackgroundUrl}
+            onLightSample={vrmModel ? setBackgroundLight : undefined}
             blur={bgSlideshow.config.blur}
             blurAmount={bgSlideshow.config.blurAmount}
           />
@@ -1612,6 +1640,12 @@ function App() {
         onDismiss={() => setRecommendedCapabilities(null)}
       />
 
+      {contentNotice && (
+        <div role="alert" className="pointer-events-none fixed top-14 left-1/2 z-[160] max-w-md -translate-x-1/2 rounded-lg bg-slate-900/95 px-4 py-3 text-sm text-white shadow-lg">
+          {t(`chat.errors.${contentNotice}`)}
+        </div>
+      )}
+
       {/* Floating settings gear — top-right corner */}
       <WindowTitleBar />
 
@@ -1640,6 +1674,7 @@ function App() {
         const isMod = registry.isModComponent("SettingsPanel");
         const component = (
             <SettingsComponent
+            {...(isMod ? modSpeech : { onInstallMemoryModel: memoryModelDialog.installOptional })}
             isOpen={settingsOpen}
             onClose={closeSettings}
             activeTab={activeSettingsTab}
@@ -1652,10 +1687,12 @@ function App() {
               removeImage: bgSlideshow.removeImage,
               clearImages: bgSlideshow.clearImages,
               imageCount: bgSlideshow.imageCount,
+              imagesLoaded: bgSlideshow.imagesLoaded,
             }}
             displayMode={displayMode}
             onDisplayModeChange={handleDisplayModeChange}
             customModelPath={customModelPath}
+            vrmModel={vrmModel}
             onCustomModelChange={handleCustomModelChange}
             gazeTracking={gazeTracking}
             onGazeTrackingChange={handleGazeTrackingChange}
@@ -1678,8 +1715,6 @@ function App() {
             backupStatus={backup.backupStatus}
             mcpServers={mcpServers}
             modList={modList}
-            ttsProviders={ttsProviders}
-            ttsVoices={ttsVoices}
             // Dynamic State
             fetchedLlmModels={fetchedLlmModels}
             scannedTtsModels={scannedTtsModels}
@@ -1739,17 +1774,20 @@ function App() {
         </button>
       )}
       {onboarding.open && (
-        <OnboardingOverlay
-          {...onboarding.overlay}
-          characters={characters.map<OnboardingCharacter>((character) => ({
-            id: character.id,
-            name: character.name,
-            description: character.description?.trim() || character.persona,
-            avatarPath: character.avatar_path
-              ? mapCharacterAvatarUrl(character.avatar_path, convertFileSrc)
-              : null,
-          }))}
-        />
+        <Suspense fallback={null}>
+          <OnboardingOverlay
+            {...onboarding.overlay}
+            onInstallMemoryModel={memoryModelDialog.installOptional}
+            characters={characters.map<OnboardingCharacter>((character) => ({
+              id: character.id,
+              name: character.name,
+              description: character.description?.trim() || character.persona,
+              avatarPath: character.avatar_path
+                ? mapCharacterAvatarUrl(character.avatar_path, convertFileSrc)
+                : null,
+            }))}
+          />
+        </Suspense>
       )}
 
       <MemoryModelDownloadDialog {...memoryModelDialog} />

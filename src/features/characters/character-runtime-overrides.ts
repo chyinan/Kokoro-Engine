@@ -16,6 +16,7 @@ export type CharacterRuntimeOverrides = {
   readonly responseLanguage?: string;
   readonly proactiveEnabled?: boolean;
   readonly live2dModel?: string | null;
+  readonly vrmModel?: string | null;
   readonly background?: string | null;
   readonly cueProfile?: string | null;
   readonly tts?: Readonly<CharacterTtsRuntimeOverride>;
@@ -31,6 +32,7 @@ export type CharacterRuntimeProfileObject = {
   readonly response_language?: string | null;
   readonly proactive_enabled?: boolean | null;
   readonly live2d_model?: string | null;
+  readonly vrm_model?: string | null;
   readonly background?: string | null;
   readonly cue_profile?: string | null;
   readonly tts?: Readonly<Record<string, unknown>> | null;
@@ -50,6 +52,7 @@ export function readCharacterRuntimeProfile(raw: string | undefined): CharacterR
         ? { proactive_enabled: record.proactive_enabled }
         : {}),
       ...(typeof record.live2d_model === "string" ? { live2d_model: record.live2d_model } : {}),
+      ...(typeof record.vrm_model === "string" ? { vrm_model: record.vrm_model } : {}),
       ...(typeof record.background === "string" ? { background: record.background } : {}),
       ...(typeof record.cue_profile === "string" ? { cue_profile: record.cue_profile } : {}),
       ...(typeof record.tts === "object" && record.tts !== null && !Array.isArray(record.tts)
@@ -84,6 +87,9 @@ export function buildCharacterRuntimeOverrideUpdate(
       : {}),
     ...(ownOverride(overrides, "live2dModel")
       ? { live2d_model: overrides.live2dModel }
+      : {}),
+    ...(ownOverride(overrides, "vrmModel")
+      ? { vrm_model: overrides.vrmModel }
       : {}),
     ...(ownOverride(overrides, "background")
       ? { background: overrides.background }

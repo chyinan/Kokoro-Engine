@@ -34,6 +34,14 @@ function harness() {
 }
 afterEach(() => vi.useRealTimers());
 
+it("reuses saved rows for streaming deltas and invalidates them after history edits", () => {
+  const row = { metadata: null, id: 5, role: "user", content: "original", created_at: "now" };
+  const view = { ...emptyChatView, messages: [row], character_id: "character-a", conversation_id: "conversation-a" };
+  const initial = projectMessages(view);
+  expect(projectMessages({ ...view, turns: [turn("new", 1)] })[0]).toBe(initial[0]);
+  expect(projectMessages({ ...view, messages: [{ ...row, content: "edited" }] })[0].text).toBe("edited");
+});
+
 describe("persistence failures in the chat view", () => {
   const failedSave = {
     ...turn("save", 4, "error"),
@@ -202,6 +210,37 @@ describe("UI-independent chat application", () => {
       stop();
     }
   });
+  it.each(["load", "delete"] as const)("preserves a successful %s result when the follow-up read fails", async operation => {
+    vi.useFakeTimers();
+    const h = harness();
+    h.set({ revision: 2, history_revision: 4 });
+    const stop = h.app.subscribe(() => {});
+    const nextConversationId = operation === "load" ? "conversation-b" : null;
+    const load = vi.spyOn(bridge, "loadConversation").mockImplementation(async () => {
+      h.set({ conversation_id: nextConversationId, generation: 2 });
+      return { topic: "Conversation B", pinned_state: "{}", messages: [] };
+    });
+    const remove = vi.spyOn(bridge, "deleteConversation").mockImplementation(async () => {
+      h.set({ conversation_id: nextConversationId, generation: 2 });
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      vi.mocked(h.io.read).mockRejectedValueOnce(new Error("read failed"));
+      const result = operation === "load" ? h.app.selectConversation("conversation-b") : h.app.deleteConversation("conversation-a");
+      await expect(result).resolves.toBeUndefined();
+      expect(h.app.getSnapshot()).toMatchObject({ conversation_id: "conversation-a", busy: true });
+
+      await vi.advanceTimersByTimeAsync(750);
+      expect(h.io.read).toHaveBeenLastCalledWith(undefined);
+      expect(h.app.getSnapshot()).toMatchObject({ conversation_id: nextConversationId, generation: 2, busy: false });
+      expect(load).toHaveBeenCalledTimes(operation === "load" ? 1 : 0);
+      expect(remove).toHaveBeenCalledTimes(operation === "delete" ? 1 : 0);
+    } finally {
+      load.mockRestore();
+      remove.mockRestore();
+      stop();
+    }
+  });
   it("an explicit refresh does not wait on or accept a stale conditional poll", async () => {
     vi.useFakeTimers();
     const h = harness(); const stop = h.app.subscribe(() => {});
@@ -238,7 +277,12 @@ describe("UI-independent chat application", () => {
     const h = harness(); const images = ["http://127.0.0.1:1234/vision/test.png"];
     h.set({ revision: 1, turns: [{ ...turn("image", 1), user_message_id: null, images }] });
     await h.app.refresh();
-    expect(projectMessages(h.app.getSnapshot())[0]).toMatchObject({ role: "user", images });
+    const preview = projectMessages(h.app.getSnapshot());
+    if (import.meta.env.MODE === "steam") {
+      expect(preview.some(message => message.role === "user" || message.images?.length)).toBe(false);
+    } else {
+      expect(preview[0]).toMatchObject({ role: "user", images });
+    }
     h.set({ revision: 2, turns: [{ ...turn("image", 2), images }], messages: [{ id: 1, role: "user", content: "saved question", created_at: "now", metadata: JSON.stringify({ client_request_id: "image" }) }] });
     await h.app.refresh();
     expect(projectMessages(h.app.getSnapshot()).filter(message => message.role === "user")).toEqual([
@@ -619,7 +663,9 @@ describe("UI-independent chat application", () => {
       h.set({ revision: 9, turns: [] });
       await h.app.refresh();
       expect(h.app.getSnapshot().turns).toMatchObject([{ revision: 0, client_request_id: "unregistered", status: "pending" }]);
-      expect(projectMessages(h.app.getSnapshot())).toEqual([{ role: "user", text: "waiting for admission", images: ["draft-image"], clientRequestId: "unregistered" }]);
+      expect(projectMessages(h.app.getSnapshot())).toEqual(import.meta.env.MODE === "steam" ? [] : [
+        { role: "user", text: "waiting for admission", images: ["draft-image"], clientRequestId: "unregistered" },
+      ]);
     } finally {
       response.resolve(chatReply({ status: "completed", conversation_id: "conversation-a" }));
       await sent;

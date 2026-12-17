@@ -92,7 +92,9 @@ export function ModList({ modCatalogRevision, onModsRefreshed }: ModListProps = 
             }
         } catch (e) {
             console.error("Failed to import mod:", e);
-            showStatus(typeof e === 'string' ? e : t("mods.status.failed_import"), "error");
+            const reason = e instanceof Error ? e.message : typeof e === "object" && e && "message" in e ? e.message : e;
+            showStatus(reason === "steam_mod_restricted" ? t("settings.privacy.mods")
+                : typeof e === "string" ? e : t("mods.status.failed_import"), "error");
         }
     };
 

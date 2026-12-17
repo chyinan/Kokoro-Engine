@@ -461,7 +461,7 @@ describe("application history command session ownership", () => {
     await h.app.refresh();
     const completion = h.pending();
     const sending = h.app.send({ message: "original A", images, camera_frame: cameraFrame, client_request_id: "image-turn" });
-    expect(projectMessages(h.app.getSnapshot())).toEqual([
+    expect(projectMessages(h.app.getSnapshot())).toEqual(import.meta.env.MODE === "steam" ? [] : [
       { role: "user", text: "original A", images, clientRequestId: "image-turn" },
     ]);
     h.set({ revision: 2, messages: [{ ...messages[0], metadata: JSON.stringify({ client_request_id: "image-turn" }) }, messages[1]], turns: [{ ...turn("image-turn", 2, "completed"), user_message_id: 101, images }] });

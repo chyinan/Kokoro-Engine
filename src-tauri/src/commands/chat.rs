@@ -71,14 +71,13 @@ pub async fn set_context_settings(
     state: State<'_, AIOrchestrator>,
     settings: ContextSettings,
 ) -> Result<(), KokoroError> {
-    let app_data = crate::utils::paths::data_dir()
-        .unwrap_or_else(|| std::path::PathBuf::from("."))
-        .join("com.chyin.kokoro");
+    let _operation = crate::ipc::admit_in(&state.lifecycle, "chat", "set context settings")?;
     settings
-        .save(&state, &app_data.join("context_settings.json"))
-        .await;
-
-    Ok(())
+        .save(
+            &state,
+            &crate::utils::paths::app_data_dir().join("context_settings.json"),
+        )
+        .await
 }
 
 #[tauri::command]
@@ -99,7 +98,9 @@ pub async fn get_chat_runtime_snapshot(
     runtime: State<'_, Arc<crate::chat::runtime::ChatRuntimeState>>,
 ) -> Result<Response<Vec<crate::chat::runtime::ChatTurnSnapshot>>, KokoroError> {
     let (conversation, _) = state.conversation_state_snapshot().await;
-    Ok(Response(runtime.desktop_snapshots(conversation.as_deref()).1))
+    Ok(Response(
+        runtime.desktop_snapshots(conversation.as_deref()).1,
+    ))
 }
 
 #[tauri::command]
@@ -110,7 +111,8 @@ pub async fn get_chat_view(
     known_version: Option<crate::chat::runtime::ChatViewVersion>,
 ) -> Result<Response<Option<crate::chat::runtime::ChatViewSnapshot>>, KokoroError> {
     let _view = crate::ipc::admit_in(&state.lifecycle, "chat-ipc", "view")?;
-    crate::chat::runtime::get_chat_view(&state, &runtime, known_version).await
+    crate::chat::runtime::get_chat_view(&state, &runtime, known_version)
+        .await
         .map(Response)
 }
 
@@ -139,7 +141,8 @@ pub async fn stream_chat(
     let chat = app
         .try_state::<ChatService>()
         .ok_or_else(|| KokoroError::Chat("AI is not available".into()))?;
-    chat.submit(request, ChatPolicy::Desktop).await
+    chat.submit(request, ChatPolicy::Desktop)
+        .await
         .map(Response)
 }
 
@@ -152,6 +155,7 @@ pub async fn retry_chat_persistence(
     let chat = app
         .try_state::<ChatService>()
         .ok_or_else(|| KokoroError::Chat("AI is not available".into()))?;
-    chat.retry_chat_persistence(client_request_id).await
+    chat.retry_chat_persistence(client_request_id)
+        .await
         .map(Response)
 }

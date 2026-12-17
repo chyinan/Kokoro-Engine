@@ -1,4 +1,4 @@
-use super::{sync_history_window, AIOrchestrator, Message};
+use super::{sync_history_window, AIOrchestrator, Message, MAX_IN_MEMORY_HISTORY_MESSAGES};
 use crate::chat::tags::{is_visible_message_meta, is_visible_message_raw};
 use crate::error::KokoroError;
 use sqlx::SqlitePool;
@@ -6,6 +6,24 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use tokio::sync::Mutex;
+
+/// Reload the desktop projection on the caller's transaction. Include technical
+/// rows and unfinished drafts, applying the bound before reading message bodies.
+pub(crate) async fn load_history_window(
+    connection: &mut sqlx::SqliteConnection,
+    conversation_id: &str,
+) -> Result<Vec<(String, String, Option<String>)>, sqlx::Error> {
+    let mut rows = sqlx::query_as(
+        "SELECT role, content, metadata FROM conversation_messages
+         WHERE conversation_id = ? ORDER BY id DESC LIMIT ?",
+    )
+    .bind(conversation_id)
+    .bind(MAX_IN_MEMORY_HISTORY_MESSAGES as i64)
+    .fetch_all(connection)
+    .await?;
+    rows.reverse();
+    Ok(rows)
+}
 
 impl AIOrchestrator {
     pub(crate) async fn delete_last_messages(
@@ -138,51 +156,32 @@ pub(crate) async fn delete_history_tail(
         }
 
         let total_visible = visible_indices.len();
-        let ids_to_delete: Vec<i64> = if let Some((_, expected)) = &expected_history {
-            let keep_through = rows
-                .iter()
-                .position(|row| row.0 == expected.keep_through_id)
-                .ok_or_else(changed_history_before_deletion)?;
-            rows[keep_through + 1..].iter().map(|row| row.0).collect()
+        let keep_through = if let Some((_, expected)) = &expected_history {
+            if !rows.iter().any(|row| row.0 == expected.keep_through_id) {
+                return Err(changed_history_before_deletion());
+            }
+            Some(expected.keep_through_id)
         } else if count >= total_visible {
-            // 如果要删除的可见条数 >= 当前总可见条数，则删除该会话的所有消息（包括不可见技术行）
-            rows.iter().map(|(id, _, _)| *id).collect()
+            None
         } else {
-            // 保留前 total_visible - count 条可见消息
-            let keep_visible_count = total_visible - count;
-            let last_keep_idx = visible_indices[keep_visible_count - 1];
-            // 从最后一条保留的可见消息之后的所有行（包括伴生的 assistant_tool_calls / tool_result 等不可见技术行与待删可见消息）全部删除
-            rows[last_keep_idx + 1..]
-                .iter()
-                .map(|(id, _, _)| *id)
-                .collect()
+            let last_kept = visible_indices[total_visible - count - 1];
+            Some(rows[last_kept].0)
         };
 
-        if !ids_to_delete.is_empty() {
-            for id in &ids_to_delete {
-                sqlx::query("DELETE FROM conversation_messages WHERE id = ?")
-                    .bind(id)
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(|e| KokoroError::Database(e.to_string()))?;
-            }
-            tracing::info!(
-                target: "ai",
-                "Deleted {} DB row(s) for {} visible message(s)",
-                ids_to_delete.len(),
-                count.min(total_visible)
-            );
-        }
-
-        // 用权威数据库的剩余行重新同步 history，彻底杜绝孤儿技术行（assistant_tool_calls/tool_result）残留，并应用统一的 20 条滑动窗口与字符截断
-        let remaining_rows: Vec<(String, String, Option<String>)> = sqlx::query_as(
-            "SELECT role, content, metadata FROM conversation_messages WHERE conversation_id = ? ORDER BY id ASC",
+        // The message tail includes technical rows attached to the deleted turns.
+        let deleted = sqlx::query(
+            "DELETE FROM conversation_messages
+             WHERE conversation_id = ? AND (? IS NULL OR id > ?)",
         )
         .bind(conversation_id)
-        .fetch_all(&mut *tx)
-        .await
-        .map_err(|e| KokoroError::Database(e.to_string()))?;
+        .bind(keep_through)
+        .bind(keep_through)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        let remaining_rows = load_history_window(&mut tx, conversation_id).await?;
         tx.commit().await?;
+        tracing::info!(target: "ai", "Deleted {deleted} rows from conversation {conversation_id}");
 
         let mut hist = history.lock().await;
         let count = sync_history_window(&mut hist, remaining_rows, max_chars);

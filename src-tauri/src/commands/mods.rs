@@ -1,8 +1,8 @@
 // pattern: Imperative Shell
 
 use crate::error::KokoroError;
-use crate::ipc::wire::Response;
 use crate::ipc::wire::JsonPayload;
+use crate::ipc::wire::Response;
 use crate::mods::{ModManager, ModManifest, ModThemeJson};
 use crate::registry::manifest::RegistryEntry;
 use semver::{Version, VersionReq};
@@ -601,7 +601,19 @@ pub async fn get_mod_layout(
     mod_manager: State<'_, Mutex<ModManager>>,
 ) -> Result<Response<Option<JsonPayload>>, KokoroError> {
     let manager = mod_manager.lock().await;
-    Ok(Response(manager.get_active_layout().cloned().map(JsonPayload)))
+    Ok(Response(
+        manager.get_active_layout().cloned().map(JsonPayload),
+    ))
+}
+
+fn check_mod_distribution(bytes: &[u8]) -> Result<(), KokoroError> {
+    if cfg!(feature = "steam") {
+        let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).map_err(KokoroError::from)?;
+        if !read_manifest(&mut archive)?.allowed_in_distribution() {
+            return Err(KokoroError::Validation("steam_mod_restricted".into()));
+        }
+    }
+    Ok(())
 }
 
 #[command]
@@ -622,6 +634,7 @@ pub async fn install_mod(
         return Err(KokoroError::NotFound("File does not exist".to_string()));
     }
     let bytes = fs::read(archive_path).map_err(KokoroError::from)?;
+    check_mod_distribution(&bytes)?;
     let result = install_mod_archive(
         &bytes,
         &mods_dir,
@@ -656,6 +669,7 @@ pub async fn update_mod(
             candidate.id
         )));
     }
+    check_mod_distribution(&bytes)?;
     let result = install_mod_archive(
         &bytes,
         &mods_dir,
@@ -712,6 +726,7 @@ pub async fn install_mod_from_registry(
         let manager = mod_manager.lock().await;
         manager.mods_path.clone()
     };
+    check_mod_distribution(&bytes)?;
     let result = install_registry_mod_archive(
         &bytes,
         &authoritative,
@@ -761,6 +776,7 @@ pub async fn install_mod_from_url(
         let manager = mod_manager.lock().await;
         manager.mods_path.clone()
     };
+    check_mod_distribution(&bytes)?;
     let result = install_mod_archive(
         &bytes,
         &mods_dir,

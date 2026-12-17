@@ -141,6 +141,463 @@ pub(crate) fn apply_before_action_args_payload(
     payload.args
 }
 
+impl ToolExecutionOutcome {
+    pub fn tool_id(&self) -> &str {
+        self.action
+            .as_ref()
+            .map(|action| action.id.as_str())
+            .unwrap_or(self.invocation.name.as_str())
+    }
+
+    pub fn tool_name(&self) -> &str {
+        self.action
+            .as_ref()
+            .map(|action| action.name.as_str())
+            .unwrap_or(self.invocation.name.as_str())
+    }
+
+    pub fn tool_source(&self) -> Option<&str> {
+        self.action.as_ref().map(|action| match action.source {
+            crate::actions::registry::ActionSource::Builtin => "builtin",
+            crate::actions::registry::ActionSource::Mcp => "mcp",
+        })
+    }
+
+    pub fn tool_server_name(&self) -> Option<&str> {
+        self.action
+            .as_ref()
+            .and_then(|action| action.server_name.as_deref())
+    }
+
+    pub fn tool_needs_feedback(&self) -> bool {
+        self.needs_feedback
+    }
+
+    pub fn tool_permission_level(&self) -> Option<&str> {
+        self.action
+            .as_ref()
+            .map(|action| match action.permission_level {
+                crate::actions::registry::ActionPermissionLevel::Safe => "safe",
+                crate::actions::registry::ActionPermissionLevel::Elevated => "elevated",
+            })
+    }
+
+    pub fn tool_risk_tags(&self) -> Vec<&'static str> {
+        self.action
+            .as_ref()
+            .map(|action| {
+                action
+                    .risk_tags
+                    .iter()
+                    .map(risk_tag_label)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default()
+    }
+
+    pub fn result_line(&self) -> String {
+        match &self.result {
+            Ok(result) => format!("- {}: {}", self.tool_id(), result.message),
+            Err(error) => format!("- {}: Error: {}", self.tool_id(), error),
+        }
+    }
+}
+
+pub(crate) fn tool_metadata_value(
+    outcome: &ToolExecutionOutcome,
+    tool_call_id: &str,
+    turn_id: &str,
+) -> serde_json::Value {
+    serde_json::json!({
+        "type": "tool_result",
+        "turn_id": turn_id,
+        "tool_call_id": tool_call_id,
+        "tool_id": outcome.tool_id(),
+        "tool_name": outcome.tool_name(),
+        "source": outcome.tool_source(),
+        "server_name": outcome.tool_server_name(),
+        "needs_feedback": outcome.needs_feedback,
+        "permission_level": outcome.tool_permission_level(),
+        "risk_tags": outcome.tool_risk_tags(),
+    })
+}
+
+pub(crate) fn assistant_tool_call_metadata_value(
+    outcome: &ToolExecutionOutcome,
+    tool_call_id: &str,
+) -> serde_json::Value {
+    serde_json::json!({
+        "id": tool_call_id,
+        "tool_id": outcome.tool_id(),
+        "tool_name": outcome.tool_name(),
+        "source": outcome.tool_source(),
+        "server_name": outcome.tool_server_name(),
+        "needs_feedback": outcome.needs_feedback,
+        "permission_level": outcome.tool_permission_level(),
+        "risk_tags": outcome.tool_risk_tags(),
+        "arguments": serde_json::to_string(&outcome.invocation.args)
+            .unwrap_or_else(|_| "{}".to_string()),
+    })
+}
+
+#[cfg(test)]
+pub(crate) fn tool_metadata_value_for_test(
+    outcome: &ToolExecutionOutcome,
+    tool_call_id: &str,
+    turn_id: &str,
+) -> serde_json::Value {
+    tool_metadata_value(outcome, tool_call_id, turn_id)
+}
+
+#[cfg(test)]
+pub(crate) fn assistant_tool_call_metadata_value_for_test(
+    outcome: &ToolExecutionOutcome,
+    tool_call_id: &str,
+) -> serde_json::Value {
+    assistant_tool_call_metadata_value(outcome, tool_call_id)
+}
+
+pub(crate) async fn emit_after_action_invoke_with_protection(
+    hooks: &HookRuntime,
+    payload: &HookPayload,
+    cancel_rx: &mut Option<tokio::sync::watch::Receiver<bool>>,
+    tool_timeout: Option<std::time::Duration>,
+    tool_name: &str,
+) -> Result<(), ToolCancellationError> {
+    tokio::select! {
+        biased;
+        _ = wait_for_cancel_event(cancel_rx) => {
+            Err(ToolCancellationError)
+        }
+        _ = async {
+            if let Some(timeout) = tool_timeout {
+                if tokio::time::timeout(
+                    timeout,
+                    hooks.emit_best_effort(&HookEvent::AfterActionInvoke, payload),
+                )
+                .await
+                .is_err()
+                {
+                    tracing::warn!(
+                        target: "actions",
+                        "[Hook] AfterActionInvoke hook execution timed out after {}s for tool '{}'",
+                        timeout.as_secs(),
+                        tool_name
+                    );
+                }
+            } else {
+                hooks.emit_best_effort(&HookEvent::AfterActionInvoke, payload).await;
+            }
+        } => Ok(()),
+    }
+}
+
+pub(crate) struct ToolExecutionScope<'a> {
+    pub external_turn: Option<&'a crate::chat::persistence::ExternalTurn>,
+    pub memory_scope: Option<&'a Arc<crate::chat::ownership::MemoryWriteScope>>,
+    pub cue_names: Option<&'a Arc<std::collections::HashSet<String>>>,
+    pub request_id: &'a str,
+    pub turn_id: &'a str,
+    pub character_id: &'a str,
+    pub conversation_id: Option<&'a str>,
+    pub source: &'a str,
+    pub hooks: Option<&'a HookRuntime>,
+    pub allowed_tool_ids: Option<&'a std::collections::HashSet<String>>,
+}
+
+pub(crate) async fn execute_tool_calls_with_cancellation(
+    services: Arc<super::registry::ActionServices>,
+    registry_state: &Arc<RwLock<ActionRegistry>>,
+    tool_settings_state: &Arc<RwLock<ToolSettings>>,
+    scope: &ToolExecutionScope<'_>,
+    tool_calls: &[ToolInvocation],
+    mut cancel_rx: Option<tokio::sync::watch::Receiver<bool>>,
+    tool_timeout: Option<std::time::Duration>,
+) -> Result<Vec<ToolExecutionOutcome>, ToolCancellationError> {
+    let mut outcomes = Vec::with_capacity(tool_calls.len());
+    let hook_runtime = scope.hooks;
+    let conversation_id = || scope.conversation_id.map(str::to_owned);
+
+    for tool_call in tool_calls {
+        if let Some(rx) = cancel_rx.as_ref() {
+            if *rx.borrow() {
+                return Err(ToolCancellationError);
+            }
+        }
+
+        let gate = if let Some(hooks) = hook_runtime.as_ref() {
+            tokio::select! {
+                biased;
+                _ = wait_for_cancel_event(&mut cancel_rx) => {
+                    return Err(ToolCancellationError);
+                }
+                res = async {
+                    if let Some(timeout) = tool_timeout {
+                        tokio::time::timeout(
+                            timeout,
+                            hooks.emit_action_gate(
+                                &HookEvent::BeforeActionInvoke,
+                                &build_action_hook_payload(
+                                    conversation_id(),
+                                    scope.character_id,
+                                    Some(scope.source.to_owned()),
+                                    tool_call,
+                                    None,
+                                    None,
+                                    None,
+                                ),
+                            ),
+                        )
+                        .await
+                        .map_err(|_| "Hook execution timed out".to_string())
+                    } else {
+                        Ok(hooks
+                            .emit_action_gate(
+                                &HookEvent::BeforeActionInvoke,
+                                &build_action_hook_payload(
+                                    conversation_id(),
+                                    scope.character_id,
+                                    Some(scope.source.to_owned()),
+                                    tool_call,
+                                    None,
+                                    None,
+                                    None,
+                                ),
+                            )
+                            .await)
+                    }
+                } => {
+                    match res {
+                        Ok(outcome) => outcome,
+                        Err(err) => HookOutcome::Deny {
+                            reason: err,
+                        },
+                    }
+                }
+            }
+        } else {
+            HookOutcome::Continue
+        };
+
+        let gated = continue_unless_denied(gate, || ());
+        let (action, needs_feedback, permission_decision, result, registry_generation) = match gated
+        {
+            Err(error) => {
+                let generation = registry_state.read().await.generation();
+                (None, true, None, Err(error), generation)
+            }
+            Ok(()) => {
+                let resolved = {
+                    let registry = registry_state.read().await;
+                    let generation = registry.generation();
+                    (
+                        generation,
+                        registry.resolve_action_for_execution(&tool_call.name),
+                    )
+                };
+                let (registry_generation, resolved) = resolved;
+                let needs_feedback = resolved
+                    .as_ref()
+                    .map(|(action, _)| action.needs_feedback)
+                    .unwrap_or(true);
+
+                let action = resolved.as_ref().ok().map(|(action, _)| action.clone());
+                let (permission_decision, result) = match &resolved {
+                    Ok((action, handler)) => {
+                        let enabled = {
+                            let tool_settings = tool_settings_state.read().await;
+                            tool_settings.is_enabled(&action.id)
+                        };
+
+                        if scope
+                            .allowed_tool_ids
+                            .is_some_and(|ids| !ids.contains(&action.id))
+                        {
+                            (
+                                None,
+                                Err(format!("Tool '{}' is unavailable in this chat", action.id)),
+                            )
+                        } else if !enabled {
+                            (None, Err(format!("Tool '{}' is disabled", action.id)))
+                        } else {
+                            let permission_decision = {
+                                let tool_settings = tool_settings_state.read().await;
+                                evaluate_permission_decision(action, &tool_settings)
+                            };
+                            match permission_decision.clone() {
+                                PermissionDecision::Allow => {
+                                    let mut args_payload = build_before_action_args_payload(
+                                        conversation_id(),
+                                        scope.character_id,
+                                        Some(scope.source.to_owned()),
+                                        tool_call,
+                                        action,
+                                    );
+                                    let modify_outcome = if let Some(hooks) = hook_runtime.as_ref()
+                                    {
+                                        tokio::select! {
+                                            biased;
+                                            _ = wait_for_cancel_event(&mut cancel_rx) => {
+                                                return Err(ToolCancellationError);
+                                            }
+                                            res = async {
+                                                if let Some(timeout) = tool_timeout {
+                                                    tokio::time::timeout(
+                                                        timeout,
+                                                        hooks.emit_before_action_args_modify(
+                                                            &mut args_payload,
+                                                            HookModifyPolicy::Strict,
+                                                        ),
+                                                    )
+                                                    .await
+                                                    .map_err(|_| "Hook modify execution timed out".to_string())
+                                                } else {
+                                                    Ok(hooks
+                                                        .emit_before_action_args_modify(
+                                                            &mut args_payload,
+                                                            HookModifyPolicy::Strict,
+                                                        )
+                                                        .await)
+                                                }
+                                            } => res,
+                                        }
+                                    } else {
+                                        Ok(Ok(()))
+                                    };
+
+                                    match modify_outcome {
+                                        Ok(Ok(())) => {
+                                            let effective_args =
+                                                apply_before_action_args_payload(args_payload);
+                                            let ctx = ActionContext {
+                                                memory_scope: scope.memory_scope.cloned(),
+                                                cue_names: scope.cue_names.cloned(),
+                                                request_id: Some(scope.request_id.to_owned()),
+                                                turn_id: Some(scope.turn_id.to_owned()),
+                                                services: services.clone(),
+                                                character_id: scope.character_id.to_owned(),
+                                                conversation_id: conversation_id(),
+                                                source: Some(scope.source.to_owned()),
+                                            };
+                                            let record = if let Some(turn) =
+                                                scope.external_turn.filter(|_| {
+                                                    action.risk_tags.iter().any(|tag| {
+                                                        matches!(
+                                                            tag,
+                                                            ActionRiskTag::Write
+                                                                | ActionRiskTag::External
+                                                        )
+                                                    })
+                                                }) {
+                                                turn.mark_tool_dispatch().await
+                                            } else {
+                                                Ok(())
+                                            };
+                                            let exec_res = if let Err(error) = record {
+                                                Ok(Err(ActionError(error)))
+                                            } else {
+                                                tokio::select! {
+                                                    biased;
+                                                    _ = wait_for_cancel_event(&mut cancel_rx) => {
+                                                        return Err(ToolCancellationError);
+                                                    }
+                                                    res = async {
+                                                        if let Some(timeout) = tool_timeout {
+                                                            tokio::time::timeout(timeout, crate::actions::registry::dispatch_handler(handler.as_ref(), effective_args, ctx))
+                                                                .await
+                                                                .map_err(|_| {
+                                                                    format!(
+                                                                        "Tool '{}' execution timed out after {}s",
+                                                                        tool_call.name,
+                                                                        timeout.as_secs()
+                                                                    )
+                                                                })
+                                                        } else {
+                                                            Ok(crate::actions::registry::dispatch_handler(handler.as_ref(), effective_args, ctx).await)
+                                                        }
+                                                    } => res,
+                                                }
+                                            };
+                                            match exec_res {
+                                                Ok(Ok(res)) => (Some(permission_decision), Ok(res)),
+                                                Ok(Err(err)) => {
+                                                    (Some(permission_decision), Err(err.0))
+                                                }
+                                                Err(timeout_err) => {
+                                                    (Some(permission_decision), Err(timeout_err))
+                                                }
+                                            }
+                                        }
+                                        Ok(Err(error)) => (Some(permission_decision), Err(error)),
+                                        Err(timeout_err) => {
+                                            (Some(permission_decision), Err(timeout_err))
+                                        }
+                                    }
+                                }
+                                PermissionDecision::DenyPolicy { reason }
+                                | PermissionDecision::DenyPendingApproval { reason }
+                                | PermissionDecision::DenyFailClosed { reason } => {
+                                    (Some(permission_decision), Err(reason))
+                                }
+                            }
+                        }
+                    }
+                    Err(error) => (None, Err(error.0.clone())),
+                };
+
+                (
+                    action,
+                    needs_feedback,
+                    permission_decision,
+                    result,
+                    registry_generation,
+                )
+            }
+        };
+
+        if let Some(rx) = cancel_rx.as_ref() {
+            if *rx.borrow() {
+                return Err(ToolCancellationError);
+            }
+        }
+
+        if let Some(hooks) = hook_runtime.as_ref() {
+            let result_message = match &result {
+                Ok(value) => Some(value.message.clone()),
+                Err(error) => Some(error.clone()),
+            };
+            let payload = build_action_hook_payload(
+                conversation_id(),
+                scope.character_id,
+                Some(scope.source.to_owned()),
+                tool_call,
+                action.as_ref(),
+                Some(action_result_is_success(&result)),
+                result_message,
+            );
+            emit_after_action_invoke_with_protection(
+                hooks,
+                &payload,
+                &mut cancel_rx,
+                tool_timeout,
+                &tool_call.name,
+            )
+            .await?;
+        }
+
+        outcomes.push(ToolExecutionOutcome {
+            invocation: tool_call.clone(),
+            action,
+            registry_generation,
+            result,
+            needs_feedback,
+            permission_decision,
+        });
+    }
+
+    Ok(outcomes)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1124,461 +1581,4 @@ mod tests {
         assert_eq!(res, Ok(()));
         assert!(hook.called.load(std::sync::atomic::Ordering::SeqCst));
     }
-}
-
-impl ToolExecutionOutcome {
-    pub fn tool_id(&self) -> &str {
-        self.action
-            .as_ref()
-            .map(|action| action.id.as_str())
-            .unwrap_or(self.invocation.name.as_str())
-    }
-
-    pub fn tool_name(&self) -> &str {
-        self.action
-            .as_ref()
-            .map(|action| action.name.as_str())
-            .unwrap_or(self.invocation.name.as_str())
-    }
-
-    pub fn tool_source(&self) -> Option<&str> {
-        self.action.as_ref().map(|action| match action.source {
-            crate::actions::registry::ActionSource::Builtin => "builtin",
-            crate::actions::registry::ActionSource::Mcp => "mcp",
-        })
-    }
-
-    pub fn tool_server_name(&self) -> Option<&str> {
-        self.action
-            .as_ref()
-            .and_then(|action| action.server_name.as_deref())
-    }
-
-    pub fn tool_needs_feedback(&self) -> bool {
-        self.needs_feedback
-    }
-
-    pub fn tool_permission_level(&self) -> Option<&str> {
-        self.action
-            .as_ref()
-            .map(|action| match action.permission_level {
-                crate::actions::registry::ActionPermissionLevel::Safe => "safe",
-                crate::actions::registry::ActionPermissionLevel::Elevated => "elevated",
-            })
-    }
-
-    pub fn tool_risk_tags(&self) -> Vec<&'static str> {
-        self.action
-            .as_ref()
-            .map(|action| {
-                action
-                    .risk_tags
-                    .iter()
-                    .map(risk_tag_label)
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default()
-    }
-
-    pub fn result_line(&self) -> String {
-        match &self.result {
-            Ok(result) => format!("- {}: {}", self.tool_id(), result.message),
-            Err(error) => format!("- {}: Error: {}", self.tool_id(), error),
-        }
-    }
-}
-
-pub(crate) fn tool_metadata_value(
-    outcome: &ToolExecutionOutcome,
-    tool_call_id: &str,
-    turn_id: &str,
-) -> serde_json::Value {
-    serde_json::json!({
-        "type": "tool_result",
-        "turn_id": turn_id,
-        "tool_call_id": tool_call_id,
-        "tool_id": outcome.tool_id(),
-        "tool_name": outcome.tool_name(),
-        "source": outcome.tool_source(),
-        "server_name": outcome.tool_server_name(),
-        "needs_feedback": outcome.needs_feedback,
-        "permission_level": outcome.tool_permission_level(),
-        "risk_tags": outcome.tool_risk_tags(),
-    })
-}
-
-pub(crate) fn assistant_tool_call_metadata_value(
-    outcome: &ToolExecutionOutcome,
-    tool_call_id: &str,
-) -> serde_json::Value {
-    serde_json::json!({
-        "id": tool_call_id,
-        "tool_id": outcome.tool_id(),
-        "tool_name": outcome.tool_name(),
-        "source": outcome.tool_source(),
-        "server_name": outcome.tool_server_name(),
-        "needs_feedback": outcome.needs_feedback,
-        "permission_level": outcome.tool_permission_level(),
-        "risk_tags": outcome.tool_risk_tags(),
-        "arguments": serde_json::to_string(&outcome.invocation.args)
-            .unwrap_or_else(|_| "{}".to_string()),
-    })
-}
-
-#[cfg(test)]
-pub(crate) fn tool_metadata_value_for_test(
-    outcome: &ToolExecutionOutcome,
-    tool_call_id: &str,
-    turn_id: &str,
-) -> serde_json::Value {
-    tool_metadata_value(outcome, tool_call_id, turn_id)
-}
-
-#[cfg(test)]
-pub(crate) fn assistant_tool_call_metadata_value_for_test(
-    outcome: &ToolExecutionOutcome,
-    tool_call_id: &str,
-) -> serde_json::Value {
-    assistant_tool_call_metadata_value(outcome, tool_call_id)
-}
-
-pub(crate) async fn emit_after_action_invoke_with_protection(
-    hooks: &HookRuntime,
-    payload: &HookPayload,
-    cancel_rx: &mut Option<tokio::sync::watch::Receiver<bool>>,
-    tool_timeout: Option<std::time::Duration>,
-    tool_name: &str,
-) -> Result<(), ToolCancellationError> {
-    tokio::select! {
-        biased;
-        _ = wait_for_cancel_event(cancel_rx) => {
-            Err(ToolCancellationError)
-        }
-        _ = async {
-            if let Some(timeout) = tool_timeout {
-                if tokio::time::timeout(
-                    timeout,
-                    hooks.emit_best_effort(&HookEvent::AfterActionInvoke, payload),
-                )
-                .await
-                .is_err()
-                {
-                    tracing::warn!(
-                        target: "actions",
-                        "[Hook] AfterActionInvoke hook execution timed out after {}s for tool '{}'",
-                        timeout.as_secs(),
-                        tool_name
-                    );
-                }
-            } else {
-                hooks.emit_best_effort(&HookEvent::AfterActionInvoke, payload).await;
-            }
-        } => Ok(()),
-    }
-}
-
-pub(crate) struct ToolExecutionScope<'a> {
-    pub external_turn: Option<&'a crate::chat::persistence::ExternalTurn>,
-    pub memory_scope: Option<&'a Arc<crate::chat::ownership::MemoryWriteScope>>,
-    pub cue_names: Option<&'a Arc<std::collections::HashSet<String>>>,
-    pub request_id: &'a str,
-    pub turn_id: &'a str,
-    pub character_id: &'a str,
-    pub conversation_id: Option<&'a str>,
-    pub source: &'a str,
-    pub hooks: Option<&'a HookRuntime>,
-    pub allowed_tool_ids: Option<&'a std::collections::HashSet<String>>,
-}
-
-pub(crate) async fn execute_tool_calls_with_cancellation(
-    services: Arc<super::registry::ActionServices>,
-    registry_state: &Arc<RwLock<ActionRegistry>>,
-    tool_settings_state: &Arc<RwLock<ToolSettings>>,
-    scope: &ToolExecutionScope<'_>,
-    tool_calls: &[ToolInvocation],
-    mut cancel_rx: Option<tokio::sync::watch::Receiver<bool>>,
-    tool_timeout: Option<std::time::Duration>,
-) -> Result<Vec<ToolExecutionOutcome>, ToolCancellationError> {
-    let mut outcomes = Vec::with_capacity(tool_calls.len());
-    let hook_runtime = scope.hooks;
-    let conversation_id = || scope.conversation_id.map(str::to_owned);
-
-    for tool_call in tool_calls {
-        if let Some(rx) = cancel_rx.as_ref() {
-            if *rx.borrow() {
-                return Err(ToolCancellationError);
-            }
-        }
-
-        let gate = if let Some(hooks) = hook_runtime.as_ref() {
-            tokio::select! {
-                biased;
-                _ = wait_for_cancel_event(&mut cancel_rx) => {
-                    return Err(ToolCancellationError);
-                }
-                res = async {
-                    if let Some(timeout) = tool_timeout {
-                        tokio::time::timeout(
-                            timeout,
-                            hooks.emit_action_gate(
-                                &HookEvent::BeforeActionInvoke,
-                                &build_action_hook_payload(
-                                    conversation_id(),
-                                    scope.character_id,
-                                    Some(scope.source.to_owned()),
-                                    tool_call,
-                                    None,
-                                    None,
-                                    None,
-                                ),
-                            ),
-                        )
-                        .await
-                        .map_err(|_| "Hook execution timed out".to_string())
-                    } else {
-                        Ok(hooks
-                            .emit_action_gate(
-                                &HookEvent::BeforeActionInvoke,
-                                &build_action_hook_payload(
-                                    conversation_id(),
-                                    scope.character_id,
-                                    Some(scope.source.to_owned()),
-                                    tool_call,
-                                    None,
-                                    None,
-                                    None,
-                                ),
-                            )
-                            .await)
-                    }
-                } => {
-                    match res {
-                        Ok(outcome) => outcome,
-                        Err(err) => HookOutcome::Deny {
-                            reason: err,
-                        },
-                    }
-                }
-            }
-        } else {
-            HookOutcome::Continue
-        };
-
-        let gated = continue_unless_denied(gate, || ());
-        let (action, needs_feedback, permission_decision, result, registry_generation) = match gated
-        {
-            Err(error) => {
-                let generation = registry_state.read().await.generation();
-                (None, true, None, Err(error), generation)
-            }
-            Ok(()) => {
-                let resolved = {
-                    let registry = registry_state.read().await;
-                    let generation = registry.generation();
-                    (
-                        generation,
-                        registry.resolve_action_for_execution(&tool_call.name),
-                    )
-                };
-                let (registry_generation, resolved) = resolved;
-                let needs_feedback = resolved
-                    .as_ref()
-                    .map(|(action, _)| action.needs_feedback)
-                    .unwrap_or(true);
-
-                let action = resolved.as_ref().ok().map(|(action, _)| action.clone());
-                let (permission_decision, result) = match &resolved {
-                    Ok((action, handler)) => {
-                        let enabled = {
-                            let tool_settings = tool_settings_state.read().await;
-                            tool_settings.is_enabled(&action.id)
-                        };
-
-                        if scope
-                            .allowed_tool_ids
-                            .is_some_and(|ids| !ids.contains(&action.id))
-                        {
-                            (
-                                None,
-                                Err(format!("Tool '{}' is unavailable in this chat", action.id)),
-                            )
-                        } else if !enabled {
-                            (None, Err(format!("Tool '{}' is disabled", action.id)))
-                        } else {
-                            let permission_decision = {
-                                let tool_settings = tool_settings_state.read().await;
-                                evaluate_permission_decision(action, &tool_settings)
-                            };
-                            match permission_decision.clone() {
-                                PermissionDecision::Allow => {
-                                    let mut args_payload = build_before_action_args_payload(
-                                        conversation_id(),
-                                        scope.character_id,
-                                        Some(scope.source.to_owned()),
-                                        tool_call,
-                                        action,
-                                    );
-                                    let modify_outcome = if let Some(hooks) = hook_runtime.as_ref()
-                                    {
-                                        tokio::select! {
-                                            biased;
-                                            _ = wait_for_cancel_event(&mut cancel_rx) => {
-                                                return Err(ToolCancellationError);
-                                            }
-                                            res = async {
-                                                if let Some(timeout) = tool_timeout {
-                                                    tokio::time::timeout(
-                                                        timeout,
-                                                        hooks.emit_before_action_args_modify(
-                                                            &mut args_payload,
-                                                            HookModifyPolicy::Strict,
-                                                        ),
-                                                    )
-                                                    .await
-                                                    .map_err(|_| "Hook modify execution timed out".to_string())
-                                                } else {
-                                                    Ok(hooks
-                                                        .emit_before_action_args_modify(
-                                                            &mut args_payload,
-                                                            HookModifyPolicy::Strict,
-                                                        )
-                                                        .await)
-                                                }
-                                            } => res,
-                                        }
-                                    } else {
-                                        Ok(Ok(()))
-                                    };
-
-                                    match modify_outcome {
-                                        Ok(Ok(())) => {
-                                            let effective_args =
-                                                apply_before_action_args_payload(args_payload);
-                                            let ctx = ActionContext {
-                                                memory_scope: scope.memory_scope.cloned(),
-                                                cue_names: scope.cue_names.cloned(),
-                                                request_id: Some(scope.request_id.to_owned()),
-                                                turn_id: Some(scope.turn_id.to_owned()),
-                                                services: services.clone(),
-                                                character_id: scope.character_id.to_owned(),
-                                                conversation_id: conversation_id(),
-                                                source: Some(scope.source.to_owned()),
-                                            };
-                                            let record = if let Some(turn) =
-                                                scope.external_turn.filter(|_| {
-                                                    action.risk_tags.iter().any(|tag| {
-                                                        matches!(
-                                                            tag,
-                                                            ActionRiskTag::Write
-                                                                | ActionRiskTag::External
-                                                        )
-                                                    })
-                                                }) {
-                                                turn.mark_tool_dispatch().await
-                                            } else {
-                                                Ok(())
-                                            };
-                                            let exec_res = if let Err(error) = record {
-                                                Ok(Err(ActionError(error)))
-                                            } else {
-                                                tokio::select! {
-                                                    biased;
-                                                    _ = wait_for_cancel_event(&mut cancel_rx) => {
-                                                        return Err(ToolCancellationError);
-                                                    }
-                                                    res = async {
-                                                        if let Some(timeout) = tool_timeout {
-                                                            tokio::time::timeout(timeout, crate::actions::registry::dispatch_handler(handler.as_ref(), effective_args, ctx))
-                                                                .await
-                                                                .map_err(|_| {
-                                                                    format!(
-                                                                        "Tool '{}' execution timed out after {}s",
-                                                                        tool_call.name,
-                                                                        timeout.as_secs()
-                                                                    )
-                                                                })
-                                                        } else {
-                                                            Ok(crate::actions::registry::dispatch_handler(handler.as_ref(), effective_args, ctx).await)
-                                                        }
-                                                    } => res,
-                                                }
-                                            };
-                                            match exec_res {
-                                                Ok(Ok(res)) => (Some(permission_decision), Ok(res)),
-                                                Ok(Err(err)) => {
-                                                    (Some(permission_decision), Err(err.0))
-                                                }
-                                                Err(timeout_err) => {
-                                                    (Some(permission_decision), Err(timeout_err))
-                                                }
-                                            }
-                                        }
-                                        Ok(Err(error)) => (Some(permission_decision), Err(error)),
-                                        Err(timeout_err) => {
-                                            (Some(permission_decision), Err(timeout_err))
-                                        }
-                                    }
-                                }
-                                PermissionDecision::DenyPolicy { reason }
-                                | PermissionDecision::DenyPendingApproval { reason }
-                                | PermissionDecision::DenyFailClosed { reason } => {
-                                    (Some(permission_decision), Err(reason))
-                                }
-                            }
-                        }
-                    }
-                    Err(error) => (None, Err(error.0.clone())),
-                };
-
-                (
-                    action,
-                    needs_feedback,
-                    permission_decision,
-                    result,
-                    registry_generation,
-                )
-            }
-        };
-
-        if let Some(rx) = cancel_rx.as_ref() {
-            if *rx.borrow() {
-                return Err(ToolCancellationError);
-            }
-        }
-
-        if let Some(hooks) = hook_runtime.as_ref() {
-            let result_message = match &result {
-                Ok(value) => Some(value.message.clone()),
-                Err(error) => Some(error.clone()),
-            };
-            let payload = build_action_hook_payload(
-                conversation_id(),
-                scope.character_id,
-                Some(scope.source.to_owned()),
-                tool_call,
-                action.as_ref(),
-                Some(action_result_is_success(&result)),
-                result_message,
-            );
-            emit_after_action_invoke_with_protection(
-                hooks,
-                &payload,
-                &mut cancel_rx,
-                tool_timeout,
-                &tool_call.name,
-            )
-            .await?;
-        }
-
-        outcomes.push(ToolExecutionOutcome {
-            invocation: tool_call.clone(),
-            action,
-            registry_generation,
-            result,
-            needs_feedback,
-            permission_decision,
-        });
-    }
-
-    Ok(outcomes)
 }

@@ -615,9 +615,23 @@ export async function onModScriptEvent(
 
 export type Live2dModelInfo = IpcResponse<"listLive2dModels">[number];
 
+export type VrmModelInfo = IpcResponse<"listVrmModels">[number];
+
+export function listVrmModels(): Promise<VrmModelInfo[]> {
+    return withKokoroError(commands.listVrmModels());
+}
+
+export function importVrmModel(path: string): Promise<VrmModelInfo> {
+    return withKokoroError(commands.importVrmModel(path));
+}
+
+export async function deleteVrmModel(id: string): Promise<void> {
+    await withKokoroError(commands.deleteVrmModel(id));
+}
+
 export type Live2dCueBinding = NonNullable<Live2dModelProfile["cue_map"][string]>;
 
-export const BUILTIN_LIVE2D_MODEL_PATH = "__builtin__/hiyori/hiyori_pro_t11.model3.json";
+export { BUILTIN_LIVE2D_MODEL_PATH } from "../features/live2d/live2d-model-url";
 
 export type Live2dModelProfile = IpcResponse<"getLive2dModelProfile">;
 
@@ -862,6 +876,16 @@ export type MemoryDreamingSummary = IpcResponse<"getDreamingSummary">;
 export type MemoryDreamRunResult = IpcResponse<"runDreamNow">;
 
 export type MemoryEmbeddingModelStatus = IpcResponse<"getMemoryEmbeddingModelStatus">;
+
+export type AlignmentStatus = IpcResponse<"getAlignmentStatus">;
+
+export async function getAlignmentStatus(): Promise<AlignmentStatus> {
+    return withKokoroError(commands.getAlignmentStatus());
+}
+
+export async function downloadAlignmentModel() {
+    await withKokoroError(commands.downloadAlignmentModel());
+}
 
 export type MemoryEmbeddingModelDownloadProgress = IpcEventPayload<typeof events.memoryEmbeddingModelProgress>;
 

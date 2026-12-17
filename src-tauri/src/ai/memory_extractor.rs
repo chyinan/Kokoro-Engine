@@ -6,7 +6,7 @@
 //! Extracted memories are stored via MemoryManager for future RAG retrieval.
 
 use crate::ai::context::{
-    acquire_database_operation_read_guard, is_memory_candidate_message, Message,
+    acquire_database_operation_read_guard, is_memory_candidate_message, memory_transcript, Message,
 };
 use crate::ai::memory::MemoryManager;
 use crate::llm::messages::{system_message, user_text_message};
@@ -218,11 +218,10 @@ pub async fn extract_and_store_memories_with_options(
     };
 
     // Build the conversation transcript for the LLM
-    let transcript = candidate_history
-        .iter()
-        .map(|m| format!("{}: {}", m.role, m.content))
-        .collect::<Vec<_>>()
-        .join("\n");
+    let Some(transcript) = memory_transcript(candidate_history, options.target_language.as_deref())
+    else {
+        return;
+    };
 
     let messages = vec![
         system_message(format!("{}{}", extraction_prompt(&options), existing_block)),
@@ -253,8 +252,7 @@ pub async fn extract_and_store_memories_with_options(
                         {
                             tracing::error!(
                                 target: "memory",
-                                "[Memory] Failed to store structured memory '{}': {}",
-                                content,
+                                "[Memory] Failed to store structured memory: {}",
                                 e
                             );
                         }
@@ -289,7 +287,7 @@ pub async fn extract_and_store_memories_with_options(
                         )
                         .await
                     {
-                        tracing::error!(target: "memory", "[Memory] Failed to store memory '{}': {}", memory, e);
+                        tracing::error!(target: "memory", "[Memory] Failed to store memory: {}", e);
                     }
                 }
                 tracing::info!(
@@ -311,8 +309,8 @@ pub async fn extract_and_store_memories_with_options(
                     {
                         tracing::error!(
                             target: "memory",
-                            "[Memory] Failed to store scored memory '{}': {}",
-                            sf.fact, e
+                            "[Memory] Failed to store scored memory: {}",
+                            e
                         );
                     }
                 }

@@ -117,6 +117,10 @@ pub struct JailbreakConfig {
 
 /// Load jailbreak prompt from disk with automatic backup recovery if missing or corrupted.
 pub fn load_jailbreak_prompt(path: &Path) -> Option<String> {
+    // Recovery can write to the profile shared with the community build.
+    if !crate::distribution::ALLOW_JAILBREAK {
+        return None;
+    }
     load_optional_json_config::<JailbreakConfig>(path, "JAILBREAK").map(|config| config.prompt)
 }
 
@@ -434,7 +438,7 @@ mod tests {
     fn memory_upgrade_config_defaults_include_event_cooldown() {
         let config = MemoryUpgradeConfig::default();
 
-        assert_eq!(config.event_trigger_enabled, true);
+        assert!(config.event_trigger_enabled);
         assert_eq!(config.event_cooldown_secs, 120);
         assert_eq!(
             config,

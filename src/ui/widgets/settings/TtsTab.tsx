@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo, useRef } from "react";
+import SpeechAlignment from "./SpeechAlignment";
 import { useTranslation } from "react-i18next";
 import { clsx } from "clsx";
 import { RefreshCw } from "lucide-react";
@@ -6,15 +7,17 @@ import { motion } from "framer-motion";
 import { inputClasses, labelClasses, sectionHeadingClasses } from "../../styles/settings-primitives";
 import { Select } from "@/components/ui/select";
 import { createEventSubscriptions } from "@/lib/event-subscriptions";
+import { moderationMessage } from "@/lib/moderation";
 import {
     createTtsRequestId, getKokoroErrorMessage, synthesize, onTtsPlaybackError,
     type ProviderStatus, type VoiceProfile, type TtsSystemConfig,
 } from "@/lib/kokoro-bridge";
 import type { ProviderConfigData } from "@/core/types/mod";
-import { getTtsVoiceOptions, isOpenAITtsModelVoiceSupported, isReferenceCloneProviderType, stripTtsProviderVoiceId } from "./tts-voice";
+import { getTtsVoiceOptions, isOpenAITtsModelVoiceSupported, isReferenceCloneProviderType, normalizeTtsVoice, stripTtsProviderVoiceId } from "./tts-voice";
 import { TtsProviderCard } from "./TtsProviderCard";
 
 const providerTypeLabel = (providerType: string) =>
+    providerType === "headtts" ? "HeadTTS" :
     providerType === "omnivoice" ? "OmniVoice" :
         providerType === "openai_realtime" ? "OpenAI Realtime TTS" : providerType.replace("_", " ");
 
@@ -131,6 +134,7 @@ export default function TtsTab({
             api_key: "",
             ...(type === "openai_realtime" && { api_key_env: "OPENAI_API_KEY" }),
             extra: {},
+            ...(type === "headtts" && { base_url: "http://127.0.0.1:8882", default_voice: "af_bella" }),
             // Seed a sensible default voice so normalizeTtsVoice never has to
             // fall back to the first alphabetical entry in the voice list.
             ...(type === "edge_tts" && { default_voice: "zh-CN-XiaoyiNeural" }),
@@ -205,6 +209,7 @@ export default function TtsTab({
             </div>
 
             {/* Section: Playback Settings */}
+            <SpeechAlignment />
             <div className="space-y-4">
                 <h3 className={clsx(sectionHeadingClasses, "mb-3")}>{t("settings.tts.active_settings.title")}</h3>
 
@@ -216,6 +221,8 @@ export default function TtsTab({
                         onChange={providerId => {
                             if (providerId !== ttsProviderId) {
                                 stopPreview();
+                                setCustomVoiceProviderId(null);
+                                onTtsVoiceChange(normalizeTtsVoice(providerId, "", voices, ttsConfig));
                             }
                             onTtsProviderIdChange(providerId);
                         }}
@@ -361,7 +368,7 @@ export default function TtsTab({
                     )}
                     {testError && (
                         <p role="alert" className="mt-2 text-xs text-[var(--color-error)]">
-                            {testError}
+                            {moderationMessage(testError, t) ?? testError}
                         </p>
                     )}
                 </div>
@@ -403,7 +410,7 @@ export default function TtsTab({
                 {/* Add Provider Dropdown */}
                 <div className="pt-2">
                     <div className="grid grid-cols-2 gap-2">
-                        {["openai", "openai_realtime", "edge_tts", "local_vits", "gpt_sovits", "omnivoice", "azure", "elevenlabs"].map(type => (
+                        {["openai", "openai_realtime", "edge_tts", "headtts", "local_vits", "gpt_sovits", "omnivoice", "azure", "elevenlabs"].map(type => (
                             <button
                                 key={type}
                                 onClick={() => addProvider(type)}

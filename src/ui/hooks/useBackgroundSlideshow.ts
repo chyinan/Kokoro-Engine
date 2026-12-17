@@ -28,7 +28,7 @@ export const DEFAULT_BACKGROUND_CONFIG: BackgroundConfig = {
 const DEFAULT_BACKGROUND_URL = "/backgrounds/default-cozy-room.png";
 type StoredBackgroundImage = { id: number; url: string };
 
-export function normalizeBackgroundConfigForImageCount(config: BackgroundConfig, imageCount: number): BackgroundConfig {
+export function normalizeBackgroundConfigForImageCount(config: BackgroundConfig, imageCount: number | null): BackgroundConfig {
     if (imageCount === 0 && config.mode === "slideshow") {
         return { ...config, mode: "static" };
     }
@@ -110,17 +110,18 @@ export function useBackgroundSlideshow() {
         currentUrlRef.current = currentUrl;
     }, [currentUrl]);
 
+    // A partial list after a failed read cannot establish that the library is empty.
+    const imageCount = imagesLoaded ? images.length : null;
+
     // Persist config changes
     const setConfig = useCallback((update: Partial<BackgroundConfig>) => {
         setConfigState(prev => {
             const merged = { ...prev, ...update };
-            const next = imagesLoaded
-                ? normalizeBackgroundConfigForImageCount(merged, storedImages.length)
-                : merged;
+            const next = normalizeBackgroundConfigForImageCount(merged, imageCount);
             saveConfig(next);
             return next;
         });
-    }, [imagesLoaded, storedImages.length]);
+    }, [imageCount]);
 
     // Keep clear and import in click order, even if the previous batch failed.
     const enqueueBatch = useCallback(<T,>(operation: (active: () => boolean) => Promise<T>) => {
@@ -195,7 +196,7 @@ export function useBackgroundSlideshow() {
                 }
             }
 
-            if (remainingImages.length === 0) {
+            if (imagesLoaded && remainingImages.length === 0) {
                 setConfigState(prev => {
                     const next = normalizeBackgroundConfigForImageCount(prev, 0);
                     if (next === prev) return prev;
@@ -207,7 +208,7 @@ export function useBackgroundSlideshow() {
             console.error("Failed to delete image:", e);
             throw e;
         }
-    }, []);
+    }, [imagesLoaded]);
 
     // Clear all images
     const clearImages = useCallback(() => enqueueBatch(async active => {
@@ -218,6 +219,7 @@ export function useBackgroundSlideshow() {
             storedImagesRef.current.forEach(img => URL.revokeObjectURL(img.url));
             storedImagesRef.current = [];
             setStoredImages([]);
+            setImagesLoaded(true);
             indexRef.current = 0;
             setCurrentIndex(0);
             currentUrlRef.current = null;
@@ -302,5 +304,6 @@ export function useBackgroundSlideshow() {
         clearImages,
         nextImage,
         imageCount: images.length,
+        imagesLoaded,
     };
 }

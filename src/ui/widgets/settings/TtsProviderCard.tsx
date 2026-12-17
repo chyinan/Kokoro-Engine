@@ -218,7 +218,7 @@ export function TtsProviderCard({
                         )}
 
                         {/* Base URL Field */}
-                        {(isOpenAI || provider.provider_type === "local_vits" || provider.provider_type === "gpt_sovits") && (
+                        {(isOpenAI || provider.provider_type === "headtts" || provider.provider_type === "local_vits" || provider.provider_type === "gpt_sovits") && (
                             <div>
                                 <label className={labelClasses}>
                                     {(provider.provider_type.includes("local") || provider.provider_type === "gpt_sovits") ? t("settings.tts.fields.server_url") : t("settings.tts.fields.base_url")}
@@ -228,6 +228,7 @@ export function TtsProviderCard({
                                     value={provider.base_url || provider.endpoint || ""}
                                     onChange={e => onUpdate({ base_url: e.target.value })}
                                     placeholder={
+                                        provider.provider_type === "headtts" ? "http://127.0.0.1:8882" :
                                         provider.provider_type === "openai_realtime" ? "https://api.openai.com/v1" :
                                             provider.provider_type === "gpt_sovits" ? "http://127.0.0.1:9880" :
                                             provider.provider_type.includes("local") ? "http://127.0.0.1:5000" :
@@ -235,6 +236,9 @@ export function TtsProviderCard({
                                     }
                                     className={clsx(inputClasses, "font-mono text-xs")}
                                 />
+                                {provider.provider_type === "headtts" && (
+                                    <p className="text-xs text-[var(--color-text-muted)] mt-1">{t("settings.tts.fields.headtts_hint")}</p>
+                                )}
                                 {provider.provider_type === "gpt_sovits" && (
                                     <p className="text-[10px] text-[var(--color-text-muted)] mt-1">
                                         Requires running <code className="text-[var(--color-accent)]">api_v2.py</code> separately (not the WebUI)
