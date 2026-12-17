@@ -299,7 +299,7 @@ describe("backup character mapping UI", () => {
       characters: [{ id: "local-kokoro", name: "Kokoro", memory_count: 3, conversation_count: 1 }],
     });
     await renderBackupTab();
-    expect(byText("button", "Kokoro")[0]?.textContent).toBe("Kokoro");
+    expect(byText("button", "Kokoro")[0]?.textContent).toBe("settings.backup.character_target_existing_id:Kokoro");
     expect(importData).not.toHaveBeenCalled();
     await act(async () => click(byText("button", "settings.backup.conflict_" + strategy)[0]));
     await act(async () => click(byText("button", "settings.backup.confirm_import")[0]));
@@ -344,6 +344,43 @@ describe("backup character mapping UI", () => {
       "settings.backup.character_target_merge:Kokoro",
       "settings.backup.character_target_new",
     ]);
+  });
+
+  it.each(["Kokoro", "Renamed Kokoro"])("keeps the original id when the local role is %s", async localName => {
+    type LocalCharacter = Awaited<ReturnType<typeof listCharacters>>[number];
+    const locals = [
+      { id: "remote-kokoro", name: localName },
+      { id: "different-kokoro", name: "Kokoro" },
+    ] as LocalCharacter[];
+    // Check both an unchanged local role and a renamed role whose old name
+    // now belongs to another local. Neither should create an implicit merge.
+    vi.mocked(listCharacters).mockResolvedValueOnce(localName === "Kokoro" ? locals.slice(0, 1) : locals);
+    await renderBackupTab();
+
+    expect(byText("button", "settings.backup.character_target_existing_id")).toHaveLength(1);
+    await openSelect("settings.backup.character_target_existing_id");
+    expect(byText("#select-portal-root div", "settings.backup.character_target_merge:" + localName)).toHaveLength(0);
+    await chooseOption("settings.backup.character_target_existing_id");
+    await act(async () => click(byText("button", "settings.backup.conflict_skip")[0]));
+    await act(async () => click(byText("button", "settings.backup.confirm_import")[0]));
+    expect(importData).toHaveBeenCalledExactlyOnceWith("/tmp/backup.kokoro", expect.objectContaining({
+      conflict_strategy: "skip", character_merges: [], ignored_characters: [],
+    }));
+  });
+
+  it("keeps an explicit merge to a different role available for an existing id", async () => {
+    type LocalCharacter = Awaited<ReturnType<typeof listCharacters>>[number];
+    vi.mocked(listCharacters).mockResolvedValueOnce([
+      { id: "remote-kokoro", name: "Renamed Kokoro" },
+      { id: "different-kokoro", name: "Kokoro" },
+    ] as LocalCharacter[]);
+    await renderBackupTab();
+    await openSelect("settings.backup.character_target_existing_id");
+    await chooseOption("settings.backup.character_target_merge:Kokoro");
+    await act(async () => click(byText("button", "settings.backup.confirm_import")[0]));
+    expect(importData).toHaveBeenCalledExactlyOnceWith("/tmp/backup.kokoro", expect.objectContaining({
+      character_merges: [{ imported_id: "remote-kokoro", target_id: "different-kokoro" }],
+    }));
   });
 
   it("sends a character_merges payload for the entries the user changed", async () => {

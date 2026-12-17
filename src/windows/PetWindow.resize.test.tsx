@@ -32,7 +32,8 @@ vi.mock("../features/vrm/VrmViewer", () => ({
 }));
 vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock("../core/services", () => ({ audioPlayer: { isPlaying: false, onPlayStateChange: () => () => {} }, ttsService: { init: vi.fn(), cleanup: vi.fn() } }));
-vi.mock("../features/pet/usePetChat", () => ({ usePetChat: () => ({ isStreaming: false, sendMessage: vi.fn() }) }));
+const sendPetMessage = vi.hoisted(() => vi.fn<(text: string) => Promise<void>>());
+vi.mock("../features/pet/usePetChat", () => ({ usePetChat: () => ({ isStreaming: false, sendMessage: sendPetMessage }) }));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 let config: PetConfig_Serialize;
@@ -525,6 +526,57 @@ it("does not save an older drop over a newer one", async () => {
     await dropAt(140);
     await act(async () => drop.resolve());
     expect(config).toMatchObject({ position_x: 50, position_y: 10 });
+});
+
+async function openPetInput() {
+    const toggle = vi.mocked(listen).mock.calls.find(([event]) => event === "toggle-chat-input")![1];
+    await act(async () => toggle({ event: "toggle-chat-input", id: 1, payload: null }));
+    return container.querySelector<HTMLInputElement>('input[placeholder="说点什么..."]')!;
+}
+
+const writePetInput = (input: HTMLInputElement, text: string) => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, text);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+};
+
+it.each(["Enter", "Escape"] as const)("keeps desktop-pet chat open while composing with %s", async key => {
+    sendPetMessage.mockResolvedValue(undefined);
+    await act(async () => root.render(<PetWindow />));
+    const input = await openPetInput();
+    await act(async () => {
+        input.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+        writePetInput(input, "nihao");
+    });
+    await act(async () => {
+        input.dispatchEvent(new KeyboardEvent("keydown", { key, isComposing: true, bubbles: true }));
+    });
+    expect(sendPetMessage).not.toHaveBeenCalled();
+    expect(input.isConnected).toBe(true);
+    expect(input.value).toBe("nihao");
+
+    await act(async () => {
+        input.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "你好" }));
+        writePetInput(input, "你好");
+    });
+    await act(async () => {
+        input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    expect(sendPetMessage).toHaveBeenCalledExactlyOnceWith("你好");
+    expect(input.isConnected).toBe(false);
+});
+
+it("still closes desktop-pet chat on ordinary Escape and retains the unsent draft", async () => {
+    await act(async () => root.render(<PetWindow />));
+    const input = await openPetInput();
+    await act(async () => {
+        writePetInput(input, "unsent draft");
+    });
+    await act(async () => {
+        input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    expect(sendPetMessage).not.toHaveBeenCalled();
+    expect(input.isConnected).toBe(false);
+    expect((await openPetInput()).value).toBe("unsent draft");
 });
 
 const wheelUp = () => act(async () => {

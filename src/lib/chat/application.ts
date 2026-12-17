@@ -254,15 +254,14 @@ export class ChatApplication {
   }
   private async mutate<T>(operation: () => Promise<T>): Promise<T> {
     const result = this.beginMutation(operation);
-    let value: T;
     try {
-      value = await result;
-    } catch (error) {
-      await this.finishMutation().catch(() => {});
-      throw error;
+      return await result;
+    } finally {
+      // A failed refresh cannot change the outcome of a completed command.
+      await this.finishMutation().catch(() => {
+        console.warn("[Chat] History refresh after mutation failed; will retry on poll");
+      });
     }
-    await this.finishMutation();
-    return value;
   }
   private finishMutation() {
     this.mutation = null;

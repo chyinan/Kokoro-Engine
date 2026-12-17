@@ -78,7 +78,7 @@ export function BackupTab({
         const original = localCharacters.find(local => local.id === id);
         if (!original) return characterTargetOptions;
         return [
-            { value: id, label: original.name },
+            { value: id, label: t('settings.backup.character_target_existing_id', { name: original.name }) },
             ...characterTargetOptions.filter(option => option.value !== id && option.value !== NEW_CHARACTER_TARGET),
         ];
     }

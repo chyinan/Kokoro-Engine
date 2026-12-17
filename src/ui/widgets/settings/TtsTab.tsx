@@ -13,7 +13,7 @@ import {
     type ProviderStatus, type VoiceProfile, type TtsSystemConfig,
 } from "@/lib/kokoro-bridge";
 import type { ProviderConfigData } from "@/core/types/mod";
-import { getTtsVoiceOptions, isOpenAITtsModelVoiceSupported, isReferenceCloneProviderType, stripTtsProviderVoiceId } from "./tts-voice";
+import { getTtsVoiceOptions, isOpenAITtsModelVoiceSupported, isReferenceCloneProviderType, normalizeTtsVoice, stripTtsProviderVoiceId } from "./tts-voice";
 import { TtsProviderCard } from "./TtsProviderCard";
 
 const providerTypeLabel = (providerType: string) =>
@@ -221,6 +221,8 @@ export default function TtsTab({
                         onChange={providerId => {
                             if (providerId !== ttsProviderId) {
                                 stopPreview();
+                                setCustomVoiceProviderId(null);
+                                onTtsVoiceChange(normalizeTtsVoice(providerId, "", voices, ttsConfig));
                             }
                             onTtsProviderIdChange(providerId);
                         }}

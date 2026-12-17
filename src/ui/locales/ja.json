@@ -1167,6 +1167,7 @@
             "character_mapping_hint": "インスタンス ID は端末ごとに異なります。バックアップ内の各キャラクターの記憶と会話を、どのローカルキャラクターに割り当てるか選んでください。",
             "character_data_summary": "記憶 {{memories}} 件 · 会話 {{conversations}} 件",
             "character_target_new": "新しいキャラクターとして読み込む",
+            "character_target_existing_id": "既存の ID で復元（{{name}}）",
             "character_target_merge": "「{{name}}」に統合",
             "character_target_ignore": "無視（読み込まない）",
             "character_ignore_warning": "無視したキャラクターは復元されません。上書きモードでは記憶と会話も戻りません。",

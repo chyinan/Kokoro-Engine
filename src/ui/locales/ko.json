@@ -1167,6 +1167,7 @@
             "character_mapping_hint": "캐릭터 인스턴스 ID는 기기마다 다릅니다. 백업에 있는 각 캐릭터의 기억과 대화를 어느 로컬 캐릭터에 넣을지 선택하세요.",
             "character_data_summary": "기억 {{memories}}개 · 대화 {{conversations}}개",
             "character_target_new": "새 캐릭터로 가져오기",
+            "character_target_existing_id": "기존 ID로 복원 ({{name}})",
             "character_target_merge": "\"{{name}}\"에 병합",
             "character_target_ignore": "무시(가져오지 않음)",
             "character_ignore_warning": "무시한 캐릭터는 복원되지 않습니다. 덮어쓰기 모드에서는 기억과 대화도 복구되지 않습니다.",
