@@ -14,6 +14,7 @@ import ApiTab from "./settings/ApiTab";
 import TtsTab from "./settings/TtsTab";
 import SttTab from "./settings/SttTab";
 import ModelTab from "./settings/ModelTab";
+import type { VrmMutation } from "./settings/VrmModelPicker";
 import BackgroundTab from "./settings/BackgroundTab";
 import VisionTab from "./settings/VisionTab";
 import McpTab from "./settings/McpTab";
@@ -78,6 +79,7 @@ export interface BackgroundControls {
     removeImage: (index: number) => Promise<void>;
     clearImages: () => Promise<void>;
     imageCount: number;
+    imagesLoaded?: boolean;
 }
 
 interface SettingsPanelProps extends ProviderSettingsProps {
@@ -165,12 +167,13 @@ export default function SettingsPanel(props: SettingsPanelProps) {
     const [localCustomModelPath, setLocalCustomModelPath] = useState(customModelPath);
     const [localVrmModel, setLocalVrmModel] = useState(vrmModel);
     const [localVrmQuality, setLocalVrmQuality] = useState<VrmQuality>(readVrmQuality);
-    const [vrmBusy, setVrmBusy] = useState(false);
+    const [vrmMutation, setVrmMutation] = useState<VrmMutation | null>(null);
     const [localGazeTracking, setLocalGazeTracking] = useState(gazeTrackingProp ?? true);
 
     // Background Config
+    const knownImageCount = bg.imagesLoaded === false ? null : bg.imageCount;
     const [localBgConfig, setLocalBgConfig] = useState<BackgroundConfig>(() => ({
-        ...normalizeBackgroundConfigForImageCount(bg.config, bg.imageCount),
+        ...normalizeBackgroundConfigForImageCount(bg.config, knownImageCount),
     }));
 
     // Jailbreak Prompt
@@ -224,7 +227,7 @@ export default function SettingsPanel(props: SettingsPanelProps) {
             baselineVrmQualityRef.current = readVrmQuality();
             setLocalVrmQuality(baselineVrmQualityRef.current);
             bgConfigDirtyRef.current = false;
-            const currentBg = { ...normalizeBackgroundConfigForImageCount(bg.config, bg.imageCount) };
+            const currentBg = { ...normalizeBackgroundConfigForImageCount(bg.config, knownImageCount) };
             setLocalBgConfig(currentBg);
 
             const respLang = readStringSetting(APP_SETTING_KEYS.responseLanguage, "");
@@ -305,11 +308,11 @@ export default function SettingsPanel(props: SettingsPanelProps) {
     useEffect(() => {
         if (!isOpen) return;
         if (!bgConfigDirtyRef.current) {
-            setLocalBgConfig({ ...normalizeBackgroundConfigForImageCount(bg.config, bg.imageCount) });
-        } else if (bg.imageCount === 0) {
+            setLocalBgConfig({ ...normalizeBackgroundConfigForImageCount(bg.config, knownImageCount) });
+        } else if (knownImageCount === 0) {
             setLocalBgConfig(prev => normalizeBackgroundConfigForImageCount(prev, 0));
         }
-    }, [isOpen, bg.config, bg.imageCount]);
+    }, [isOpen, bg.config, knownImageCount]);
 
     const [modCatalogRevision, setModCatalogRevision] = useState(0);
     const [modVersions, setModVersions] = useState<ReadonlyMap<string, string>>();
@@ -346,7 +349,7 @@ export default function SettingsPanel(props: SettingsPanelProps) {
         bgConfigDirtyRef.current = true;
         setLocalBgConfig(prev => {
             const merged = { ...prev, ...update };
-            return normalizeBackgroundConfigForImageCount(merged, bg.imageCount);
+            return normalizeBackgroundConfigForImageCount(merged, knownImageCount);
         });
     };
 
@@ -510,7 +513,7 @@ export default function SettingsPanel(props: SettingsPanelProps) {
         }
 
         // Commit Background Config
-        const finalBgConfig = normalizeBackgroundConfigForImageCount(localBgConfig, bg.imageCount);
+        const finalBgConfig = normalizeBackgroundConfigForImageCount(localBgConfig, knownImageCount);
         const bgDirty = bgConfigDirtyRef.current || isBackgroundConfigDirty(baselineBgConfigRef.current, finalBgConfig);
         if (bgDirty) {
             bg.setConfig(finalBgConfig);
@@ -641,7 +644,7 @@ export default function SettingsPanel(props: SettingsPanelProps) {
         setLocalVrmQuality(baselineVrmQualityRef.current);
         setLocalGazeTracking(baselineGazeTrackingRef.current);
         setLocalRenderFps(baselineRenderFpsRef.current);
-        const restoredBg = normalizeBackgroundConfigForImageCount(baselineBgConfigRef.current, bg.imageCount);
+        const restoredBg = normalizeBackgroundConfigForImageCount(baselineBgConfigRef.current, knownImageCount);
         setLocalBgConfig(restoredBg);
         bg.setConfig(restoredBg);
         bgConfigDirtyRef.current = false;
@@ -673,7 +676,7 @@ export default function SettingsPanel(props: SettingsPanelProps) {
             onTabChange={handleActiveTabChange}
             onCancel={handleCancel}
             onSave={() => void runSettingsWrite(saveSettings)}
-            settingsWritePending={settingsWritePending || vrmBusy}
+            settingsWritePending={settingsWritePending || vrmMutation !== null}
             saveError={saveError}
             saved={saved}
         >
@@ -718,7 +721,9 @@ export default function SettingsPanel(props: SettingsPanelProps) {
                         onVrmQualityChange={setLocalVrmQuality}
                         savedVrmModel={baselineVrmModelRef.current}
                         onVrmModelChange={setLocalVrmModel}
-                        onVrmBusyChange={setVrmBusy}
+                        onVrmMutationChange={setVrmMutation}
+                        vrmDeletePending={vrmMutation === "delete"}
+                        settingsWritePending={settingsWritePending}
                         gazeTracking={localGazeTracking}
                         onGazeTrackingChange={setLocalGazeTracking}
                         renderFps={localRenderFps}

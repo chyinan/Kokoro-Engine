@@ -163,6 +163,66 @@ it("keeps later edits to a cue and uses the newly saved name for the next rename
   }));
 });
 
+function mappedProfile(): bridge.Live2dModelProfile {
+  const current = profile(a);
+  return {
+    ...current,
+    cue_map: { ...current.cue_map, greet: current.cue_map.alpha },
+    semantic_cue_map: {
+      "interaction:tap_face": "alpha",
+      "interaction:long_press_face": "alpha",
+      "interaction:tap_head": "greet",
+    },
+  };
+}
+
+async function selectPromptCue(name: string) {
+  await click("settings.model.mapping.prompt_exclusions.select_cue");
+  const option = Array.from(document.querySelectorAll<HTMLElement>("#select-portal-root span"))
+    .find(item => item.textContent === name)!;
+  await act(async () => option.click());
+}
+
+it("keeps model interactions bound to the new name when renaming a cue", async () => {
+  const current = mappedProfile();
+  vi.mocked(bridge.getLive2dModelProfile).mockResolvedValueOnce(current);
+  await render();
+  await editMappingRow("alpha");
+  await typeCue("wave");
+  await click(save);
+  expect(bridge.saveLive2dModelProfile).toHaveBeenCalledExactlyOnceWith({
+    ...current,
+    cue_map: { wave: current.cue_map.alpha, greet: current.cue_map.greet },
+    semantic_cue_map: {
+      "interaction:tap_face": "wave",
+      "interaction:long_press_face": "wave",
+      "interaction:tap_head": "greet",
+    },
+  });
+});
+
+it.each([false, true])("keeps unsaved selections valid after a cue rename (unrelated selection: %s)", async unrelated => {
+  const current = mappedProfile();
+  vi.mocked(bridge.getLive2dModelProfile).mockResolvedValueOnce(current);
+  const pending = deferred<bridge.Live2dModelProfile>();
+  const writes = vi.mocked(bridge.saveLive2dModelProfile).mockReturnValueOnce(pending.promise);
+  await render();
+  await editMappingRow("alpha");
+  await typeCue("wave");
+  await click(save);
+
+  const interactionKey = unrelated ? "interaction:tap_head" : "interaction:tap_face";
+  const nextCue = unrelated ? "greet" : "wave";
+  await editMappingRow(interactionKey);
+  await selectPromptCue(unrelated ? "greet" : "alpha");
+  await act(async () => pending.resolve(writes.mock.calls[0][0]));
+
+  await click(saveInteraction);
+  expect(writes.mock.calls[1][0].semantic_cue_map[interactionKey]).toBe(nextCue);
+  await click("settings.model.mapping.actions.exclude_from_prompt");
+  expect(writes.mock.calls[2][0].cue_map[nextCue].exclude_from_prompt).toBe(true);
+});
+
 it("blocks a second full-profile write but lets the next mapping be drafted", async () => {
   const pending = deferred<bridge.Live2dModelProfile>();
   const current = { ...profile(a, true), semantic_cue_map: { "interaction:tap_face": "alpha" } };

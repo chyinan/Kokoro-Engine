@@ -1300,6 +1300,7 @@
             "newChat": "New Chat",
             "delete": "Delete conversation",
             "rename": "Rename",
+            "rename_failed": "Couldn't rename this conversation. Try saving again.",
             "loading": "Loading chat history…",
             "loadFailed": "Could not load chat history.",
             "empty": "No conversations yet",
@@ -1393,6 +1394,11 @@
     },
     "bot": {
         "title": "Bot Integrations",
+        "action_error": {
+            "start": "Could not start this bot.",
+            "stop": "Could not stop this bot. Try again.",
+            "shared_http_hint": "Check the shared LINE/Webhook listen address and port, then try again."
+        },
         "config_conflict": {
             "stale": "Bot settings changed while you were editing. Refresh and review your edits before saving again.",
             "overlap": "Some of the same fields changed in your draft and in the saved settings. You can keep the saved values for those fields and review the rest of your edits.",

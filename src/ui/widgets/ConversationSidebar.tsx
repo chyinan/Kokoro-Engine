@@ -43,6 +43,8 @@ export default function ConversationSidebar({
     const [editingId, setEditingId] = useState<string | null>(null);
     const [editTitle, setEditTitle] = useState("");
     const [renameNotice, setRenameNotice] = useState<string | null>(null);
+    const [renaming, setRenaming] = useState(false);
+    const renamePending = useRef<symbol | null>(null);
     const editInputRef = useRef<HTMLInputElement>(null);
     const containerRef = useRef<HTMLDivElement>(null);
     const [deletingConv, setDeletingConv] = useState<Conversation | null>(null);
@@ -147,6 +149,8 @@ export default function ConversationSidebar({
         setEditingId(null);
         setEditTitle("");
         setRenameNotice(null);
+        renamePending.current = null;
+        setRenaming(false);
         setIsCreating(false);
         if (open) void refresh();
         return () => { activeDrawer.current = null; };
@@ -194,24 +198,44 @@ export default function ConversationSidebar({
 
     const handleRenameStart = (e: React.MouseEvent, conv: Conversation) => {
         e.stopPropagation();
-        if (activeDrawer.current !== drawer) return;
+        if (activeDrawer.current !== drawer || renamePending.current !== null) return;
         setRenameNotice(null);
         setEditingId(conv.id);
         setEditTitle(conv.title);
     };
 
     const handleRenameConfirm = async (id: string) => {
-        if (!editingId || activeDrawer.current !== drawer) return;
+        if (editingId !== id || activeDrawer.current !== drawer || renamePending.current !== null) return;
         const trimmed = editTitle.trim();
-        setEditingId(null);
-        if (!trimmed) return;
+        setRenameNotice(null);
+        if (!trimmed) {
+            setEditingId(null);
+            return;
+        }
+
+        renamePending.current = drawer;
+        setRenaming(true);
         try {
             await renameConversation(id, trimmed);
-            await refresh();
+            if (activeDrawer.current !== drawer) return;
+            setEditingId(null);
+            void refresh();
         } catch (err) {
             const notice = moderationMessage(err, t);
             if (!notice) console.error("[ConversationSidebar] Failed to rename conversation:", err);
-            else if (activeDrawer.current === drawer) setRenameNotice(notice);
+            if (activeDrawer.current !== drawer) return;
+            if (notice) {
+                setEditingId(null);
+                setRenameNotice(notice);
+            } else {
+                // A normal write failure must not discard the draft.
+                setRenameNotice(t("chat.history.rename_failed"));
+            }
+        } finally {
+            if (activeDrawer.current === drawer && renamePending.current === drawer) {
+                renamePending.current = null;
+                setRenaming(false);
+            }
         }
     };
 
@@ -222,6 +246,8 @@ export default function ConversationSidebar({
         } else if (e.key === "Escape") {
             e.preventDefault();
             e.stopPropagation(); // Cancel the editor, not the drawer or an ancestor overlay.
+            if (renamePending.current !== null) return;
+            setRenameNotice(null);
             setEditingId(null);
         }
     };
@@ -348,6 +374,7 @@ export default function ConversationSidebar({
                                                 <input
                                                     ref={editInputRef}
                                                     value={editTitle}
+                                                    readOnly={renaming}
                                                     onChange={e => setEditTitle(e.target.value)}
                                                     onKeyDown={e => handleRenameKeyDown(e, conv.id)}
                                                     onBlur={() => handleRenameConfirm(conv.id)}
@@ -355,6 +382,9 @@ export default function ConversationSidebar({
                                                     onClick={e => e.stopPropagation()}
                                                 />
                                                 <button
+                                                    type="button"
+                                                    aria-label={t("common.actions.save")}
+                                                    disabled={renaming}
                                                     onClick={(e) => {
                                                         e.stopPropagation();
                                                         void handleRenameConfirm(conv.id);
@@ -401,7 +431,7 @@ export default function ConversationSidebar({
                                                 <Pin size={12} strokeWidth={1.5} className={hasPinnedConversationState(conv.pinned_state) ? "fill-current" : ""} />
                                             </button>
                                             <button
-                                                disabled={isActionBlocked}
+                                                disabled={isActionBlocked || renaming}
                                                 onClick={(e) => handleRenameStart(e, conv)}
                                                 className={clsx(
                                                     "p-1 rounded text-[var(--color-text-muted)] hover:text-[var(--color-accent)] transition-colors",

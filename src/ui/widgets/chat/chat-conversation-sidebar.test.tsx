@@ -184,6 +184,79 @@ describe("ConversationSidebar", () => {
             } finally { policy.mockRestore(); }
         });
 
+        it("keeps a normal failed rename in the editor and retries the same draft", async () => {
+            const { input, type } = await edit();
+            vi.mocked(renameConversation).mockRejectedValueOnce(new Error("Database temporarily busy"));
+            await type("  Meeting notes  ");
+            await press(input, "Enter");
+            expect(container.querySelector("input")).toBe(input);
+            expect(input.value).toBe("  Meeting notes  ");
+            expect(container.querySelector('[role="alert"]')?.textContent).toBe("chat.history.rename_failed");
+
+            vi.mocked(listConversations).mockResolvedValueOnce([{ ...sampleConversation, title: "Meeting notes" }]);
+            await press(input, "Enter");
+            expect(renameConversation).toHaveBeenNthCalledWith(1, sampleConversation.id, "Meeting notes");
+            expect(renameConversation).toHaveBeenNthCalledWith(2, sampleConversation.id, "Meeting notes");
+            expect(container.querySelector("input")).toBeNull();
+            expect(container.querySelector('[role="alert"]')).toBeNull();
+            expect(container.textContent).toContain("Meeting notes");
+        });
+
+        it("keeps a failed blur save editable and allows cancelling the draft", async () => {
+            const { input, type, onClose } = await edit();
+            vi.mocked(renameConversation).mockRejectedValueOnce(new Error("Disk temporarily unavailable"));
+            await type("Planning notes");
+            await act(async () => input.blur());
+            expect(input.readOnly).toBe(false);
+            expect(container.querySelector("input")?.value).toBe("Planning notes");
+            expect(container.querySelector('[role="alert"]')?.textContent).toBe("chat.history.rename_failed");
+            await press(input, "Escape");
+            expect(container.querySelector("input")).toBeNull();
+            expect(container.querySelector('[role="alert"]')).toBeNull();
+            expect(container.textContent).toContain(sampleConversation.title);
+            expect(onClose).not.toHaveBeenCalled();
+            expect(renameConversation).toHaveBeenCalledOnce();
+        });
+
+        it("submits Enter and blur only once while the rename is pending", async () => {
+            const { input, type } = await edit();
+            const write = deferred<void>();
+            vi.mocked(renameConversation).mockReturnValueOnce(write.promise);
+            await type("Draft");
+            await act(async () => {
+                input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+                input.blur();
+            });
+            try {
+                expect(renameConversation).toHaveBeenCalledExactlyOnceWith(sampleConversation.id, "Draft");
+                expect(input.readOnly).toBe(true);
+                expect(container.querySelector<HTMLButtonElement>('button[aria-label="common.actions.save"]')?.disabled).toBe(true);
+            } finally {
+                vi.mocked(listConversations).mockResolvedValueOnce([{ ...sampleConversation, title: "Draft" }]);
+                await act(async () => write.resolve());
+            }
+            expect(container.querySelector("input")).toBeNull();
+            expect(container.textContent).toContain("Draft");
+        });
+
+        it("keeps a new character editor unaffected by an old rename failure", async () => {
+            const { input, type } = await edit();
+            const write = deferred<void>();
+            vi.mocked(renameConversation).mockReturnValueOnce(write.promise);
+            await type("Old draft");
+            await press(input, "Enter");
+
+            const other = { ...sampleConversation, id: "conv-2", character_id: "char-2", title: "Second character" };
+            vi.mocked(listConversations).mockResolvedValueOnce([other]);
+            await renderSidebar(vi.fn(), null, vi.fn(async () => undefined), other.character_id);
+            await act(async () => container.querySelector<HTMLButtonElement>('button[title="chat.history.rename"]')!.click());
+            const newInput = container.querySelector("input")!;
+            await act(async () => write.reject(new Error("Old write failed")));
+            expect(container.querySelector('[role="alert"]')).toBeNull();
+            expect(newInput.value).toBe(other.title);
+            expect(newInput.readOnly).toBe(false);
+        });
+
         it.each(["Enter", "Escape"])("leaves %s to the IME, then saves only the final title", async key => {
             const { input, onClose, type } = await edit();
             await type("huihua");

@@ -1290,6 +1290,7 @@
             "newChat": "新對話",
             "delete": "刪除對話",
             "rename": "重命名",
+            "rename_failed": "無法重新命名此對話，請再試一次儲存。",
             "loading": "正在載入對話記錄…",
             "loadFailed": "無法載入對話記錄。",
             "empty": "暫無對話記錄",
@@ -1383,6 +1384,11 @@
     },
     "bot": {
         "title": "Bot 接入",
+        "action_error": {
+            "start": "無法啟動此 Bot。",
+            "stop": "無法停止此 Bot，請重試。",
+            "shared_http_hint": "請檢查 LINE 和 Webhook 共用的監聽位址與連接埠，再重試。"
+        },
         "config_conflict": {
             "stale": "編輯期間 Bot 設定已變更。請重新整理並檢查你的修改，再重新儲存。",
             "overlap": "草稿與已儲存的設定修改了部分相同欄位。你可以保留這些欄位的已儲存值，再檢查其餘修改。",

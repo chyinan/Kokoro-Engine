@@ -8,7 +8,7 @@ import { labelClasses } from "../../styles/settings-primitives";
 import { Select } from "@/components/ui/select";
 import { distribution } from "@/lib/distribution";
 import { DEFAULT_VRM_MODEL_ID } from "@/lib/generated/ipc";
-import VrmModelPicker from "./VrmModelPicker";
+import VrmModelPicker, { type VrmMutation } from "./VrmModelPicker";
 import {
     importLive2dZip,
     importLive2dFolder,
@@ -92,7 +92,9 @@ export interface ModelTabProps {
     onVrmQualityChange?: (quality: VrmQuality) => void;
     savedVrmModel?: string | null;
     onVrmModelChange?: (id: string | null) => void;
-    onVrmBusyChange?: (busy: boolean) => void;
+    onVrmMutationChange?: (operation: VrmMutation | null) => void;
+    vrmDeletePending?: boolean;
+    settingsWritePending?: boolean;
     gazeTracking?: boolean;
     onGazeTrackingChange?: (enabled: boolean) => void;
     renderFps: number;
@@ -100,7 +102,7 @@ export interface ModelTabProps {
 }
 
 export default function ModelTab(props: ModelTabProps) {
-    const { vrmModel = null, onVrmModelChange, onVrmBusyChange, vrmQuality, onVrmQualityChange } = props;
+    const { vrmModel = null, onVrmModelChange, onVrmMutationChange, vrmQuality, onVrmQualityChange } = props;
     const { t } = useTranslation();
     const lastVrm = useRef<string | null>(null);
     const [choosingVrm, setChoosingVrm] = useState(false);
@@ -127,6 +129,7 @@ export default function ModelTab(props: ModelTabProps) {
                         const active = showVrm === (format === "VRM");
                         return (
                             <button key={format} type="button" aria-pressed={active}
+                                disabled={props.vrmDeletePending}
                                 onClick={() => switchModelType(format === "VRM")}
                                 className={clsx(
                                     "rounded-md py-2 text-sm font-medium transition-colors",
@@ -146,7 +149,8 @@ export default function ModelTab(props: ModelTabProps) {
                         setChoosingVrm(false);
                         onVrmModelChange(id ?? props.savedVrmModel ?? (import.meta.env.KOKORO_HAS_DEFAULT_VRM ? DEFAULT_VRM_MODEL_ID : null));
                     }}
-                    onBusyChange={onVrmBusyChange}
+                    onMutationChange={onVrmMutationChange}
+                    deleteDisabled={props.settingsWritePending}
                 />
             )}
             {showVrm && vrmQuality && onVrmQualityChange && (
@@ -508,12 +512,24 @@ function Live2DModelEditor({ customModelPath, onCustomModelPathChange }: ModelTa
             },
         };
 
-        if (cueDraft.key && cueDraft.key !== cue) {
-            delete nextCueMap[cueDraft.key];
+        const renamedCue = cueDraft.key && cueDraft.key !== cue ? cueDraft.key : null;
+        const nextProfile = { ...modelProfile, cue_map: nextCueMap };
+        if (renamedCue) {
+            delete nextCueMap[renamedCue];
+            // Model interaction bindings refer to the cue name, not its motion.
+            nextProfile.semantic_cue_map = Object.fromEntries(
+                Object.entries(modelProfile.semantic_cue_map).map(([key, target]) => [
+                    key, key.startsWith("interaction:") && target === renamedCue ? cue : target,
+                ]),
+            );
         }
 
-        await persistProfile({ ...modelProfile, cue_map: nextCueMap }, () => {
+        await persistProfile(nextProfile, () => {
             setCueDraft(finishDraft(cueDraft, cue, emptyCueDraft));
+            if (renamedCue) {
+                setInteractionDraft(current => current.cue === renamedCue ? { ...current, cue } : current);
+                setExcludedPromptCue(current => current === renamedCue ? cue : current);
+            }
         });
     };
 
