@@ -1,31 +1,32 @@
 use crate::error::KokoroError;
-use crate::ipc::{events::Live2dProfileUpdated, wire::{emit, Response}};
+use crate::ipc::{
+    events::Live2dProfileUpdated,
+    wire::{emit, Response},
+};
 use crate::live2d::{Live2dModelInfo, Live2dModelProfile, Live2dStore};
 use std::path::PathBuf;
-use tauri::{AppHandle, Manager};
+use tauri::AppHandle;
 
 #[tauri::command]
 #[specta::specta]
 pub async fn import_live2d_zip(app: AppHandle, zip_path: String) -> Result<String, KokoroError> {
     let _import = crate::ipc::admit_operation(&app, "live2d-library", "zip-import")?;
-    model_store(&app)
+    model_store()
         .map_err(KokoroError::Internal)?
         .import_zip(zip_path)
 }
 
 #[tauri::command]
 #[specta::specta]
-pub async fn list_live2d_models(app: AppHandle) -> Result<Vec<Live2dModelInfo>, KokoroError> {
-    model_store(&app)
-        .map_err(KokoroError::Internal)?
-        .list_models()
+pub async fn list_live2d_models(_app: AppHandle) -> Result<Vec<Live2dModelInfo>, KokoroError> {
+    model_store().map_err(KokoroError::Internal)?.list_models()
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn delete_live2d_model(app: AppHandle, model_name: String) -> Result<(), KokoroError> {
     let _remove = crate::ipc::admit_operation(&app, "live2d-library", "delete")?;
-    model_store(&app)
+    model_store()
         .map_err(KokoroError::Internal)?
         .delete_model(model_name)
 }
@@ -39,7 +40,7 @@ pub async fn rename_live2d_model(
 ) -> Result<String, String> {
     let _rename = crate::ipc::admit_operation(&app, "live2d-library", "rename")
         .map_err(|error| error.to_string())?;
-    model_store(&app)?.rename_model(model_path, new_name)
+    model_store()?.rename_model(model_path, new_name)
 }
 
 #[tauri::command]
@@ -49,7 +50,7 @@ pub async fn import_live2d_folder(
     model_json_path: String,
 ) -> Result<String, KokoroError> {
     let _import = crate::ipc::admit_operation(&app, "live2d-library", "folder-import")?;
-    model_store(&app)
+    model_store()
         .map_err(KokoroError::Internal)?
         .import_folder(model_json_path)
 }
@@ -63,17 +64,16 @@ pub async fn export_live2d_model(
 ) -> Result<String, String> {
     let _export = crate::ipc::admit_operation(&app, "live2d-library", "export")
         .map_err(|error| error.to_string())?;
-    model_store(&app)?.export_model(model_path, export_path)
+    model_store()?.export_model(model_path, export_path)
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn get_live2d_model_profile(
-    app: AppHandle,
+    _app: AppHandle,
     model_path: String,
 ) -> Result<Response<Live2dModelProfile>, String> {
-    model_store(&app)?.profile(&model_path)
-        .map(Response)
+    model_store()?.profile(&model_path).map(Response)
 }
 
 #[tauri::command]
@@ -82,7 +82,7 @@ pub async fn save_live2d_model_profile(
     app: AppHandle,
     profile: Live2dModelProfile,
 ) -> Result<Response<Live2dModelProfile>, String> {
-    let merged = model_store(&app)?.save_profile(profile)?;
+    let merged = model_store()?.save_profile(profile)?;
     let _ = emit(&app, Live2dProfileUpdated(merged.clone()));
     Ok(Response(merged))
 }
@@ -90,23 +90,18 @@ pub async fn save_live2d_model_profile(
 #[tauri::command]
 #[specta::specta]
 pub async fn set_active_live2d_model(
-    app: AppHandle,
+    _app: AppHandle,
     model_path: Option<String>,
 ) -> Result<(), String> {
-    model_store(&app)?.set_active_model(model_path.as_deref())
+    model_store()?.set_active_model(model_path.as_deref())
 }
 
-fn model_store(app: &AppHandle) -> Result<Live2dStore, String> {
-    let app_data = app
-        .path()
-        .app_data_dir()
-        .map_err(|error| format!("Cannot resolve app data dir: {error}"))?;
-    Ok(Live2dStore::new(app_data)
-        .with_active_model_state_path(legacy_app_data_dir().join("active_live2d_model.json")))
+fn model_store() -> Result<Live2dStore, String> {
+    crate::utils::paths::try_app_data_dir()
+        .map(Live2dStore::new)
+        .map_err(|error| error.to_string())
 }
 
 pub(crate) fn legacy_app_data_dir() -> PathBuf {
-    crate::utils::paths::data_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("com.chyin.kokoro")
+    crate::utils::paths::app_data_dir()
 }

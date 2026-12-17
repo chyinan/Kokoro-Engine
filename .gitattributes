@@ -1,3 +1,4 @@
 src-tauri/migrations/*.sql text eol=lf
 .githooks/* text eol=lf
 src/lib/generated/ipc.ts text eol=lf
+src-tauri/resources/vrm/*.vrm binary

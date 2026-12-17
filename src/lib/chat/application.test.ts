@@ -464,6 +464,66 @@ describe("UI-independent chat application", () => {
     pending.resolve(chatReply({ status: "cancelled", conversation_id: "" })); await result;
     expect(h.app.getSnapshot().busy).toBe(false);
   });
+  it.each(["completed", "cancelled"] as const)("reconciles a %s command when an old read returns and the finish event is lost", async status => {
+    const h = harness();
+    const response = deferred<StreamChatResponse>();
+    vi.mocked(h.io.send).mockReturnValueOnce(response.promise);
+    const sent = status === "completed" ? h.app.send({ message: "question", client_request_id: "a" }) : null;
+    h.set({ revision: 2, busy: true, turns: [turn("a", 2)] });
+    const before = await h.app.refresh();
+    const stale = deferred<ChatViewSnapshot>();
+    vi.mocked(h.io.read).mockReturnValueOnce(stale.promise);
+    const reading = h.app.refresh();
+
+    h.set({ revision: 3, busy: false, turns: [turn("a", 3, status)] });
+    const done = sent ?? h.app.cancel();
+    response.resolve(chatReply({ status, conversation_id: "conversation-a" }));
+    stale.resolve(before);
+    await Promise.all([reading, done]);
+    expect(h.app.getSnapshot()).toMatchObject({ revision: 3, busy: false, turns: [{ status }] });
+  });
+  it("serializes a save retry with other writes and reads the committed reply after a stale read", async () => {
+    const h = harness();
+    h.set({ revision: 4, turns: [turn("a", 4, "error")] });
+    const before = await h.app.refresh();
+    const stale = deferred<ChatViewSnapshot>();
+    vi.mocked(h.io.read).mockReturnValueOnce(stale.promise);
+    const reading = h.app.refresh();
+    const saving = deferred<StreamChatResponse>();
+    const retry = vi.spyOn(bridge, "retryChatPersistence").mockReturnValue(saving.promise);
+    try {
+      const done = h.app.retryPersistence("a");
+      expect(h.app.getSnapshot().busy).toBe(true);
+      await expect(h.app.retryPersistence("a")).rejects.toThrow("history_mutation_busy");
+      await expect(h.app.send({ message: "overlap" })).rejects.toThrow("history_mutation_busy");
+      expect(retry).toHaveBeenCalledExactlyOnceWith("a");
+      h.set({ revision: 5, turns: [turn("a", 5, "completed")] });
+      saving.resolve(chatReply({ conversation_id: "conversation-a" }));
+      stale.resolve(before);
+      await Promise.all([reading, done]);
+      expect(h.app.getSnapshot()).toMatchObject({ revision: 5, busy: false, turns: [{ status: "completed" }] });
+    } finally {
+      retry.mockRestore();
+    }
+  });
+  it("keeps a successful save result and recovers the local busy state after the refresh fails", async () => {
+    vi.useFakeTimers();
+    const h = harness();
+    const stop = h.app.subscribe(() => {});
+    const saved = chatReply({ conversation_id: "conversation-a" });
+    const retry = vi.spyOn(bridge, "retryChatPersistence").mockResolvedValueOnce(saved);
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      vi.mocked(h.io.read).mockRejectedValueOnce(new Error("read failed"));
+      await expect(h.app.retryPersistence("a")).resolves.toBe(saved);
+      await vi.advanceTimersByTimeAsync(750);
+      expect(h.io.read).toHaveBeenLastCalledWith(undefined);
+      expect(h.app.getSnapshot().busy).toBe(false);
+    } finally {
+      retry.mockRestore();
+      stop();
+    }
+  });
   it("does not cancel or project a different external conversation", async () => {
     const h = harness();
     const foreign = {

@@ -145,7 +145,12 @@ impl LlmProvider for ControlledProvider {
             self.entered_pending.notify_one();
             self.finish_pending.notified().await;
         }
-        let chunks = if last_user.contains("[fail-stream]") {
+        let chunks = if last_user.contains("[review-split-output]") {
+            vec![
+                Ok("prefix KOKORO_MODER".into()),
+                Ok("ATION_TEST_BLOCK".into()),
+            ]
+        } else if last_user.contains("[fail-stream]") {
             vec![
                 Ok("partial [TOOL_CALL:get_time]".into()),
                 Err("fixture stream interrupted".into()),
@@ -315,7 +320,8 @@ impl LlmProvider for ControlledProvider {
                 ))
             } else if last_user.contains("[external-commit-fixture]") {
                 Ok(LlmStreamEvent::Text(
-                    "**Reply from SQLite fixture**\n\n*Second paragraph* [TRANSLATE: 测试译文]".into(),
+                    "**Reply from SQLite fixture**\n\n*Second paragraph* [TRANSLATE: 测试译文]"
+                        .into(),
                 ))
             } else {
                 Ok(LlmStreamEvent::Text("fixture final response".into()))
@@ -373,6 +379,8 @@ pub(super) async fn until_request_started(provider: &ControlledProvider) {
         .await
         .unwrap();
 }
+
+use crate::moderation::fixture_image;
 
 #[tokio::test(flavor = "multi_thread")]
 async fn desktop_webhook_and_telegram_execute_the_same_bound_chat() {
@@ -452,7 +460,26 @@ async fn desktop_webhook_and_telegram_execute_the_same_bound_chat() {
             },
         )
     };
-    let image = "data:image/png;base64,AAAB";
+    if cfg!(feature = "steam") {
+        let before = provider.prompts.lock().unwrap().len();
+        let marker = "KOKORO_MODERATION_TEST_BLOCK";
+        let refused = desktop("refused-input", marker, None).await;
+        assert!(matches!(refused, Err(KokoroError::ContentBlocked(_))));
+        let (status, body) = webhook(&handle, "refused-hook", "review", marker, None).await;
+        assert_eq!(status, 422);
+        assert_eq!(body["code"], "CONTENT_BLOCKED");
+        assert!(!body.to_string().contains(marker));
+        let image = desktop(
+            "invalid-image",
+            "photo",
+            Some(vec!["https://example.invalid/image".into()]),
+        )
+        .await;
+        assert!(matches!(image, Err(KokoroError::ContentBlocked(_))));
+        assert_eq!(provider.prompts.lock().unwrap().len(), before);
+        assert!(runtime.turn_scope("refused-input").is_none());
+    }
+    let image = fixture_image();
     let text = "[tools] same input";
     let desktop_answer = desktop("desktop-tool", text, Some(vec![image.into()]))
         .await
@@ -974,6 +1001,23 @@ async fn desktop_webhook_and_telegram_execute_the_same_bound_chat() {
         result.text
     );
 
+    let reply = desktop("review-split", "[review-split-output]", None).await;
+    if cfg!(feature = "steam") {
+        assert!(matches!(reply, Err(KokoroError::ContentBlocked(_))));
+        assert!(runtime
+            .turn_text("review-split")
+            .unwrap_or_default()
+            .is_empty());
+        let blocked: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM conversation_messages WHERE content LIKE '%KOKORO_MODER%'",
+        )
+        .fetch_one(&state.db)
+        .await
+        .unwrap();
+        assert_eq!(blocked, 0);
+    } else {
+        assert!(reply.unwrap().text.contains("KOKORO_MODERATION_TEST_BLOCK"));
+    }
     verify_external_tool_only_replies(&handle, &provider, &tool_executions).await;
     verify_audio_admission(&handle, &provider).await;
     verify_hidden_turn_scope(&handle, &tool_executions).await;
@@ -1390,7 +1434,7 @@ async fn verify_legacy_metadata_and_retired_media(
             prompt: "saved picture".into(),
             mime_type: "image/png".into(),
             file_name: "saved.png".into(),
-            data_base64: "AQID".into(),
+            data_base64: fixture_image().split_once(',').unwrap().1.into(),
         }],
         output_warnings: vec!["fixture warning".into()],
         ..Default::default()
@@ -1776,7 +1820,7 @@ async fn verify_shared_native_memory_origin(
     if !history
         .iter()
         .any(|message| message.role == "user" && message.content == "[memory-native] external")
-        || history.iter().any(|message| technical(message))
+        || history.iter().any(technical)
     {
         defects.push("Native technical rows consumed the external extraction window".into());
     }
@@ -2177,7 +2221,7 @@ async fn verify_audio_admission(app: &tauri::AppHandle, provider: &ControlledPro
         ("audio_base64", "BAUG"),
         ("audio_format", "mp3"),
         ("text", "caption"),
-        ("image", "data:image/png;base64,AAAB"),
+        ("image", fixture_image()),
     ] {
         let mut conflicting = body.clone();
         conflicting[field] = value.into();

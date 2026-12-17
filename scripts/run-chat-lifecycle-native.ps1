@@ -41,6 +41,11 @@ $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=19333'
 $env:PLAYWRIGHT_MODULE = $PlaywrightModule
 $chatData = Join-Path $env:KOKORO_TEST_DATA_ROOT 'com.chyin.kokoro'
 New-Item -ItemType Directory -Path $chatData -Force | Out-Null
+# This isolated fixture exercises returning-user startup. Consent and refusal
+# are tested independently in the native license_acceptance module.
+$terms = [IO.File]::ReadAllText((Join-Path $chatRepo 'src-tauri/resources/EULA.txt')).Replace("`r`n", "`n")
+$digest = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($terms))).ToLowerInvariant()
+@{ sha256=$digest; accepted_at=1; app_version='fixture' } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $chatData 'license-acceptance.json') -Encoding utf8NoBOM
 @{ active_provider='fixture'; system_provider='fixture'; providers=@(@{ id='fixture'; provider_type='openai'; enabled=$true; supports_native_tools=$true; api_key='controlled-fixture'; base_url='http://127.0.0.1:19334/v1'; model='controlled-sse'; extra=@{} }) } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $chatData 'llm_config.json') -Encoding utf8
 '{"enabled":false}' | Set-Content -LiteralPath (Join-Path $chatData 'proactive_enabled.json') -Encoding utf8
 $chatVite = $null

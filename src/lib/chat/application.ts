@@ -3,7 +3,7 @@
 import * as bridge from "../kokoro-bridge";
 import type { ChatRequest, ChatTurnSnapshot, ChatViewSnapshot, ChatViewVersion, StreamChatResponse } from "../kokoro-bridge";
 import { canTruncateRefreshedHistory, getContinueFromCutoffIndex, getContinueFromRowBoundary, getExpectedTailMessageId } from "./history-commands";
-import { findFailurePromptIndex, isActiveTurn, mergeTurnSnapshot, projectSavedMessages, turnMatchesView } from "./projection";
+import { findFailurePromptIndex, isActiveTurn, projectSavedMessages, turnMatchesView } from "./projection";
 
 export interface ChatTransport {
   read(knownVersion?: ChatViewVersion): Promise<ChatViewSnapshot | null>;
@@ -35,7 +35,7 @@ const MAX_ANNOUNCED_FAILURES = 256;
 
 export class ChatApplication {
   private view = emptyChatView;
-  private turns = new Map<string, ChatTurnSnapshot>();
+  private readonly turns = new Map<string, ChatTurnSnapshot>();
   private listeners = new Set<() => void>();
   private stop: (() => void) | undefined;
   private timer: ReturnType<typeof setInterval> | undefined;
@@ -74,6 +74,11 @@ export class ChatApplication {
     this.view = view;
     for (const listener of this.listeners) listener();
   }
+  private publishTurns() {
+    const turns = [...this.turns.values()];
+    const busy = this.mutation !== null || this.needsFullRead || turns.some(isActiveTurn);
+    this.publish({ ...this.view, turns, busy });
+  }
   private async connect() {
     const generation = ++this.connection;
     try {
@@ -87,9 +92,8 @@ export class ChatApplication {
           || previous.character_id !== turn.character_id || previous.conversation_id !== turn.conversation_id
           || previous.user_message_id !== turn.user_message_id || previous.assistant_message_id !== turn.assistant_message_id;
         if (historyChanged) this.historyEventRevision = Math.max(this.historyEventRevision, turn.revision);
-        this.turns = mergeTurnSnapshot(this.turns, turn);
-        const turns = [...this.turns.values()];
-        this.publish({ ...this.view, turns, busy: turns.some(isActiveTurn) || this.mutation !== null });
+        this.turns.set(turn.client_request_id, turn);
+        this.publishTurns();
         if (historyChanged) void this.refresh().catch(() => {});
       });
       if (generation !== this.connection) { stop(); return; }
@@ -115,40 +119,59 @@ export class ChatApplication {
   refresh(): Promise<ChatViewSnapshot> {
     return this.startRead();
   }
-  private startRead(known?: ChatViewVersion, fresh = false): Promise<ChatViewSnapshot> {
-    const conditional = known !== undefined;
-    if (!fresh && this.readInFlight?.connection === this.connection && (conditional || !this.readInFlight.conditional)) {
+  private startRead(known?: ChatViewVersion): Promise<ChatViewSnapshot> {
+    if (this.readInFlight?.connection === this.connection && (known || !this.readInFlight.conditional)) {
       return this.readInFlight.promise;
     }
+    return this.readFresh(known);
+  }
+  // Commands need a snapshot sampled after the write, even if a read is already in flight.
+  private readFresh(known?: ChatViewVersion): Promise<ChatViewSnapshot> {
     const connection = this.connection;
-    const promise = this.readView(connection, known).finally(() => {
+    const promise = this.readView(connection, ++this.readSequence, known).finally(() => {
       if (this.readInFlight?.promise === promise) this.readInFlight = undefined;
     });
-    this.readInFlight = { connection, conditional, promise };
+    this.readInFlight = { connection, conditional: known !== undefined, promise };
     return promise;
   }
-  async refreshEditedHistory(): Promise<boolean> {
+  private async readForHistoryChange() {
+    // An overtaken read can return the cached view to observers. Only the latest
+    // successful read may authorize a write against the displayed history.
+    const previous = this.readVersion;
+    const read = this.readFresh();
+    const sequence = this.readSequence;
+    const view = await read;
+    if (sequence !== this.readSequence || !this.readVersion || previous === this.readVersion) return;
+    return view;
+  }
+  refreshEditedHistory(): Promise<boolean> {
+    return this.refreshAfterWrite().catch(() => false);
+  }
+  private async refreshAfterWrite(): Promise<boolean> {
     const connection = this.connection;
     const version = this.readVersion;
-    let read = this.startRead(undefined, true);
+    let read = this.readFresh();
     for (;;) {
-      await read.catch(() => {});
+      let failure: unknown;
+      try { await read; } catch (error) { failure = error; }
       if (connection !== this.connection || version !== this.readVersion) return true;
       // A newer read can supersede this one before it publishes its rows.
       const newer = this.readInFlight;
-      if (newer?.connection !== connection || newer.promise === read) return false;
+      if (newer?.connection !== connection || newer.promise === read) {
+        if (failure !== undefined) throw failure;
+        return false;
+      }
       read = newer.promise;
     }
   }
-  private async readView(connection: number, known?: ChatViewVersion): Promise<ChatViewSnapshot> {
-    const sequence = ++this.readSequence;
+  private async readView(connection: number, sequence: number, known?: ChatViewVersion): Promise<ChatViewSnapshot> {
     const historyEventAtStart = this.historyEventRevision;
     const view = await this.io.read(known);
     if (sequence !== this.readSequence || connection !== this.connection || !view) return this.view;
     // Streaming deltas merge below. Only a newer history-changing event can
     // invalidate the SQLite rows that were read alongside the journal.
     if (this.historyEventRevision > historyEventAtStart && this.historyEventRevision > view.revision) {
-      return this.readView(connection);
+      return this.readView(connection, sequence);
     }
     const ids = new Set(view.turns.map(turn => turn.client_request_id));
     for (const [id, turn] of this.turns) {
@@ -157,7 +180,10 @@ export class ChatApplication {
       const awaitingRegistration = turn.revision === 0 && this.pending.has(id);
       if (!ids.has(id) && !awaitingRegistration && turn.revision <= view.revision) this.turns.delete(id);
     }
-    for (const turn of view.turns) this.turns = mergeTurnSnapshot(this.turns, turn);
+    for (const turn of view.turns) {
+      const previous = this.turns.get(turn.client_request_id);
+      if (!previous || previous.revision < turn.revision) this.turns.set(turn.client_request_id, turn);
+    }
     this.restoredRevision = Math.max(this.restoredRevision, view.revision);
     const { revision, history_revision, generation } = view;
     this.readVersion = { revision, history_revision, generation, busy: view.busy };
@@ -173,24 +199,22 @@ export class ChatApplication {
     const existing = this.pending.get(id);
     const fingerprint = JSON.stringify(request);
     if (existing) return existing.fingerprint === fingerprint ? existing.promise : this.io.send({ ...request, client_request_id: id });
-    if (!existing) {
-      this.turns.set(id, {
-        revision: 0, client_request_id: id, turn_id: null,
-        character_id: request.character_id ?? this.view.character_id,
-        conversation_id: request.conversation_id ?? this.view.conversation_id,
-        conversation_generation: request.conversation_generation ?? this.view.generation,
-        message: request.message, images: request.images ?? [], hidden: request.hidden ?? false,
-        reusing_saved_prompt: request.retry_failure !== undefined || request.regenerate_reply !== undefined,
-        status: "pending", text: "", translation: null, tools: [], error: null,
-        user_message_id: null, assistant_message_id: null,
-      });
-      this.publish({ ...this.view, busy: true, turns: [...this.turns.values()] });
-    }
+    this.turns.set(id, {
+      revision: 0, client_request_id: id, turn_id: null,
+      character_id: request.character_id ?? this.view.character_id,
+      conversation_id: request.conversation_id ?? this.view.conversation_id,
+      conversation_generation: request.conversation_generation ?? this.view.generation,
+      message: request.message, images: request.images ?? [], hidden: request.hidden ?? false,
+      reusing_saved_prompt: request.retry_failure !== undefined || request.regenerate_reply !== undefined,
+      status: "pending", text: "", translation: null, tools: [], error: null,
+      user_message_id: null, assistant_message_id: null,
+    });
+    this.publishTurns();
     const promise = this.io.send({ ...request, client_request_id: id }).finally(() => {
       this.pending.delete(id);
       if (this.turns.get(id)?.revision === 0) this.turns.delete(id);
-      this.publish({ ...this.view, busy: [...this.turns.values()].some(isActiveTurn) || this.mutation !== null, turns: [...this.turns.values()] });
-      void this.refresh().catch(() => {});
+      this.publishTurns();
+      void this.readFresh().catch(() => {});
     });
     this.pending.set(id, { fingerprint, promise });
     return promise;
@@ -198,14 +222,16 @@ export class ChatApplication {
   async cancel(id?: string, reason = "stopped_by_user") {
     const target = id ?? this.view.turns.find(turn => isActiveTurn(turn) && turnMatchesView(this.view, turn))?.client_request_id;
     if (target) await this.io.cancel(target, reason);
-    await this.refresh();
+    await this.readFresh();
   }
   async retryPersistence(id: string): Promise<StreamChatResponse> {
-    if (this.view.busy || this.mutation) throw new Error("history_mutation_busy");
+    if (this.view.busy) throw new Error("history_mutation_busy");
+    const write = this.beginMutation(() => bridge.retryChatPersistence(id));
     try {
-      return await bridge.retryChatPersistence(id);
+      return await write;
     } finally {
-      void this.refresh().catch(() => {});
+      // A read failure cannot change the outcome of an already committed save.
+      void this.finishMutation().catch(() => {});
     }
   }
   approveTool(id: string) { return bridge.approveToolApproval(id); }
@@ -228,15 +254,20 @@ export class ChatApplication {
   }
   private async mutate<T>(operation: () => Promise<T>): Promise<T> {
     const result = this.beginMutation(operation);
-    try { return await result; } finally {
-      this.mutation = null;
-      // Keep the command result separate from refreshing its projection. Until a
-      // full read succeeds, the next poll must not use an unchanged-version response.
-      this.needsFullRead = true;
-      await this.startRead(undefined, true).catch(() => {
+    try {
+      return await result;
+    } finally {
+      // A failed refresh cannot change the outcome of a completed command.
+      await this.finishMutation().catch(() => {
         console.warn("[Chat] History refresh after mutation failed; will retry on poll");
       });
     }
+  }
+  private finishMutation() {
+    this.mutation = null;
+    // An unchanged-version poll cannot clear the local busy projection after a failed read.
+    this.needsFullRead = true;
+    return this.refreshAfterWrite();
   }
   async clear(confirmed?: ChatViewSnapshot) {
     const matches = (target: ChatViewSnapshot) => target.character_id === this.view.character_id
@@ -247,9 +278,8 @@ export class ChatApplication {
       if (confirmed) {
         // A prompt opened on idle history must not stop a newer turn. Recheck
         // after a fresh read; the mutation itself holds the projected busy flag.
-        const previous = this.readVersion;
-        await this.startRead(undefined, true);
-        if (previous === this.readVersion || this.readVersion?.busy !== false
+        const view = await this.readForHistoryChange();
+        if (!view || this.readVersion?.busy !== false
           || this.view.turns.some(isActiveTurn) || !matches(confirmed)) return;
       } else {
         await this.cancel(undefined, "clear_history");
@@ -299,7 +329,7 @@ export class ChatApplication {
     return this.mutate(() => bridge.deleteConversation(id));
   }
   async continueFrom(target: ChatMessageTarget, regenerate = false, options: Pick<ChatRequest, "allow_image_gen" | "client_request_id"> = {}) {
-    const characterId = this.view.character_id;
+    const characterId = target.characterId ?? this.view.character_id;
     const matchesSelection = (view: ChatViewSnapshot) => view.character_id === characterId
       && view.conversation_id === target.conversationId && view.generation === target.generation;
     if (!matchesSelection(this.view)) return;
@@ -329,9 +359,8 @@ export class ChatApplication {
     if (regenerate) {
       if (this.mutation) throw new Error("history_mutation_busy");
       // Check for newer writes without adopting them into the requested truncation.
-      this.readInFlight = undefined;
-      const view = await this.refresh();
-      if (!matchesSelection(view)) return;
+      const view = await this.readForHistoryChange();
+      if (!view || !matchesSelection(view)) return;
       const revision = cached.conversation_history_revision;
       if (revision !== view.conversation_history_revision) throw changedHistory();
       const index = saved.findIndex(message => message.id === target.messageId);
@@ -352,9 +381,8 @@ export class ChatApplication {
     return this.mutate(async () => {
       // A turn can persist rows even if it is cancelled, fails, or its event is missed.
       // A read already in flight may have sampled history before those writes.
-      this.readInFlight = undefined;
-      const view = await this.refresh();
-      if (!matchesSelection(view)) return;
+      const view = await this.readForHistoryChange();
+      if (!view || !matchesSelection(view)) return;
       if (!canTruncateRefreshedHistory(cached, view)) throw staleDeletion();
       const messages = projectSavedMessages(view).filter(message => message.id !== undefined);
       const index = messages.findIndex(message => message.id === target.messageId);

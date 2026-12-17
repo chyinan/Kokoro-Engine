@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { ComponentRegistry } from './ComponentRegistry';
+import { distribution } from '../../lib/distribution';
 
 // Mock IframeSandbox since it imports React/Tauri
 vi.mock('../mods/IframeSandbox', () => ({
@@ -34,6 +35,14 @@ describe('ComponentRegistry', () => {
         const component = registry.get('DemoPanel');
         expect(component).toBeDefined();
         expect(typeof component).toBe('function');
+    });
+
+    it.each(['SettingsPanel', 'Live2DStage', 'AvatarStage'])('respects the channel when overriding %s', (slot) => {
+        const builtin = () => null;
+        registry.register(slot, builtin);
+        registry.registerModComponent(slot, 'theme', 'mod://theme/custom.html');
+        expect(registry.isModComponent(slot)).toBe(distribution.channel === 'community');
+        if (distribution.channel === 'steam') expect(registry.get(slot)).toBe(builtin);
     });
 
     it('should track mod components via isModComponent', () => {

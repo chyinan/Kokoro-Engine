@@ -23,12 +23,14 @@ import {
 import {
   createContentLibraryState,
   contentKey,
+  getActionableContentError,
   getContentTrustLabel,
   getContentVersionState,
   getSafePreviewUrl,
   getUrlInstallWarning,
   reduceContentLibraryState,
   selectRegistryEntries,
+  type ContentActionableError,
   type ContentLibraryEvent,
   type ContentLibraryEntry,
   type ContentLibraryState,
@@ -91,6 +93,12 @@ export default function ContentLibrary(props: Readonly<ContentLibraryProps>) {
   const [entries, setEntries] = useState<RegistryEntry[]>([]);
   const [loading, setLoading] = useState(false);
   const [url, setUrl] = useState("");
+  const [readErrors, setReadErrors] = useState<Record<"registry" | "installed", ContentActionableError | null>>({
+    registry: null, installed: null,
+  });
+  const setReadError = (scope: keyof typeof readErrors, error: ContentActionableError | null) => {
+    setReadErrors(current => ({ ...current, [scope]: error }));
+  };
   const [lastAction, setLastAction] = useState<(() => Promise<void>) | null>(null);
   const [permissionTarget, setPermissionTarget] = useState<{ readonly entry: ContentLibraryEntry; readonly operation: "install" | "update" } | null>(null);
 
@@ -112,19 +120,19 @@ export default function ContentLibrary(props: Readonly<ContentLibraryProps>) {
 
   const loadRegistry = async (): Promise<void> => {
     setLoading(true);
+    setReadError("registry", null);
     try {
       const index = await dependencies.listRegistry(props.registryUrl);
       setEntries(index.entries);
-      dispatch({ type: "error-dismissed" });
     } catch (error) {
-      setLastAction(() => loadRegistry);
-      dispatch({ type: "operation-failed", operation: "install", contentType: "character", entryId: "registry", error });
+      setReadError("registry", getActionableContentError(error));
     } finally {
       setLoading(false);
     }
   };
 
   const loadInstalled = async (): Promise<void> => {
+    setReadError("installed", null);
     try {
       const packages = await dependencies.listInstalled();
       dispatch({
@@ -136,8 +144,7 @@ export default function ContentLibrary(props: Readonly<ContentLibraryProps>) {
         })),
       });
     } catch (error) {
-      setLastAction(() => loadInstalled);
-      dispatch({ type: "operation-failed", operation: "install", contentType: "character", entryId: "installed", error });
+      setReadError("installed", getActionableContentError(error));
     }
   };
 
@@ -216,6 +223,11 @@ export default function ContentLibrary(props: Readonly<ContentLibraryProps>) {
     }
   };
 
+  const notices = [
+    { id: "operation", error: state.error, retry: lastAction, dismiss: () => dispatch({ type: "error-dismissed" }) },
+    { id: "registry", error: readErrors.registry, retry: loadRegistry, dismiss: () => setReadError("registry", null) },
+    { id: "installed", error: readErrors.installed, retry: state.pending ? null : loadInstalled, dismiss: () => setReadError("installed", null) },
+  ];
   const visibleEntries = selectRegistryEntries(entries, state.activeTab);
   const emptyText = state.activeTab === "character"
     ? t("contentLibrary.emptyCharacters", { defaultValue: "No character packages in this registry." })
@@ -298,7 +310,15 @@ export default function ContentLibrary(props: Readonly<ContentLibraryProps>) {
         })}
       </div>
 
-      {state.error && <div role="alert" className="flex items-center justify-between gap-2 border-t border-red-400/20 bg-red-500/10 px-3 py-2 text-xs text-red-100"><span className="flex items-center gap-2"><AlertCircle size={14} aria-hidden="true" />{t(state.error.messageKey, { defaultValue: state.error.message })}</span><div className="flex items-center gap-1">{state.error.action === "retry" && lastAction && <button type="button" data-content-action="retry" onClick={() => void lastAction()} className="rounded px-2 py-1 text-[10px] font-semibold uppercase hover:bg-white/10">{t("contentLibrary.retry", { defaultValue: "Retry" })}</button>}<button type="button" data-content-action="dismiss-error" onClick={() => dispatch({ type: "error-dismissed" })} aria-label={t("contentLibrary.dismissError", { defaultValue: "Dismiss error" })} className="rounded p-1 hover:bg-white/10"><X size={13} aria-hidden="true" /></button></div></div>}
+      {notices.map(({ id, error, retry, dismiss }) => error && (
+        <div key={id} role="alert" data-content-error={id} className="flex items-center justify-between gap-2 border-t border-red-400/20 bg-red-500/10 px-3 py-2 text-xs text-red-100">
+          <span className="flex items-center gap-2"><AlertCircle size={14} aria-hidden="true" />{t(error.messageKey, { defaultValue: error.message })}</span>
+          <div className="flex items-center gap-1">
+            {error.action === "retry" && retry && <button type="button" data-content-action="retry" onClick={() => void retry()} className="rounded px-2 py-1 text-[10px] font-semibold uppercase hover:bg-white/10">{t("contentLibrary.retry", { defaultValue: "Retry" })}</button>}
+            <button type="button" data-content-action="dismiss-error" onClick={dismiss} aria-label={t("contentLibrary.dismissError", { defaultValue: "Dismiss error" })} className="rounded p-1 hover:bg-white/10"><X size={13} aria-hidden="true" /></button>
+          </div>
+        </div>
+      ))}
 
       {permissionTarget && <div role="dialog" aria-modal="true" className="absolute inset-0 z-10 grid place-items-center bg-black/60 p-4"><div className="w-full max-w-md rounded-xl border border-amber-400/40 bg-[var(--color-bg-surface)] p-4 shadow-2xl"><h3 className="text-sm font-semibold text-amber-100">{t("contentLibrary.permissionWarningTitle", { defaultValue: "Review MOD permissions" })}</h3><p className="mt-2 text-xs leading-5 text-[var(--color-text-secondary)]">{t("contentLibrary.permissionWarning", { defaultValue: "This MOD contains executable code and requests permissions. Review the registry entry before installing." })}</p><div className="mt-4 flex justify-end gap-2"><button type="button" data-content-action="cancel-permission" onClick={() => setPermissionTarget(null)} className="rounded-lg border border-[var(--color-border)] px-3 py-1.5 text-xs text-[var(--color-text-secondary)]">{t("contentLibrary.cancel", { defaultValue: "Cancel" })}</button><button type="button" data-content-action="confirm-permission" onClick={() => { const target = permissionTarget; setPermissionTarget(null); void runOperation(target.entry, target.operation, true); }} className="rounded-lg bg-amber-400 px-3 py-1.5 text-xs font-semibold text-black">{t("contentLibrary.confirmPermissions", { defaultValue: "Review and install" })}</button></div></div></div>}
       {state.urlWarning && <div role="dialog" aria-modal="true" className="absolute inset-0 z-10 grid place-items-center bg-black/60 p-4"><div className="w-full max-w-md rounded-xl border border-amber-400/40 bg-[var(--color-bg-surface)] p-4 shadow-2xl"><h3 className="text-sm font-semibold text-amber-100">{t(state.urlWarning.contentType === "mod" ? "contentLibrary.modUrlWarningTitle" : "contentLibrary.urlWarningTitle", { defaultValue: "Review external package" })}</h3><p className="mt-2 text-xs leading-5 text-[var(--color-text-secondary)]">{t("contentLibrary.urlWarning", { defaultValue: getUrlInstallWarning(state.urlWarning.url), url: state.urlWarning.url })}</p><div className="mt-4 flex justify-end gap-2"><button type="button" data-content-action="cancel-url" onClick={() => dispatch({ type: "url-warning-dismissed" })} className="rounded-lg border border-[var(--color-border)] px-3 py-1.5 text-xs text-[var(--color-text-secondary)]">{t("contentLibrary.cancel", { defaultValue: "Cancel" })}</button><button type="button" data-content-action="confirm-url" onClick={() => void confirmUrlInstall()} className="rounded-lg bg-amber-400 px-3 py-1.5 text-xs font-semibold text-black">{t("contentLibrary.confirmUrl", { defaultValue: "Trust and install" })}</button></div></div></div>}

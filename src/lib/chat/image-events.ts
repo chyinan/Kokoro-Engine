@@ -1,4 +1,4 @@
-import type { ChatImageGenEvent, ChatViewSnapshot, ImageGenDone, ImageGenResult } from "../kokoro-bridge";
+import type { ChatImageGenError, ChatImageGenEvent, ChatViewSnapshot, ImageGenDone, ImageGenResult } from "../kokoro-bridge";
 import { chatEventMatchesView } from "./projection";
 
 interface ImageEventDependencies {
@@ -15,6 +15,9 @@ export function createImageEventHandlers(deps: ImageEventDependencies) {
     onImageDone(result: ImageGenDone): void {
       if (chatEventMatchesView(deps.getView(), result)) deps.showImage(result);
     },
+    onImageError(event: ChatImageGenError): void {
+      if (chatEventMatchesView(deps.getView(), event)) deps.onError(event.message);
+    },
     async onBackgroundRequested(event: ChatImageGenEvent): Promise<void> {
       try {
         const result = await deps.generate(event.prompt);
@@ -22,7 +25,7 @@ export function createImageEventHandlers(deps: ImageEventDependencies) {
         deps.showImage(result);
         deps.selectGeneratedBackground();
       } catch (error) {
-        deps.onError(error);
+        if (chatEventMatchesView(deps.getView(), event)) deps.onError(error);
       }
     },
   };

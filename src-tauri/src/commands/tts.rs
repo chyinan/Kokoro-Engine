@@ -3,6 +3,7 @@ use crate::error::KokoroError;
 use crate::hooks::HookRuntime;
 use crate::ipc::wire::Response;
 use crate::lifecycle::{AppLifecycle, TaskStage};
+use crate::tts::alignment_install::{self, AlignmentStatus};
 use crate::tts::config::{ProviderConfig, TtsSystemConfig};
 use crate::tts::desktop::TauriTtsPlayback;
 use crate::tts::local_gpt_sovits::GptSovitsModels;
@@ -10,6 +11,26 @@ use crate::tts::{ProviderStatus, TtsParams, TtsService, VoiceProfile};
 use std::path::PathBuf;
 use std::sync::Arc;
 use tauri::{command, AppHandle, Manager, State};
+
+#[command]
+#[specta::specta]
+pub async fn get_alignment_status() -> Result<AlignmentStatus, KokoroError> {
+    alignment_install::status().await
+}
+
+#[command]
+#[specta::specta]
+pub async fn download_alignment_model(
+    app: AppHandle,
+    state: State<'_, TtsService>,
+) -> Result<(), KokoroError> {
+    let _work = crate::ipc::admit_operation(&app, "tts", "alignment-download")?;
+    if alignment_install::install().await? {
+        crate::tts::speech_alignment::reset_engine().await;
+        state.clear_cache().await;
+    }
+    Ok(())
+}
 
 #[derive(serde::Deserialize, specta::Type)]
 pub struct TtsConfig {
@@ -73,7 +94,7 @@ pub async fn synthesize(
         }
         result = &mut speak => result,
     };
-    result.map_err(KokoroError::Tts)
+    result.map_err(|error| crate::moderation::from_code(&error).unwrap_or(KokoroError::Tts(error)))
 }
 
 #[command]
@@ -146,10 +167,7 @@ pub async fn save_tts_config(
 }
 
 fn tts_config_path() -> PathBuf {
-    crate::utils::paths::data_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("com.chyin.kokoro")
-        .join("tts_config.json")
+    crate::utils::paths::app_data_dir().join("tts_config.json")
 }
 
 #[command]

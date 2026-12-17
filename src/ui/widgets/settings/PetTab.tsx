@@ -42,22 +42,42 @@ export default function PetTab({ isActive }: { isActive: boolean }) {
     const lastUpdate = useRef<PetConfig | null>(null);
     const recordingKeys = useRef(new Set<string>());
     const [saved, setSaved] = useState(false);
+    const savedTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+    const [shortcutBusy, setShortcutBusy] = useState(false);
+    const [shortcutError, setShortcutError] = useState<string | null>(null);
     const [recording, setRecording] = useState(false);
     const [recordingDisplay, setRecordingDisplay] = useState("");
     const { t } = useTranslation();
 
-    const persistConfig = useCallback(async (nextConfig: PetConfig, showSavedState = false) => {
-        setConfig(nextConfig);
-        await commands.savePetConfig(nextConfig).catch(console.error);
-
-        if (showSavedState) {
+    const persistShortcut = useCallback(async (nextConfig: PetConfig) => {
+        const before = lastUpdate.current;
+        clearTimeout(savedTimer.current);
+        setSaved(false);
+        setShortcutError(null);
+        setShortcutBusy(true);
+        try {
+            await commands.savePetConfig(nextConfig);
+            if (!mounted.current) return;
+            const latest = lastUpdate.current;
+            if (latest === before) {
+                setConfig(config => config && { ...config, shortcut: nextConfig.shortcut });
+            } else if (latest?.shortcut !== nextConfig.shortcut) {
+                return;
+            }
             setSaved(true);
-            setTimeout(() => setSaved(false), 2000);
+            savedTimer.current = setTimeout(() => setSaved(false), 2000);
+        } catch (error) {
+            // The command can persist/emit the config before registration fails.
+            // Keep observed state and report that applying the shortcut failed.
+            if (mounted.current) setShortcutError(getKokoroErrorMessage(error));
+        } finally {
+            if (mounted.current) setShortcutBusy(false);
         }
     }, []);
 
     const startRecording = () => {
         recordingKeys.current.clear();
+        setShortcutError(null);
         setRecordingDisplay("");
         setRecording(true);
     };
@@ -73,7 +93,7 @@ export default function PetTab({ isActive }: { isActive: boolean }) {
         const pressedKeys = recordingKeys.current;
         const onKeyDown = (e: KeyboardEvent) => {
             e.preventDefault();
-            pressedKeys.add(e.key);
+            pressedKeys.add(e.key === " " ? "Space" : e.key);
             // Build display string live
             const parts: string[] = [];
             if (pressedKeys.has("Meta")) parts.push(isMac ? "⌘" : "Win");
@@ -90,7 +110,7 @@ export default function PetTab({ isActive }: { isActive: boolean }) {
         const onKeyUp = () => {
             const tauri = keysToTauri(pressedKeys);
             if (tauri) {
-                void persistConfig({ ...config, shortcut: tauri }, true);
+                void persistShortcut({ ...config, shortcut: tauri });
             }
             pressedKeys.clear();
             setRecording(false);
@@ -102,7 +122,7 @@ export default function PetTab({ isActive }: { isActive: boolean }) {
             document.removeEventListener("keydown", onKeyDown);
             document.removeEventListener("keyup", onKeyUp);
         };
-    }, [config, isActive, isPresent, persistConfig, recording]);
+    }, [config, isActive, isPresent, persistShortcut, recording]);
 
     const loadConfig = useCallback(() => {
         setLoadError(null);
@@ -128,6 +148,7 @@ export default function PetTab({ isActive }: { isActive: boolean }) {
 
         return () => {
             mounted.current = false;
+            clearTimeout(savedTimer.current);
             unlistenClosed.then(fn => fn()).catch(console.error);
             unlistenConfig.then(fn => fn()).catch(console.error);
         };
@@ -221,7 +242,7 @@ export default function PetTab({ isActive }: { isActive: boolean }) {
                     role="switch"
                     aria-label={t("settings.pet.title")}
                     aria-checked={config.enabled}
-                    disabled={windowBusy}
+                    disabled={windowBusy || shortcutBusy}
                     onClick={() => handleWindowAction(config.enabled ? "hide" : "show")}
                     style={{
                         width: "44px", height: "24px", borderRadius: "12px", border: "none",
@@ -258,7 +279,7 @@ export default function PetTab({ isActive }: { isActive: boolean }) {
                     </div>
                     <button
                         onClick={startRecording}
-                        disabled={recording || windowBusy}
+                        disabled={recording || windowBusy || shortcutBusy}
                         style={{
                             padding: "8px 14px", borderRadius: "8px",
                             border: "1px solid var(--color-border)",
@@ -274,13 +295,16 @@ export default function PetTab({ isActive }: { isActive: boolean }) {
                 <div style={{ fontSize: "11px", color: "var(--color-text-muted)", marginTop: "4px" }}>
                     {saved ? t("settings.pet.saved") : t("settings.pet.shortcut_hint")}
                 </div>
+                {shortcutError !== null && (
+                    <p role="alert">{t("settings.pet.shortcut_apply_failed", { error: shortcutError })}</p>
+                )}
             </div>
 
             {/* Reset position */}
             <div>
                 <div style={labelStyle}>{t("settings.pet.position_label")}</div>
                 <button
-                    disabled={windowBusy}
+                    disabled={windowBusy || shortcutBusy}
                     onClick={() => handleWindowAction("reset")}
                     style={{
                         padding: "8px 16px", borderRadius: "8px", border: "1px solid var(--color-border)",

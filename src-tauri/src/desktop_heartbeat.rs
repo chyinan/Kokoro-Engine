@@ -281,10 +281,14 @@ async fn trigger_proactive_message(
         instruction
     );
 
+    // Topics can come from earlier conversations. Check before notifying any window.
+    if crate::moderation::is_blocked(&full_instruction) {
+        return;
+    }
     tracing::info!(
         target: "chat",
-        "[Heartbeat] Trigger '{}' fired: {}",
-        trigger_type, instruction
+        "[Heartbeat] Trigger '{}' fired",
+        trigger_type
     );
 
     let Some(request_id) = chat.submit_proactive_bound(full_instruction.clone(), scope.clone())

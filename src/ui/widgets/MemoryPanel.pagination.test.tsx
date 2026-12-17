@@ -5,6 +5,7 @@ import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { events } from "@/lib/generated/ipc";
 import MemoryPanel from "./MemoryPanel";
+import * as channel from "@/lib/distribution";
 
 vi.mock("react-i18next", () => ({
     useTranslation: () => ({ t: (key: string) => key }),
@@ -31,6 +32,9 @@ function page({ limit, offset, character_id }: ListRequest) {
 }
 
 const list = vi.fn(async (request: ListRequest) => page(request));
+const loadCharacters = vi.fn(async () => [{ id: "A", name: "Alice" }, { id: "B", name: "Bob" }]);
+const update = vi.fn(async (_: { id: number; content: string; character_id: string }) => {});
+const remove = vi.fn(async (_: { id: number; character_id: string }) => {});
 
 function button() {
     return Array.from(host.querySelectorAll("button")).find((b) => b.textContent === more);
@@ -45,9 +49,14 @@ beforeEach(async () => {
     vi.useFakeTimers();
     memories = records(51);
     list.mockReset();
+    loadCharacters.mockReset();
+    update.mockReset();
+    remove.mockReset();
     mockIPC((cmd, payload) => {
         switch (cmd) {
-            case "list_characters": return [{ id: "A", name: "Alice" }, { id: "B", name: "Bob" }];
+            case "list_characters": return loadCharacters();
+            case "update_memory": return update((payload as { request: Parameters<typeof update>[0] }).request);
+            case "delete_memory": return remove((payload as { request: Parameters<typeof remove>[0] }).request);
             case "get_memory_enabled": return true;
             case "get_memory_upgrade_config": return { dream_daily_hour: 3 };
             case "list_dream_jobs":
@@ -71,6 +80,17 @@ afterEach(async () => {
     vi.useRealTimers();
 });
 
+it("keeps a blocked Steam memory draft editable and shows the safety notice", async () => {
+    vi.spyOn(channel, "distribution", "get").mockReturnValue({
+        ...channel.distribution, channel: "steam", restrictExplicitContent: true,
+    });
+    update.mockRejectedValueOnce({ code: "ContentBlocked", message: "content_blocked" });
+    await act(async () => host.querySelector<HTMLButtonElement>('[title="common.actions.edit"]')!.click());
+    await act(async () => host.querySelector<HTMLButtonElement>('[title="common.actions.save"]')!.click());
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe("chat.errors.content_blocked");
+    expect(host.querySelector("textarea")?.value).toBe("row-1A");
+});
+
 it("keeps earlier rows searchable after Load more and refresh", async () => {
     await act(async () => button()!.click());
     expect(button()).toBeUndefined();
@@ -87,14 +107,93 @@ it("keeps earlier rows searchable after Load more and refresh", async () => {
     expect(rows()).toContain("row-1A");
 });
 
+it("allows searching older pages even when the first page has no matches", async () => {
+    const input = host.querySelector("input")!;
+    await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, " ROW-51a ");
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(button()).toBeDefined();
+    await act(async () => button()!.click());
+    expect(list).toHaveBeenLastCalledWith({ character_id: "A", limit: 100, offset: 0 });
+    expect(rows()).toContain("row-51A");
+    expect(button()).toBeUndefined();
+});
+
+it("ignores an older character lookup after the active character changed twice", async () => {
+    let finish!: () => void;
+    loadCharacters.mockImplementationOnce(() => new Promise(resolve => {
+        finish = () => resolve([{ id: "B", name: "Bob" }]);
+    }));
+    await act(async () => root.render(<MemoryPanel characterId="B" />));
+    await act(async () => root.render(<MemoryPanel characterId="A" />));
+    await act(async () => finish());
+    expect(rows()).toContain("row-1A");
+    expect(rows()).not.toContain("row-1B");
+});
+
+it("refreshes a completed edit without closing a newer draft or losing a legacy prefix", async () => {
+    memories[0].content = "[type:preference|key:fruit] row-1";
+    await act(async () => events.memoryUpdated.emit("A"));
+    let finish!: () => void;
+    update.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const editButton = () => host.querySelector<HTMLButtonElement>('[title="common.actions.edit"]')!;
+    await act(async () => editButton().click());
+    const editor = host.querySelector("textarea")!;
+    expect(editor.value).toBe("row-1A");
+    const save = editor.parentElement!.querySelectorAll("button")[1];
+    await act(async () => save.click());
+    expect(update).toHaveBeenCalledWith(expect.objectContaining({ id: 1, character_id: "A", content: "[type:preference|key:fruit] row-1A" }));
+    await act(async () => editButton().click());
+    expect(host.querySelector("textarea")!.value).toBe("row-2A");
+    await act(async () => finish());
+    expect(host.querySelector("textarea")?.value).toBe("row-2A");
+    expect(list).toHaveBeenCalledTimes(3);
+});
+
+it("keeps a newer delete confirmation after a pending delete completes", async () => {
+    let finish!: () => void;
+    remove.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const prompt = () => host.querySelector<HTMLButtonElement>('[title="common.actions.delete"]')!;
+    const confirm = () => Array.from(host.querySelectorAll("button")).find(b => b.textContent === "common.actions.delete");
+    await act(async () => prompt().click());
+    await act(async () => confirm()!.click());
+    expect(remove).toHaveBeenCalledExactlyOnceWith({ id: 1, character_id: "A" });
+    await act(async () => prompt().click());
+    await act(async () => finish());
+    expect(confirm()).toBeDefined();
+});
+
 it("keeps Load more retryable when the last page request fails", async () => {
-    vi.spyOn(console, "error").mockImplementation(() => {});
     list.mockRejectedValueOnce(new Error("Busy"));
     await act(async () => button()!.click());
     expect(rows()).toHaveLength(50);
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("Busy");
     expect(button()?.disabled).toBe(false);
     await act(async () => button()!.click());
     expect(rows()).toEqual(memories.map((m) => m.content + "A"));
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+});
+
+it("keeps edits typed during a save and blocks duplicate submissions", async () => {
+    let finish!: () => void;
+    update.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    await act(async () => host.querySelector<HTMLButtonElement>('[title="common.actions.edit"]')!.click());
+    const save = host.querySelector<HTMLButtonElement>('[title="common.actions.save"]')!;
+    await act(async () => save.click());
+    const editor = host.querySelector("textarea")!;
+    await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(editor, "newer text");
+        editor.dispatchEvent(new Event("input", { bubbles: true }));
+        save.click();
+    });
+    expect(update).toHaveBeenCalledOnce();
+    await act(async () => finish());
+    expect(host.querySelector("textarea")?.value).toBe("newer text");
+    expect(save.disabled).toBe(false);
+    await act(async () => save.click());
+    expect(update).toHaveBeenLastCalledWith(expect.objectContaining({ content: "newer text" }));
+    expect(host.querySelector("textarea")).toBeNull();
 });
 
 it("does not skip a page on repeated clicks and resets when switching characters", async () => {

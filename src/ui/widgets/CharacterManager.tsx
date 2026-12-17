@@ -5,7 +5,7 @@
  * Full character management UI: list, create, edit, delete,
  * and import SillyTavern character cards (JSON / PNG).
  */
-import { useState, useEffect, useCallback, useRef, forwardRef, useImperativeHandle, type ChangeEvent } from "react";
+import { useState, useEffect, useRef, forwardRef, useImperativeHandle, type ChangeEvent } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { clsx } from "clsx";
 import { Plus, Upload, Trash2, UserCircle, Check, X, User } from "lucide-react";
@@ -22,6 +22,7 @@ import {
 } from "../../features/characters/character-runtime-overrides";
 import { normalizeCharacterPersona } from "./character-persona";
 import { Languages, MessageCircle } from "lucide-react";
+import { inputClasses, labelClasses } from "../styles/settings-primitives";
 import { Select } from "@/components/ui/select";
 import { useTranslation, Trans } from "react-i18next";
 
@@ -62,25 +63,53 @@ export function shouldShowCustomLanguageInput(value?: string | null, presets: re
     return normalizedValue === "__custom__" || (normalizedValue !== "" && normalizedValue !== "auto" && !presets.includes(normalizedValue));
 }
 
-function getCustomLanguageInputValue(value: string) {
-    return value === "__custom__" ? "" : value;
+const languageLabels = {
+    "日本語": "日本語 (Japanese)",
+    "English": "English",
+    "中文": "中文 (Simplified Chinese)",
+    "繁體中文": "繁體中文 (Traditional Chinese)",
+    "한국어": "한국어 (Korean)",
+    "Русский": "Русский (Russian)",
+};
+
+function LanguageField({ kind, value, onChange }: {
+    kind: "response_lang" | "user_lang";
+    value: string;
+    onChange: (language: string) => void;
+}) {
+    const { t } = useTranslation();
+    const presets = kind === "response_lang" ? RESPONSE_LANGUAGE_PRESETS : USER_LANGUAGE_PRESETS;
+    const selected = getLanguageSelectValue(value, presets);
+    return (
+        <div>
+            <label className={labelClasses}>
+                <Languages size={12} strokeWidth={2} className="inline-block mr-1.5 -mt-0.5" />
+                {t(`settings.persona.${kind}.label`)}
+            </label>
+            <p className="text-[10px] text-[var(--color-text-muted)] mb-3 -mt-1">
+                {t(`settings.persona.${kind}.desc`)}
+            </p>
+            <Select
+                value={selected}
+                onChange={v => onChange(v === "auto" ? "" : v)}
+                options={[
+                    { value: "auto", label: t(`settings.persona.${kind}.auto`) },
+                    ...presets.map(language => ({ value: language, label: languageLabels[language] })),
+                    { value: "__custom__", label: t("settings.persona.user_lang.custom") },
+                ]}
+            />
+            {selected === "__custom__" && (
+                <input
+                    type="text"
+                    value={value === "__custom__" ? "" : value}
+                    onChange={e => onChange(e.target.value === "__custom__" ? "" : e.target.value)}
+                    placeholder={t("settings.persona.response_lang.placeholder")}
+                    className={clsx(inputClasses, "mt-2")}
+                />
+            )}
+        </div>
+    );
 }
-
-function sanitizeCustomLanguageValue(value: string) {
-    return value === "__custom__" ? "" : value;
-}
-
-// ── Shared style tokens (matching SettingsPanel) ───
-
-const inputClasses = clsx(
-    "w-full bg-black/40 border border-[var(--color-border)]",
-    "text-[var(--color-text-primary)] placeholder:text-[var(--color-text-muted)]",
-    "rounded-md px-4 py-3 text-sm",
-    "focus:outline-none focus:border-[var(--color-accent)] focus:shadow-[var(--glow-accent)]",
-    "transition-all font-body"
-);
-
-const labelClasses = "block text-xs font-heading font-semibold tracking-wider uppercase text-[var(--color-text-secondary)] mb-2";
 
 // ── Default character (always present, cannot be deleted) ─
 
@@ -131,7 +160,14 @@ function saveUserProfile(profile: UserProfile) {
     localStorage.setItem(USER_PERSONA_KEY, profile.persona);
 }
 
-type CharacterDraft = Pick<CharacterRecord, "name" | "user_nickname" | "persona">;
+const editableFields = ["name", "user_nickname", "persona"] as const;
+type CharacterDraft = Partial<Pick<CharacterRecord, typeof editableFields[number]>>;
+
+// The backend keeps optional fields on omission. In particular, sending a stale
+// avatar_path (including null) would replace or delete the current avatar.
+function characterTextUpdate({ id, name, persona, user_nickname, source_format, updated_at }: CharacterRecord) {
+    return { id, name, persona, user_nickname, source_format, updated_at };
+}
 
 type ImportFeedback = {
     readonly kind: "success" | "error" | "activation_error";
@@ -215,7 +251,6 @@ const CharacterManager = forwardRef<CharacterManagerRef, CharacterManagerProps>(
         const avatarBusy = avatarWrite !== null || (editId !== null && savingIds.has(editId));
         const [userProfile, setUserProfile] = useState<UserProfile>(loadUserProfile);
         const baselineUserProfileRef = useRef<UserProfile>(userProfile);
-        const [proactiveEnabled, setProactiveEnabledState] = useState(true);
 
     useEffect(() => {
         if (!importFeedback?.dismissAfterMs) return;
@@ -246,59 +281,58 @@ const CharacterManager = forwardRef<CharacterManagerRef, CharacterManagerProps>(
     }, [charactersProp]);
 
     useEffect(() => {
-        getProactiveEnabled().then(setProactiveEnabledState).catch(() => {});
-    }, []);
+        let active = true;
+        const initialCatalog = charactersRef.current;
+        const current = () => active && initialCatalog === charactersRef.current;
+        async function loadCharacters() {
+            try {
+                await migrateLegacyCharactersToSqlite();
+                if (!current()) return;
+                const currentUser = loadUserProfile();
+                const all = [...await listCharacters()];
+                if (!current()) return;
+                const normalized = new Set<string>();
+                for (const [index, character] of all.entries()) {
+                    const row = normalizeCharacterRecord(character, currentUser);
+                    if (row === character) continue;
+                    try {
+                        await updateCharacter(characterTextUpdate(row));
+                        all[index] = row;
+                        normalized.add(row.id);
+                    } catch (error) {
+                        console.error("[CharacterManager] Failed to normalize persona:", error);
+                    }
+                    if (!current()) return;
+                }
+                setUserName(currentUser.name).catch(() => {});
 
-    const loadCharacters = useCallback(async () => {
-        setIsLoading(true);
-        try {
-            await migrateLegacyCharactersToSqlite();
+                if (all.length === 0) {
+                    const first = makeDefaultCharacter();
+                    await createCharacter(first);
+                    if (!current()) return;
+                    all.push(first);
+                }
 
-            const currentUserProfile = loadUserProfile();
-            let all = await listCharacters();
-            const normalizedCharacters = all.map((character) => normalizeCharacterRecord(character, currentUserProfile));
-            const normalizedCharacterIds = new Set<string>();
-            for (const character of normalizedCharacters) {
-                const previous = all.find((candidate) => candidate.id === character.id);
-                if (previous?.persona === character.persona) continue;
-                normalizedCharacterIds.add(character.id);
-                await updateCharacter(character).catch(() => {});
+                publishCharacters(all);
+                const savedId = localStorage.getItem(ACTIVE_CHAR_KEY);
+                const selected = all.find(c => c.id === savedId) ?? all[0];
+                setActiveId(selected.id);
+                setEditId(selected.id);
+                if (normalized.has(selected.id)) await onActivateCharacterRef.current(selected.id);
+            } catch (error) {
+                console.error("[CharacterManager] Failed to load characters:", error);
+            } finally {
+                if (active) setIsLoading(false);
             }
-            all = normalizedCharacters;
-            setUserName(currentUserProfile.name).catch(() => {});
-
-            if (all.length === 0) {
-                const defaultChar = makeDefaultCharacter();
-                await createCharacter(defaultChar);
-                all = [defaultChar];
-            }
-
-            publishCharacters(all);
-
-            const savedId = localStorage.getItem(ACTIVE_CHAR_KEY);
-            const active = (savedId && all.find(c => c.id === savedId)) ? all.find(c => c.id === savedId)! : all[0];
-            setActiveId(active.id);
-            setEditId(active.id);
-            if (normalizedCharacterIds.has(active.id)) {
-                await onActivateCharacterRef.current(active.id).catch((error) => {
-                    console.error("[CharacterManager] Failed to refresh normalized character runtime:", error);
-                });
-            }
-        } catch (err) {
-            console.error("[CharacterManager] Failed to load characters:", err);
-        } finally {
-            setIsLoading(false);
         }
+        void loadCharacters();
+        return () => { active = false; };
     }, []);
-
-    useEffect(() => {
-        loadCharacters();
-    }, [loadCharacters]);
 
     useEffect(() => {
         const requestedId = characterToEditId ?? activeCharacterIdProp;
         if (!requestedId || !characters.some(c => c.id === requestedId)) return;
-        if (!characterToEditId) setActiveId(requestedId);
+        if (activeCharacterIdProp) setActiveId(activeCharacterIdProp);
         setEditId(requestedId);
     }, [activeCharacterIdProp, characterToEditId, characters]);
 
@@ -324,10 +358,9 @@ const CharacterManager = forwardRef<CharacterManagerRef, CharacterManagerProps>(
                 }
             }
 
-            // Both commands write the entire character. Read the committed avatar
-            // after an earlier upload/removal finishes, not from the click-time row.
+            // Avatar and text writes share the required identity and persona fields.
             if (avatarWrite && drafts.size > 0) await avatarWrite;
-            const committed = new Map<string, CharacterRecord>();
+            const committed = new Map<string, CharacterDraft & { updated_at: number }>();
             for (const [id, fields] of drafts) {
                 const record = charactersRef.current.find(c => c.id === id);
                 if (!record) continue;
@@ -336,8 +369,12 @@ const CharacterManager = forwardRef<CharacterManagerRef, CharacterManagerProps>(
                 characterDirty = true;
                 const submitted = { ...normalized, updated_at: Date.now() };
                 try {
-                    await updateCharacter(submitted);
-                    committed.set(id, submitted);
+                    await updateCharacter(characterTextUpdate(submitted));
+                    const patch: CharacterDraft = {};
+                    for (const field of editableFields) {
+                        if (record[field] !== submitted[field]) patch[field] = submitted[field];
+                    }
+                    committed.set(id, { ...patch, updated_at: submitted.updated_at });
                 } catch (err) {
                     console.error(`[CharacterManager] Failed to commit draft for ${id}:`, err);
                     failedDraftIds.push(id);
@@ -345,16 +382,27 @@ const CharacterManager = forwardRef<CharacterManagerRef, CharacterManagerProps>(
                 }
             }
             if (committed.size > 0) {
-                publishCharacters(charactersRef.current.map(c => committed.get(c.id) ?? c));
-                if (activeId) activeCommittedChar = committed.get(activeId);
+                publishCharacters(charactersRef.current.map(record => {
+                    const patch = committed.get(record.id);
+                    if (!patch) return record;
+                    const saved = { ...record, ...patch };
+                    if (record.id === activeId) activeCommittedChar = saved;
+                    return saved;
+                }));
             }
             if (drafts.size > 0) {
                 setSavingIds(new Set());
                 setDrafts(current => {
                     const next = new Map(current);
                     for (const [id, submitted] of drafts) {
-                        // Keep failed writes for retry and never retire a newer edit.
-                        if (current.get(id) === submitted && !failedDraftIds.includes(id)) next.delete(id);
+                        if (failedDraftIds.includes(id)) continue;
+                        // A later edit may touch a different field while saving.
+                        const remaining = { ...current.get(id) };
+                        for (const field of editableFields) {
+                            if (remaining[field] === submitted[field]) delete remaining[field];
+                        }
+                        if (Object.keys(remaining).length) next.set(id, remaining);
+                        else next.delete(id);
                     }
                     return next;
                 });
@@ -381,9 +429,6 @@ const CharacterManager = forwardRef<CharacterManagerRef, CharacterManagerProps>(
             await onActivateCharacter(char.id);
             setActiveId(char.id);
             setEditId(char.id);
-            setProactiveEnabledState(
-                readCharacterRuntimeProfile(char.runtime_profile_json).proactive_enabled ?? true,
-            );
             setConfirmDeleteId(null);
             if (importedMessage) {
                 setImportFeedback({ kind: "success", message: importedMessage, dismissAfterMs: 3000 });
@@ -441,25 +486,26 @@ const CharacterManager = forwardRef<CharacterManagerRef, CharacterManagerProps>(
         // Reverting to the prior baseline while a write is pending is itself an edit.
         const saving = savingIds.has(id);
         setDrafts(current => {
-            const { name, user_nickname, persona } = current.get(id) ?? editingRecord;
-            const draft = { name, user_nickname, persona, [field]: value };
+            const draft = { ...current.get(id) };
+            if (saving || value !== editingRecord[field]) draft[field] = value;
+            else delete draft[field];
             const next = new Map(current);
-            if (saving || isCharacterEditDirty(editingRecord, { ...editingRecord, ...draft })) {
-                next.set(id, draft);
-            } else {
-                next.delete(id);
-            }
+            if (Object.keys(draft).length) next.set(id, draft);
+            else next.delete(id);
             return next;
         });
     };
 
-    const saveAvatar = async (record: CharacterRecord, file?: File) => {
+    const saveAvatar = async (id: string, file?: File) => {
         try {
-            const avatar_path = file ? `character-instance-resource://${record.id}/avatar.png` : null;
+            const bytes = file && new Uint8Array(await file.arrayBuffer());
+            const record = charactersRef.current.find(character => character.id === id);
+            if (!record) return;
+            const avatar_path = file ? `character-instance-resource://${id}/avatar.png` : null;
             const updated_at = Date.now();
-            const dbRecord = { ...record, avatar_path, updated_at };
-            if (file) {
-                await updateCharacterWithAvatar(dbRecord, new Uint8Array(await file.arrayBuffer()));
+            const dbRecord = { ...characterTextUpdate(record), avatar_path, updated_at };
+            if (bytes) {
+                await updateCharacterWithAvatar(dbRecord, bytes);
             } else {
                 await updateCharacter(dbRecord);
             }
@@ -478,7 +524,7 @@ const CharacterManager = forwardRef<CharacterManagerRef, CharacterManagerProps>(
 
     const changeAvatar = (file?: File) => {
         if (!editingRecord || avatarBusy) return;
-        setAvatarWrite(saveAvatar(editingRecord, file).finally(() => setAvatarWrite(null)));
+        setAvatarWrite(saveAvatar(editingRecord.id, file).finally(() => setAvatarWrite(null)));
     };
 
     const handleAvatarFileChange = (event: ChangeEvent<HTMLInputElement>) => {
@@ -614,118 +660,13 @@ const CharacterManager = forwardRef<CharacterManagerRef, CharacterManagerProps>(
                 </div>
             </div>
 
-            {/* ── Response Language ── */}
-            <div>
-                <label className={labelClasses}>
-                    <Languages size={12} strokeWidth={2} className="inline-block mr-1.5 -mt-0.5" />
-                    {t("settings.persona.response_lang.label")}
-                </label>
-                <p className="text-[10px] text-[var(--color-text-muted)] mb-3 -mt-1">
-                    {t("settings.persona.response_lang.desc")}
-                </p>
-                <Select
-                    value={getLanguageSelectValue(responseLanguage || "", RESPONSE_LANGUAGE_PRESETS)}
-                    onChange={v => {
-                        if (v === "auto") onResponseLanguageChange("");
-                        else if (v === "__custom__") onResponseLanguageChange("__custom__");
-                        else onResponseLanguageChange(v);
-                    }}
-                    options={[
-                        { value: "auto", label: t("settings.persona.response_lang.auto") },
-                        { value: "日本語", label: "日本語 (Japanese)" },
-                        { value: "English", label: "English" },
-                        { value: "中文", label: "中文 (Simplified Chinese)" },
-                        { value: "繁體中文", label: "繁體中文 (Traditional Chinese)" },
-                        { value: "한국어", label: "한국어 (Korean)" },
-                        { value: "Русский", label: "Русский (Russian)" },
-                        { value: "__custom__", label: t("settings.persona.user_lang.custom") },
-                    ]}
-                />
-                {/* Show custom input when language is not in presets */}
-                {shouldShowCustomLanguageInput(responseLanguage, RESPONSE_LANGUAGE_PRESETS) && (
-                    <input
-                        type="text"
-                        value={getCustomLanguageInputValue(responseLanguage)}
-                        onChange={e => onResponseLanguageChange(sanitizeCustomLanguageValue(e.target.value))}
-                        placeholder={t("settings.persona.response_lang.placeholder")}
-                        className={clsx(inputClasses, "mt-2")}
-                    />
-                )}
-            </div>
-
-            {/* ── User Language (Translation) ── */}
-            <div>
-                <label className={labelClasses}>
-                    <Languages size={12} strokeWidth={2} className="inline-block mr-1.5 -mt-0.5" />
-                    {t("settings.persona.user_lang.label")}
-                </label>
-                <p className="text-[10px] text-[var(--color-text-muted)] mb-3 -mt-1">
-                    {t("settings.persona.user_lang.desc")}
-                </p>
-                <Select
-                    value={getLanguageSelectValue(userLanguage || "", USER_LANGUAGE_PRESETS)}
-                    onChange={v => {
-                        if (v === "auto") onUserLanguageChange("");
-                        else if (v === "__custom__") onUserLanguageChange("__custom__");
-                        else onUserLanguageChange(v);
-                    }}
-                    options={[
-                        { value: "auto", label: t("settings.persona.user_lang.auto") },
-                        { value: "中文", label: "中文 (Simplified Chinese)" },
-                        { value: "繁體中文", label: "繁體中文 (Traditional Chinese)" },
-                        { value: "English", label: "English" },
-                        { value: "日本語", label: "日本語 (Japanese)" },
-                        { value: "한국어", label: "한국어 (Korean)" },
-                        { value: "Русский", label: "Русский (Russian)" },
-                        { value: "__custom__", label: t("settings.persona.user_lang.custom") },
-                    ]}
-                />
-                {shouldShowCustomLanguageInput(userLanguage, USER_LANGUAGE_PRESETS) && (
-                    <input
-                        type="text"
-                        value={getCustomLanguageInputValue(userLanguage)}
-                        onChange={e => onUserLanguageChange(sanitizeCustomLanguageValue(e.target.value))}
-                        placeholder={t("settings.persona.response_lang.placeholder")}
-                        className={clsx(inputClasses, "mt-2")}
-                    />
-                )}
-            </div>
-
-            {/* ── Proactive Messages (Idle Auto-Talk) ── */}
-            <div>
-                <div className="flex items-start justify-between gap-3">
-                    <div className="min-w-0">
-                        <label className={labelClasses}>
-                            <MessageCircle size={12} strokeWidth={2} className="inline-block mr-1.5 -mt-0.5" />
-                            {t("settings.persona.proactive.label")}
-                        </label>
-                        <p className="text-[10px] text-[var(--color-text-muted)] -mt-1">
-                            {t("settings.persona.proactive.desc")}
-                        </p>
-                    </div>
-                    <button
-                        type="button"
-                        aria-pressed={proactiveEnabled}
-                        onClick={() => {
-                            const next = !proactiveEnabled;
-                            void onCharacterRuntimeChange({ proactiveEnabled: next })
-                                .then(() => setProactiveEnabledState(next))
-                                .catch((e: unknown) => console.error("[CharacterManager] Failed to set proactive:", e));
-                        }}
-                        className={clsx(
-                            "relative inline-flex h-6 w-11 items-center rounded-full transition-colors shrink-0",
-                            proactiveEnabled ? "bg-[var(--color-accent)]" : "bg-[var(--color-border)]"
-                        )}
-                    >
-                        <span
-                            className={clsx(
-                                "inline-block h-4 w-4 rounded-full bg-white transition-transform",
-                                proactiveEnabled ? "translate-x-6" : "translate-x-1"
-                            )}
-                        />
-                    </button>
-                </div>
-            </div>
+            <LanguageField kind="response_lang" value={responseLanguage} onChange={onResponseLanguageChange} />
+            <LanguageField kind="user_lang" value={userLanguage} onChange={onUserLanguageChange} />
+            <ProactiveMessages
+                key={activeId}
+                initialEnabled={readCharacterRuntimeProfile(characters.find(c => c.id === activeId)?.runtime_profile_json).proactive_enabled ?? true}
+                onChange={onCharacterRuntimeChange}
+            />
 
             {/* ── Divider ── */}
             <div className="border-t border-[var(--color-border)]" />
@@ -954,6 +895,73 @@ const CharacterManager = forwardRef<CharacterManagerRef, CharacterManagerProps>(
 });
 
 export default CharacterManager;
+
+function ProactiveMessages({
+    initialEnabled, onChange,
+}: {
+    initialEnabled: boolean;
+    onChange: CharacterManagerProps["onCharacterRuntimeChange"];
+}) {
+    const { t } = useTranslation();
+    const [proactiveEnabled, setProactiveEnabledState] = useState(initialEnabled);
+    const [saving, setSaving] = useState(false);
+    const edited = useRef(false);
+
+    useEffect(() => {
+        let active = true;
+        getProactiveEnabled().then(value => {
+            if (active && !edited.current) setProactiveEnabledState(value);
+        }).catch(() => {});
+        return () => { active = false; };
+    }, []);
+
+    const toggle = async () => {
+        const next = !proactiveEnabled;
+        edited.current = true;
+        setSaving(true);
+        try {
+            await onChange({ proactiveEnabled: next });
+            setProactiveEnabledState(next);
+        } catch (error) {
+            console.error("[CharacterManager] Failed to set proactive:", error);
+        } finally {
+            setSaving(false);
+        }
+    };
+
+    return (
+        <div>
+            <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                    <label className={labelClasses}>
+                        <MessageCircle size={12} strokeWidth={2} className="inline-block mr-1.5 -mt-0.5" />
+                        {t("settings.persona.proactive.label")}
+                    </label>
+                    <p className="text-[10px] text-[var(--color-text-muted)] -mt-1">
+                        {t("settings.persona.proactive.desc")}
+                    </p>
+                </div>
+                <button
+                    type="button"
+                    aria-pressed={proactiveEnabled}
+                    disabled={saving}
+                    onClick={toggle}
+                    className={clsx(
+                        "relative inline-flex h-6 w-11 items-center rounded-full transition-colors shrink-0",
+                        proactiveEnabled ? "bg-[var(--color-accent)]" : "bg-[var(--color-border)]"
+                    )}
+                >
+                    <span
+                        className={clsx(
+                            "inline-block h-4 w-4 rounded-full bg-white transition-transform",
+                            proactiveEnabled ? "translate-x-6" : "translate-x-1"
+                        )}
+                    />
+                </button>
+            </div>
+        </div>
+    );
+}
 
 type AvatarPreviewProps = {
     readonly path: string | null;

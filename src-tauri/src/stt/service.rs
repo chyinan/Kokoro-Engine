@@ -90,7 +90,10 @@ impl SttService {
                     }
                 }
             }
-            "whisper_cpp" => Some(Arc::new(WhisperCppProvider::new(config.base_url.clone()))),
+            "whisper_cpp" => Some(Arc::new(WhisperCppProvider::with_id(
+                config.id.clone(),
+                config.base_url.clone(),
+            ))),
             "sensevoice" => {
                 match SenseVoiceProvider::new(config.id.clone(), config.base_url.clone()) {
                     Ok(provider) => Some(Arc::new(provider)),
@@ -241,5 +244,48 @@ impl SttService {
         tracing::info!(target: "stt", "Reloaded with {} provider(s)", providers.len());
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wiremock::{matchers::path, Mock, MockServer, ResponseTemplate};
+
+    #[tokio::test]
+    async fn custom_whisper_cpp_ids_select_the_same_endpoint_before_and_after_reload() {
+        let server = MockServer::start().await;
+        Mock::given(path("/second/inference"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({"text": "second"})),
+            )
+            .expect(2)
+            .mount(&server)
+            .await;
+        let config: SttConfig = serde_json::from_value(serde_json::json!({
+            "active_provider": "custom-b",
+            "providers": [
+                {"id": "custom-a", "provider_type": "whisper_cpp", "base_url": format!("{}/first", server.uri())},
+                {"id": "custom-b", "provider_type": "whisper_cpp", "base_url": format!("{}/second", server.uri())}
+            ]
+        })).unwrap();
+        let service = SttService::init_from_config(&config).await;
+        let audio = AudioSource::Encoded {
+            data: vec![0],
+            format: "wav".into(),
+        };
+        assert_eq!(
+            service.transcribe(&audio, None).await.unwrap().text,
+            "second"
+        );
+        let directory = tempfile::tempdir().unwrap();
+        service
+            .save_and_reload(&directory.path().join("stt.json"), config)
+            .await
+            .unwrap();
+        assert_eq!(
+            service.transcribe(&audio, None).await.unwrap().text,
+            "second"
+        );
     }
 }

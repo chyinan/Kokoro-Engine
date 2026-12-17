@@ -189,7 +189,7 @@ pub fn validate_create_request(request: &CreateCharacterRequest) -> Result<(), S
         request.template_version.as_deref(),
         request.template_snapshot_json.as_deref(),
     )?;
-    validate_json_object("runtime profile", &request.runtime_profile_json)?;
+    validate_runtime_profile(&request.runtime_profile_json)?;
     Ok(())
 }
 
@@ -197,7 +197,7 @@ pub fn validate_update_request(request: &UpdateCharacterRequest) -> Result<(), S
     validate_required_text("character id", &request.id)?;
     validate_required_text("character name", &request.name)?;
     if let Some(runtime_profile_json) = request.runtime_profile_json.as_deref() {
-        validate_json_object("runtime profile", runtime_profile_json)?;
+        validate_runtime_profile(runtime_profile_json)?;
     }
     Ok(())
 }
@@ -315,7 +315,7 @@ pub fn parse_template_defaults(snapshot_json: Option<&str>) -> Result<TemplateDe
         .map_err(|error| format!("invalid template snapshot: {error}"))?;
     validate_required_text("template name", &snapshot.name)?;
     let runtime = snapshot.runtime.unwrap_or_else(|| serde_json::json!({}));
-    validate_json_value_object("template runtime", &runtime)?;
+    validate_runtime_object("template runtime", &runtime)?;
     let runtime_profile_json = serde_json::to_string(&runtime)
         .map_err(|error| format!("failed to serialize template runtime: {error}"))?;
 
@@ -351,18 +351,22 @@ fn validate_template_origin(
     }
 }
 
-fn validate_json_object(label: &str, json: &str) -> Result<(), String> {
+fn validate_runtime_profile(json: &str) -> Result<(), String> {
     let value: Value =
-        serde_json::from_str(json).map_err(|error| format!("invalid {label}: {error}"))?;
-    validate_json_value_object(label, &value)
+        serde_json::from_str(json).map_err(|error| format!("invalid runtime profile: {error}"))?;
+    validate_runtime_object("runtime profile", &value)
 }
 
-fn validate_json_value_object(label: &str, value: &Value) -> Result<(), String> {
-    if value.is_object() {
-        Ok(())
-    } else {
-        Err(format!("invalid {label}: expected a JSON object"))
+fn validate_runtime_object(label: &str, value: &Value) -> Result<(), String> {
+    if !value.is_object() {
+        return Err(format!("invalid {label}: expected a JSON object"));
     }
+    if let Some(model) = value.get("vrm_model") {
+        if !model.is_null() && !model.as_str().is_some_and(crate::vrm::is_valid_model_id) {
+            return Err(format!("invalid {label}: expected a VRM library ID"));
+        }
+    }
+    Ok(())
 }
 
 fn validate_required_text(label: &str, value: &str) -> Result<(), String> {

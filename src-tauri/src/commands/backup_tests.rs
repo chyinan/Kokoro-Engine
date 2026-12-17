@@ -422,10 +422,37 @@ fn config_import_rejects_nested_unknown_and_database_names() {
 }
 
 #[test]
+fn cross_channel_backup_preserves_shared_settings_and_respects_prompt_policy() {
+    let tmp = tempfile::tempdir().unwrap();
+    let backup = tmp.path().join("community.kokoro");
+    write_config_archive(
+        &backup,
+        &[
+            (
+                "configs/jailbreak_prompt.json",
+                br#"{"prompt":"community"}"#,
+            ),
+            ("configs/user_profile.json", br#"{"user_name":"Kokoro"}"#),
+        ],
+    );
+    let configs = stage_backup_configs(&backup).unwrap();
+    assert_eq!(
+        configs
+            .iter()
+            .any(|(name, _)| name == "jailbreak_prompt.json"),
+        !cfg!(feature = "steam")
+    );
+    assert!(configs.iter().any(|(name, _)| name == "user_profile.json"));
+}
+
+#[test]
 fn config_import_ignores_removed_emotion_state_config() {
     let tmp = tempfile::tempdir().unwrap();
     let backup = tmp.path().join("legacy-emotion.kokoro");
-    write_config_archive(&backup, &[("configs/emotion_state.json", br#"{"mood":0.5}"#)]);
+    write_config_archive(
+        &backup,
+        &[("configs/emotion_state.json", br#"{"mood":0.5}"#)],
+    );
 
     let configs = stage_backup_configs(&backup).unwrap();
 
@@ -469,8 +496,12 @@ fn backup_paths_with_repeated_separators_are_rejected() {
 
 #[test]
 fn backup_archive_payload_limits_are_enforced_before_decompression() {
-    assert!(MAX_BACKUP_CONFIG_BYTES > 0);
-    assert!(MAX_BACKUP_DATABASE_BYTES > MAX_BACKUP_CONFIG_BYTES);
+    const {
+        assert!(MAX_BACKUP_CONFIG_BYTES > 0);
+        assert!(MAX_BACKUP_DATABASE_BYTES > MAX_BACKUP_CONFIG_BYTES);
+    }
+    let exact = super::backup::read_limited_bytes(Cursor::new([b'x'; 16]), 16, "config").unwrap();
+    assert_eq!(exact, [b'x'; 16]);
     let error =
         super::backup::read_limited_bytes(std::io::Cursor::new(vec![b'x'; 17]), 16, "config")
             .unwrap_err();
@@ -623,7 +654,10 @@ fn import_options_default_the_character_selection_to_import_everything() {
     .unwrap();
     assert_eq!(selected.character_merges.len(), 1);
     assert_eq!(selected.character_merges[0].imported_id, "remote");
-    assert_eq!(selected.ignored_characters, vec!["remote-archive".to_string()]);
+    assert_eq!(
+        selected.ignored_characters,
+        vec!["remote-archive".to_string()]
+    );
 }
 
 #[tokio::test]
@@ -696,26 +730,36 @@ async fn review_r17_data_only_export_must_exclude_provider_credentials() {
     let app_data = temp.path().join("app-data");
     fs::create_dir_all(&app_data).unwrap();
     let sentinel = "review-only-fake-provider-secret";
-    fs::write(app_data.join("llm_config.json"), serde_json::to_vec(&serde_json::json!({
-        "active_provider": "openai",
-        "providers": [{
-            "id": "openai",
-            "api_key": sentinel,
-            "clientSecret": sentinel,
-            "accessToken": sentinel
-        }]
-    })).unwrap()).unwrap();
+    fs::write(
+        app_data.join("llm_config.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "active_provider": "openai",
+            "providers": [{
+                "id": "openai",
+                "api_key": sentinel,
+                "clientSecret": sentinel,
+                "accessToken": sentinel
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
     let archive_path = temp.path().join("backup.kokoro");
 
-    export_data_to_path(&app_data, &archive_path, None).await.unwrap();
+    export_data_to_path(&app_data, &archive_path, None)
+        .await
+        .unwrap();
 
     let mut archive = zip::ZipArchive::new(fs::File::open(&archive_path).unwrap()).unwrap();
     for index in 0..archive.len() {
         let mut entry = archive.by_index(index).unwrap();
         let mut content = Vec::new();
         entry.read_to_end(&mut content).unwrap();
-        assert!(!String::from_utf8_lossy(&content).contains(sentinel),
-            "backup advertised as excluding provider credentials leaked a fake sentinel in {}", entry.name());
+        assert!(
+            !String::from_utf8_lossy(&content).contains(sentinel),
+            "backup advertised as excluding provider credentials leaked a fake sentinel in {}",
+            entry.name()
+        );
     }
 }
 
@@ -729,11 +773,16 @@ async fn review_r17_failed_export_must_preserve_previous_backup() {
     let previous_backup = b"previous user backup bytes";
     fs::write(&archive_path, previous_backup).unwrap();
 
-    let error = export_data_to_path(&app_data, &archive_path, None).await.unwrap_err();
+    let error = export_data_to_path(&app_data, &archive_path, None)
+        .await
+        .unwrap_err();
     assert!(error.to_string().contains("UTF-8"));
 
-    assert_eq!(fs::read(&archive_path).unwrap(), previous_backup,
-        "a failed export must not destroy the user's existing backup");
+    assert_eq!(
+        fs::read(&archive_path).unwrap(),
+        previous_backup,
+        "a failed export must not destroy the user's existing backup"
+    );
 }
 
 #[tokio::test]
@@ -845,10 +894,12 @@ async fn review_r17_skip_accepts_an_unchanged_backup() {
     .execute(&mut *connection)
     .await
     .unwrap();
-    sqlx::query("INSERT INTO import_db.memories (id, content, character_id) VALUES (1, 'same', 'alice')")
-        .execute(&mut *connection)
-        .await
-        .unwrap();
+    sqlx::query(
+        "INSERT INTO import_db.memories (id, content, character_id) VALUES (1, 'same', 'alice')",
+    )
+    .execute(&mut *connection)
+    .await
+    .unwrap();
     sqlx::query("INSERT INTO import_db.memory_operations (id, memory_id) VALUES (7, 1)")
         .execute(&mut *connection)
         .await

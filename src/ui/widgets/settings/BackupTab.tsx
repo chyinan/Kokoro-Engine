@@ -21,11 +21,7 @@ import {
     type CharacterTargets,
 } from './backup-character-mapping';
 
-function formatBytes(bytes: number): string {
-    if (bytes < 1024) return `${bytes} B`;
-    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
+import { formatBytes } from "@/lib/utils";
 
 export interface BackupTabProps {
     autoBackupConfig?: AutoBackupConfig | null;
@@ -69,8 +65,6 @@ export function BackupTab({
     const [localCharacters, setLocalCharacters] = useState<ReadonlyArray<Pick<CharacterRecord, "id" | "name">>>([]);
     const [characterTargets, setCharacterTargets] = useState<CharacterTargets>({});
 
-    // Mirrors the character picker used by the Bot tab so the dropdown matches the
-    // rest of the settings surface.
     const characterTargetOptions = useMemo(() => [
         { value: NEW_CHARACTER_TARGET, label: t('settings.backup.character_target_new') },
         ...localCharacters.map(local => ({
@@ -79,6 +73,15 @@ export function BackupTab({
         })),
         { value: IGNORE_CHARACTER_TARGET, label: t('settings.backup.character_target_ignore') },
     ], [localCharacters, t]);
+
+    function optionsForCharacter(id: string) {
+        const original = localCharacters.find(local => local.id === id);
+        if (!original) return characterTargetOptions;
+        return [
+            { value: id, label: original.name },
+            ...characterTargetOptions.filter(option => option.value !== id && option.value !== NEW_CHARACTER_TARGET),
+        ];
+    }
 
     const ignoredCharacterCount = useMemo(
         () => Object.values(characterTargets).filter(target => target === IGNORE_CHARACTER_TARGET).length,
@@ -213,9 +216,10 @@ export function BackupTab({
             const p = await previewImport(path);
             if (id !== selectionId.current) return;
 
-            // Only expose confirmation once this backup's mapping is ready.
+            // A failed lookup is not an empty local library. Keep the mapping
+            // unavailable and let the existing preview error path offer a retry.
             const characters = p.has_database && p.characters?.length
-                ? await listCharacters().catch(() => [])
+                ? await listCharacters()
                 : [];
             if (id !== selectionId.current) return;
             setLocalCharacters(characters);
@@ -379,7 +383,10 @@ export function BackupTab({
                                         type="number"
                                         min={1} max={365}
                                         value={autoBackup.keep_days}
-                                        onChange={e => setAutoBackup(prev => ({ ...prev, keep_days: Math.max(1, parseInt(e.target.value) || 1) }))}
+                                        onChange={e => {
+                                            const days = Math.trunc(e.currentTarget.valueAsNumber || 1);
+                                            setAutoBackup(prev => ({ ...prev, keep_days: Math.min(365, Math.max(1, days)) }));
+                                        }}
                                         className="w-16 px-2 py-1 rounded text-xs bg-black/30 border border-[var(--color-border)] text-[var(--color-text-primary)] text-center"
                                     />
                                     <span className="text-xs text-[var(--color-text-muted)]">{t('settings.backup.auto_keep_suffix')}</span>
@@ -551,7 +558,7 @@ export function BackupTab({
                             )}
                         </div>
 
-                        {/* Character ownership: backups carry the other machine's ids */}
+                        {/* Character ownership */}
                         {importDb && (preview.characters?.length ?? 0) > 0 && (
                             <div className="space-y-3">
                                 <div className="space-y-1">
@@ -571,7 +578,7 @@ export function BackupTab({
                                                 ...prev,
                                                 [character.id]: value,
                                             }))}
-                                            options={characterTargetOptions}
+                                            options={optionsForCharacter(character.id)}
                                         />
                                         <div className="text-xs text-[var(--color-text-muted)] mt-1">
                                             {t('settings.backup.character_data_summary', {
@@ -596,6 +603,8 @@ export function BackupTab({
                             <div className="flex gap-2">
                                 {(["overwrite", "skip"] as const).map(s => (
                                     <button key={s} onClick={() => setConflictStrategy(s)}
+                                        aria-pressed={conflictStrategy === s}
+                                        disabled={importing}
                                         className={clsx(
                                             "px-3 py-1.5 rounded text-xs font-heading transition-colors",
                                             conflictStrategy === s
@@ -607,6 +616,12 @@ export function BackupTab({
                                     </button>
                                 ))}
                             </div>
+                            {importDb && conflictStrategy === "overwrite" && (
+                                <p className="flex items-start gap-2 text-xs text-amber-300">
+                                    <AlertTriangle size={13} className="mt-0.5 shrink-0" aria-hidden="true" />
+                                    {t('settings.backup.overwrite_history_warning')}
+                                </p>
+                            )}
                         </div>
 
                         {/* Confirm */}

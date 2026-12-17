@@ -18,6 +18,39 @@ const initial: ProviderSetup = {
   model: "llama3",
 };
 
+test("keeps manual input available, deduplicates discovery, and resets credentials on preset changes", async () => {
+  const discover = vi.fn().mockResolvedValueOnce([]).mockResolvedValueOnce([" llama3 ", "qwen", "qwen"]);
+  function Harness() {
+    const [setup, change] = useState<ProviderSetup>({ ...initial, providerType: "openai", presetId: "openai",
+      endpoint: "https://api.openai.com/v1", apiKey: "old-key" });
+    return <ProviderSetupStep setup={setup} onChange={change} onDiscoverModels={discover} onSave={vi.fn()} />;
+  }
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  const click = (id: string) => act(async () => host.querySelector<HTMLButtonElement>(`[data-onboarding-action="${id}"]`)!.click());
+  const select = (field: HTMLSelectElement, value: string) => act(async () => {
+    field.value = value;
+    field.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  try {
+    await act(async () => root.render(<Harness />));
+    expect(host.querySelector('[data-onboarding-action="test-connection"]')).toBeNull();
+    await click("discover-models");
+    expect(host.textContent).toContain("connectionHelp.empty");
+    expect(host.querySelector<HTMLInputElement>("#onboarding-provider-model")!.disabled).toBe(false);
+    await click("retry-provider");
+    const models = host.querySelector<HTMLSelectElement>('select[aria-label="connectionHelp.pick"]')!;
+    expect([...models.options].map(option => option.value)).toEqual(["", "llama3", "qwen"]);
+    await select(models, "qwen");
+    expect(host.querySelector<HTMLInputElement>("#onboarding-provider-model")!.value).toBe("qwen");
+    await select(host.querySelector<HTMLSelectElement>("#onboarding-provider-preset")!, "deepseek");
+    expect(host.querySelector<HTMLInputElement>("#onboarding-provider-key")!.value).toBe("");
+    expect(host.querySelector('select[aria-label="connectionHelp.pick"]')).toBeNull();
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
 test.each([
   { provider: "Ollama", firstValue: "", url: "http://localhost:11435/", model: "qwen2.5:7b", initial },
   {

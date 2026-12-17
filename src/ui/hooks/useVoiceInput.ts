@@ -43,6 +43,8 @@ export function useVoiceInput(
 
     const snapshotTimer = useRef<number | null>(null);
     const recordingGeneration = useRef(0);
+    const snapshotSequence = useRef(0);
+    const appliedSnapshotSequence = useRef(0);
     const lastFlushTime = useRef<number>(0);
     const isRunning = useRef(false);
     const starting = useRef(false);
@@ -212,8 +214,15 @@ export function useVoiceInput(
         try {
             // A new recording may already be running when this snapshot returns.
             const generation = recordingGeneration.current;
+            const sequence = ++snapshotSequence.current;
             const result = await commands.snapshotAudioStream();
-            if (generation !== recordingGeneration.current) return;
+            // Slow requests can also be overtaken within the same recording.
+            if (generation !== recordingGeneration.current || sequence <= appliedSnapshotSequence.current) return;
+            // An empty result didn't update the preview. An earlier request may
+            // still provide useful text if no newer transcript was applied.
+            if (result.segments.length > 0 || result.text.trim()) {
+                appliedSnapshotSequence.current = sequence;
+            }
 
             // Merge logic:
             // 1. We have existing `segmentsRef.current`.

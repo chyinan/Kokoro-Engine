@@ -5,10 +5,15 @@ import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { deferred } from "@/lib/chat/__tests__/harness";
+import { save as pickExportPath } from "@tauri-apps/plugin-dialog";
 import * as bridge from "@/lib/kokoro-bridge";
 import ModelTab from "./ModelTab";
 
-vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn(), save: vi.fn() }));
+vi.mock("react-i18next", () => ({ useTranslation: () => ({
+    t: (key: string, args?: { name?: string; error?: string }) => args?.name
+        ? [key, args.name, args.error].filter(Boolean).join(":") : args?.error ? [key, args.error].join(":") : key,
+}) }));
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const a = "Anna/Anna.model3.json";
@@ -37,6 +42,7 @@ beforeEach(() => {
   vi.spyOn(bridge, "listLive2dModels").mockResolvedValue([{ path: a, name: "Anna" }, { path: b, name: "Beta" }]);
   vi.spyOn(bridge, "getLive2dModelProfile").mockImplementation(async path => profile(path));
   vi.spyOn(bridge, "saveLive2dModelProfile").mockImplementation(async value => value);
+  vi.mocked(pickExportPath).mockReset().mockResolvedValue(null);
 });
 
 afterEach(() => {
@@ -47,13 +53,272 @@ afterEach(() => {
 
 const render = () => act(async () => root.render(<Harness />));
 const cue = () => container.querySelector<HTMLInputElement>('input[placeholder="settings.model.mapping.placeholders.cue_name"]');
+const button = (label: string) => Array.from(container.querySelectorAll("button"))
+  .find(element => element.textContent?.startsWith(label))!;
 const click = (label: string) => act(async () => {
-  const target = Array.from(container.querySelectorAll("button")).find(button => button.textContent?.startsWith(label));
+  const target = button(label);
   expect(target?.disabled).toBe(false);
   target!.click();
 });
+const exportLabel = "settings.model.export.button";
+
+it("does not reopen the export picker until the pending one is cancelled", async () => {
+  const choice = deferred<string | null>();
+  vi.mocked(pickExportPath).mockReturnValueOnce(choice.promise);
+  const write = vi.spyOn(bridge, "exportLive2dModel").mockResolvedValue("unused.zip");
+  await render();
+  const button = Array.from(container.querySelectorAll("button"))
+    .find(element => element.textContent?.startsWith(exportLabel))!;
+  await act(async () => { button.click(); button.click(); });
+  expect(pickExportPath).toHaveBeenCalledOnce();
+  expect(button.disabled).toBe(true);
+
+  await act(async () => choice.resolve(null));
+  expect(button.disabled).toBe(false);
+  expect(container.querySelector('[role="alert"], [role="status"]')).toBeNull();
+  expect(write).not.toHaveBeenCalled();
+});
+
+it("reports a destination picker failure without writing an archive", async () => {
+  vi.mocked(pickExportPath).mockRejectedValueOnce(new Error("Destination unavailable"));
+  const write = vi.spyOn(bridge, "exportLive2dModel").mockResolvedValue("unused.zip");
+  await render();
+  await click(exportLabel);
+  expect(container.querySelector('[role="alert"]')?.textContent)
+    .toBe("settings.model.export.error:Anna:Destination unavailable");
+  expect(write).not.toHaveBeenCalled();
+});
+
+it("reports the original model's failed export and confirms a real retry only after it completes", async () => {
+  const failed = deferred<string>();
+  const next = deferred<string>();
+  vi.mocked(pickExportPath).mockResolvedValueOnce("anna.zip").mockResolvedValueOnce("beta.zip");
+  const write = vi.spyOn(bridge, "exportLive2dModel")
+    .mockReturnValueOnce(failed.promise).mockReturnValueOnce(next.promise);
+  await render();
+  await click(exportLabel);
+  expect(write).toHaveBeenNthCalledWith(1, a, "anna.zip");
+  expect(container.querySelector('[role="status"]')).toBeNull();
+  await click("Beta");
+  await act(async () => failed.reject(new Error("Disk full")));
+  expect(container.querySelector('[role="alert"]')?.textContent)
+    .toBe("settings.model.export.error:Anna:Disk full");
+
+  await click(exportLabel);
+  expect(write).toHaveBeenNthCalledWith(2, b, "beta.zip");
+  expect(container.querySelector('[role="alert"], [role="status"]')).toBeNull();
+  await act(async () => next.resolve("beta.zip"));
+  expect(container.querySelector('[role="status"]')?.textContent).toBe("settings.model.export.success:Beta");
+});
+
 const edit = "common.actions.edit";
 const save = "settings.model.mapping.actions.save_cue";
+const saveInteraction = "settings.model.mapping.actions.save_interaction";
+
+function typeCue(value: string) {
+  return act(async () => {
+    const input = cue()!;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
+function editMappingRow(key: string) {
+  const label = Array.from(container.querySelectorAll("p")).find(node => node.textContent === key)!;
+  const editButton = Array.from(label.parentElement!.parentElement!.querySelectorAll("button"))
+    .find(element => element.textContent === edit)!;
+  return act(async () => editButton.click());
+}
+
+it("keeps an unsaved cue and its prompt flag available for retry after a failed write", async () => {
+  vi.mocked(bridge.getLive2dModelProfile).mockResolvedValueOnce(profile(a, true));
+  vi.mocked(bridge.saveLive2dModelProfile).mockRejectedValueOnce(new Error("Disk full"));
+  await render();
+  await click(edit);
+  await typeCue("wave");
+  await click(save);
+  expect(cue()?.value).toBe("wave");
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain("Disk full");
+  await click(save);
+  expect(bridge.saveLive2dModelProfile).toHaveBeenLastCalledWith(expect.objectContaining({
+    cue_map: { wave: { motion_group: "Tap", expression: null, exclude_from_prompt: true } },
+  }));
+  expect(container.querySelector('[role="alert"]')).toBeNull();
+  expect(cue()?.value).toBe("");
+});
+
+it("keeps later edits to a cue and uses the newly saved name for the next rename", async () => {
+  const pending = deferred<bridge.Live2dModelProfile>();
+  vi.mocked(bridge.saveLive2dModelProfile).mockReturnValueOnce(pending.promise);
+  await render();
+  await click(edit);
+  await typeCue("wave");
+  await click(save);
+  await typeCue("wave again");
+  await act(async () => pending.resolve(vi.mocked(bridge.saveLive2dModelProfile).mock.calls[0][0]));
+  expect(cue()?.value).toBe("wave again");
+  await click(save);
+  expect(bridge.saveLive2dModelProfile).toHaveBeenLastCalledWith(expect.objectContaining({
+    cue_map: { "wave again": profile(a).cue_map.alpha },
+  }));
+});
+
+function mappedProfile(): bridge.Live2dModelProfile {
+  const current = profile(a);
+  return {
+    ...current,
+    cue_map: { ...current.cue_map, greet: current.cue_map.alpha },
+    semantic_cue_map: {
+      "interaction:tap_face": "alpha",
+      "interaction:long_press_face": "alpha",
+      "interaction:tap_head": "greet",
+    },
+  };
+}
+
+async function selectPromptCue(name: string) {
+  await click("settings.model.mapping.prompt_exclusions.select_cue");
+  const option = Array.from(document.querySelectorAll<HTMLElement>("#select-portal-root span"))
+    .find(item => item.textContent === name)!;
+  await act(async () => option.click());
+}
+
+it("keeps model interactions bound to the new name when renaming a cue", async () => {
+  const current = mappedProfile();
+  vi.mocked(bridge.getLive2dModelProfile).mockResolvedValueOnce(current);
+  await render();
+  await editMappingRow("alpha");
+  await typeCue("wave");
+  await click(save);
+  expect(bridge.saveLive2dModelProfile).toHaveBeenCalledExactlyOnceWith({
+    ...current,
+    cue_map: { wave: current.cue_map.alpha, greet: current.cue_map.greet },
+    semantic_cue_map: {
+      "interaction:tap_face": "wave",
+      "interaction:long_press_face": "wave",
+      "interaction:tap_head": "greet",
+    },
+  });
+});
+
+it.each([false, true])("keeps unsaved selections valid after a cue rename (unrelated selection: %s)", async unrelated => {
+  const current = mappedProfile();
+  vi.mocked(bridge.getLive2dModelProfile).mockResolvedValueOnce(current);
+  const pending = deferred<bridge.Live2dModelProfile>();
+  const writes = vi.mocked(bridge.saveLive2dModelProfile).mockReturnValueOnce(pending.promise);
+  await render();
+  await editMappingRow("alpha");
+  await typeCue("wave");
+  await click(save);
+
+  const interactionKey = unrelated ? "interaction:tap_head" : "interaction:tap_face";
+  const nextCue = unrelated ? "greet" : "wave";
+  await editMappingRow(interactionKey);
+  await selectPromptCue(unrelated ? "greet" : "alpha");
+  await act(async () => pending.resolve(writes.mock.calls[0][0]));
+
+  await click(saveInteraction);
+  expect(writes.mock.calls[1][0].semantic_cue_map[interactionKey]).toBe(nextCue);
+  await click("settings.model.mapping.actions.exclude_from_prompt");
+  expect(writes.mock.calls[2][0].cue_map[nextCue].exclude_from_prompt).toBe(true);
+});
+
+it("blocks a second full-profile write but lets the next mapping be drafted", async () => {
+  const pending = deferred<bridge.Live2dModelProfile>();
+  const current = { ...profile(a, true), semantic_cue_map: { "interaction:tap_face": "alpha" } };
+  vi.mocked(bridge.getLive2dModelProfile).mockResolvedValueOnce(current);
+  const writes = vi.mocked(bridge.saveLive2dModelProfile).mockReturnValueOnce(pending.promise);
+  await render();
+  await click(edit);
+  const submit = button(save);
+  await act(async () => { submit.click(); submit.click(); });
+  expect(writes).toHaveBeenCalledOnce();
+  await editMappingRow("interaction:tap_face");
+  expect(button(saveInteraction).disabled).toBe(true);
+  expect(button("settings.model.mapping.actions.include_in_prompt").disabled).toBe(true);
+  expect(button("common.actions.delete").disabled).toBe(true);
+  await act(async () => pending.resolve(current));
+  await click(saveInteraction);
+  expect(writes).toHaveBeenCalledTimes(2);
+});
+
+it("keeps an interaction retryable and preserves the next interaction draft", async () => {
+  const pending = deferred<bridge.Live2dModelProfile>();
+  const current = { ...profile(a), semantic_cue_map: { "interaction:tap_face": "alpha", "interaction:rapid_tap_body": "alpha" } };
+  vi.mocked(bridge.getLive2dModelProfile).mockResolvedValueOnce(current);
+  vi.mocked(bridge.saveLive2dModelProfile).mockRejectedValueOnce(new Error("Busy")).mockReturnValueOnce(pending.promise);
+  await render();
+  await editMappingRow("interaction:tap_face");
+  await click(saveInteraction);
+  expect(button(saveInteraction).disabled).toBe(false);
+  await click(saveInteraction);
+  await editMappingRow("interaction:rapid_tap_body");
+  await act(async () => pending.resolve(current));
+  expect(button(saveInteraction).disabled).toBe(false);
+  expect(button("settings.model.mapping.gestures.rapid_tap")).toBeDefined();
+});
+
+it("loads other models independently and waits for a pending write before reopening the same model", async () => {
+  const pending = deferred<bridge.Live2dModelProfile>();
+  const writes = vi.mocked(bridge.saveLive2dModelProfile).mockReturnValueOnce(pending.promise);
+  await render();
+  await click(edit);
+  await typeCue("wave");
+  await click(save);
+  await click("Beta");
+  await click(edit);
+  await click(save);
+  expect(writes).toHaveBeenLastCalledWith(profile(b));
+  await click("Anna");
+  expect(cue()).toBeNull();
+  const saved = writes.mock.calls[0][0];
+  vi.mocked(bridge.getLive2dModelProfile).mockResolvedValueOnce(saved);
+  await act(async () => pending.resolve(saved));
+  await click(edit);
+  expect(cue()?.value).toBe("wave");
+});
+
+it("retains a newer prompt exclusion selection until its own write", async () => {
+  const pending = deferred<bridge.Live2dModelProfile>();
+  const current = profile(a);
+  current.cue_map.greet = current.cue_map.alpha;
+  vi.mocked(bridge.getLive2dModelProfile).mockResolvedValueOnce(current);
+  const writes = vi.mocked(bridge.saveLive2dModelProfile).mockReturnValueOnce(pending.promise);
+  const select = async (label: string, next: string) => {
+    await click(label);
+    const option = Array.from(document.querySelectorAll<HTMLElement>("#select-portal-root span"))
+      .find(item => item.textContent === next)!;
+    await act(async () => option.click());
+  };
+  await render();
+  const exclude = "settings.model.mapping.actions.exclude_from_prompt";
+  await select("settings.model.mapping.prompt_exclusions.select_cue", "alpha");
+  await click(exclude);
+  await select("alpha", "greet");
+  await act(async () => pending.resolve(writes.mock.calls[0][0]));
+  await click(exclude);
+  expect(writes.mock.calls[1][0].cue_map).toMatchObject({
+    alpha: { exclude_from_prompt: true }, greet: { exclude_from_prompt: true },
+  });
+});
+
+it("reloads the committed profile after a pending write fails during a panel remount", async () => {
+  const pending = deferred<bridge.Live2dModelProfile>();
+  vi.mocked(bridge.saveLive2dModelProfile).mockReturnValueOnce(pending.promise);
+  await render();
+  await click(edit);
+  await typeCue("unsaved");
+  await click(save);
+  await act(async () => root.render(null));
+  await render();
+  expect(cue()).toBeNull();
+  await act(async () => pending.reject(new Error("Old panel error")));
+  expect(container.querySelector('[role="alert"]')).toBeNull();
+  await click(edit);
+  expect(cue()?.value).toBe("alpha");
+  await click(save);
+  expect(bridge.saveLive2dModelProfile).toHaveBeenCalledTimes(2);
+});
 
 it.each([true, false])("preserves exclude_from_prompt=%s when editing a cue", async hidden => {
   const current = profile(a, hidden);

@@ -18,14 +18,14 @@
 
 | 启动位置 | 所有者与停止 / 等待边界 | 依赖、失败或超时 |
 | --- | --- | --- |
-| `lib.rs::spawn_startup`；延迟启动 MCP、Vision、Telegram、Bot、桌面宠物 | Work `startup/*`，定时器遇关门取消；已经进入启动过程的任务等待完成，各服务另做原子登记 | 可用性检查或正在启动的服务可具名等待；不允许计时结束后绕过准入 |
+| `app_startup.rs::spawn_startup` 延迟启动 MCP、Vision、Telegram、Bot、桌面宠物 | Work `startup/*`，定时器遇关门取消；已经进入启动过程的任务等待完成，各服务另做原子登记 | 可用性检查或正在启动的服务可具名等待；不允许计时结束后绕过准入 |
 | `desktop_heartbeat.rs::heartbeat_loop`，`commands/auto_backup.rs::check_and_run` | Work `heartbeat/loop`；停止下一次轮询。剪枝、日 Dream 有各自耐久登记；计划备份仅在到期时取得 `backup/scheduled-auto-backup` | DB、LLM、备份路径到当前操作完成才可释放；备份临时文件、提交、旧归档清理用同一 lease |
 | `chat/application.rs::ChatService`；桌面、Mod、主动消息、Bot 外部提交及保存重试 | Work `chat` 登记实际执行；可取消阶段响应退出，原有必要保存阶段耐久等待。订阅生命周期不等于执行生命周期 | 不早于既有提交点发布；已提交结果保留原有恢复语义，退出不制造新的成功事件 |
 | `chat/post_commit.rs`、`chat/follow_up.rs`、`ai/context.rs`、`commands/context.rs::end_session`；后处理、记忆、摘要 | Work 子任务；独立后续工作关门后不再进入。模型等待与必要写入分别在任务内处理 | 保留已有角色、会话和 DB 世代校验；较慢的 native embedding 可能在截止时保留任务名称 |
 | `chat/runtime.rs` 自动播放和 `tts/manager.rs` 合成请求 | Work 播放任务和请求取消；等候已登记请求、终态和 SDK 资源 | 前端音频反馈可终止已存在的播放，不触发新合成 |
 | `llm/provider.rs`、`llm/anthropic.rs`、`llm/responses.rs` 流 | 流对象直接拥有 transport 的 pending futures；消费或 drop 负责结束，沿用上层 turn 的取消和等待 | 这些 HTTP/SSE 解析器没有独立 pump 需要等待 |
 | `llm/codex_runtime.rs` 的 Codex 模型工作和 app-server | Work 模型轮次、必要收尾和阻塞 binary 探测；Service 子进程持有 stdio、事件处理和退出等待 | Work 排空前保留连接；Service 阶段关闭子进程并等待，阻塞探测或未退出进程有具名诊断 |
-| `bot/lifecycle.rs`、`bot/mod.rs`、`qqbot/runtime.rs`、`telegram/{mod,bot}.rs` | Work 接受请求或更新；Service 托管监听、gateway、心跳或 polling。入口关门拒绝新处理，已接受处理显式保留至回复结束 | Bot 工作结束前保留发送端、模型、MCP、语音及 DB；并发连接子任务由协议 owner 等待 |
+| `bot/{lifecycle,mod,http,webhook,discord,line}.rs`、`qqbot/runtime.rs`、`telegram/{mod,bot}.rs` | Work 接受请求或更新；Service 托管监听、gateway、心跳或 polling。入口关门拒绝新处理，已接受处理显式保留至回复结束 | Bot 工作结束前保留发送端、模型、MCP、语音及 DB；并发连接子任务由协议 owner 等待 |
 | `mcp/bridge.rs::start_enabled`、连接/重连、catalog、`mcp/client.rs`、`mcp/transport.rs` | Service 连接 worker 拥有 SDK session 和 transport；显式 shutdown 关闭并等候 session / 管道 / 子进程，撤销 action 注册 | 已接受工具执行结束后才停止；客户端协议和依赖库内部线程通过拥有它们的 session 退出结果确认 |
 | `vision/watcher.rs::VisionWatcher::{start,stop,capture}`、`commands/vision.rs` | Work 中的一次 watcher run、VLM 分析链、原生屏幕捕获和枚举各自登记。手动停止最多等候两秒，若未结束仍保留旧 run，并拒绝重启；应用退出使用全局预算 | generation 阻止过期结果。Native 捕获若不可中断保留诊断；VLM 请求可取消，Provider panic 作为失败完成该帧并继续处理最新排队帧 |
 | `vision/server.rs::VisionServer::start` | Service `vision-http/http-listener` 与 `vision-http/upload-ttl-cleanup`；Warp graceful shutdown 等连接，清理任务响应定时器取消 | 已接受聊天仍可读取图像 URL；已开始的文件系统操作等候完成 |
@@ -33,13 +33,13 @@
 | `tts/openai_realtime.rs`、`tts/omnivoice.rs` | Realtime 写端由请求流本人持有，沿用其取消；OmniVoice Python 进程由具名 Service 持有并确认回收 | Python 已开始执行时不能仅以取消 request future 判定它已停止 |
 | `mods/manager.rs::ModManager::init` 和 `mods/script_queue.rs` | Service supervisor 等待 QuickJS runtime 与事件转发，也拥有初始化健康定时器。命令/转发在退出信号或通道关闭结束；脚本有既有执行上限 | 外部事件由 Work lease 保留，在途聊天可继续使用必要的 Mod 服务；卡在原生工作时保留任务名称 |
 | `commands/pet.rs::register_pet_shortcut`、`show_pet_window`、`show_bubble_window` | Work 维护快捷键触发和初次气泡内容定时器，显式注销快捷键在 Service release | 被拒绝的晚到快捷键不创建窗口；已关闭气泡的发送错误不保留窗口 |
-| `commands/backup.rs`、`commands/registry.rs` 和 `commands/live2d.rs` | Work lease 跨整个有副作用的导入、导出、验证、清理、文件/软件包提交或移除 | 截止前不因 bridge 请求消失而视为结束；保留 staging、原子提交与验证边界 |
+| `commands/backup.rs`、`commands/backup/{export,database_import,legacy_characters}.rs`、`commands/registry.rs` 和 `commands/live2d.rs` | Work lease 跨整个有副作用的导入、导出、验证、清理、文件/软件包提交或移除 | 截止前不因 bridge 请求消失而视为结束；保留 staging、原子提交与验证边界 |
 | `commands/{characters,conversation,memory,database,context,actions,imagegen}.rs` 及 `commands/chat.rs` 的数据库视图 | 依赖共享数据库或有长期资源操作的 IPC 在 handler 取得 Work lease，随返回/出错释放 | 全局 IPC 预检只拒绝晚到调用，不能观测 Tauri 内部命令 future；生命周期由操作内的 lease 保持，不依赖 JS 等待回包 |
 
 ## 进程与框架边界
 
 - 未启动持久任务的简单配置读写、选择状态读取、只读远端探测和内嵌资源 URI 响应由同步代码或 Tauri 命令 future 直接完成，没有自己的后台调度器。共享 SQLite 读写和可能跨 await 的提交入口通过上表登记；SQLite 的 worker 线程由池关闭统一回收。
-- 浏览器相机和语音资源在 `src/features/camera/CameraWatcher.tsx`、`src/ui/widgets/settings/VisionTab.tsx`、`src/ui/hooks/{useVoiceInput,useWakeWord}.ts`、`src/core/services/voice-interrupt-service.ts` 管理，显式停止 media tracks、定时器、节点与 AudioContext。UI 订阅、动画、轮询的 owner 是各 webview/组件；示例为 `src/lib/chat/application.ts::disconnect`、`src/ui/widgets/settings/{BotTab,McpTab}.tsx` 和 `src/windows/{PetWindow,BubbleWindow}.tsx` 的卸载清理。它们不是 Rust 后台任务，整个 webview 随最终退出关闭。
+- 浏览器相机和语音资源由 `src/features/camera/CameraWatcher.tsx`、`src/ui/widgets/settings/VisionCameraPreview.tsx`、`src/ui/hooks/{useVoiceInput,useWakeWord}.ts`、`src/core/services/voice-interrupt-service.ts` 管理，关闭时释放媒体轨道、定时器、节点和 AudioContext。各 WebView 及其组件负责清理 UI 订阅、动画和轮询，具体见 `src/lib/chat/application.ts::disconnect`、`src/ui/widgets/settings/{BotTab,McpTab}.tsx` 和 `src/windows/{PetWindow,BubbleWindow}.tsx`。
 - 脚本、Warp/Hyper、Tauri、SQLx 和设备/模型 SDK 内部活动按所属资源的 stop/join 边界处理。直接运行的远端模型服务、用户手动启动的进程及独立 AstrBot 部署不属于此进程，关闭客户端不承诺停止这些外部服务。
 - MCP stdio、Codex app-server 和 OmniVoice 的正常关闭等待本地子进程退出。Windows 通过启用 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` 的 Job Object 管理子进程和组内后代，强制结束主进程时由系统关闭 Job 句柄并发出终止。Unix 上由应用向自有进程组发出停止信号。如果主进程在这一步前执行 `_exit`，子进程可能留下，退出报告保留未确认的 owner。MCP Streamable HTTP 等待本地 SDK 关闭并尝试删除远端会话，远端拒绝或没有确认时无法据此判断会话是否已释放。
 - Tauri 2.10.3 的 `ExitRequestApi::prevent_exit` 无法阻止框架内置的 `RESTART_EXIT_CODE`。仓库的 process restart 权限目前没有产品调用方，保留原权限；调用该底层重启或在应用收到退出事件之前被操作系统终止，不执行异步排空协议。

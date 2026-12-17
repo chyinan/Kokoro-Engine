@@ -1,4 +1,5 @@
 import { events } from "@/lib/generated/ipc";
+import { createEventSubscriptions } from "@/lib/event-subscriptions";
 import { useRef, useCallback, useEffect } from "react";
 import { chatApplication } from "@/lib/chat/application";
 import { chatEventMatchesView } from "@/lib/chat/projection";
@@ -62,54 +63,17 @@ export function useTypingReveal({ onReveal, active }: UseTypingRevealOptions) {
     // Keep activeRef in sync with the prop
     useEffect(() => { activeRef.current = active; }, [active]);
 
-    // Listen for chat-typing events from backend to set speed
     useEffect(() => {
-        let unlisten: (() => void) | undefined;
-        let disposed = false;
-        events.chatTyping.listen((ev) => {
+        const subscriptions = createEventSubscriptions();
+        subscriptions.listen(events.chatTyping.listen, ev => {
             if (!chatEventMatchesView(chatApplication.getSnapshot(), ev.payload)) return;
             speedRef.current = ev.payload.speed;
-        }).then(fn => {
-            if (disposed) {
-                fn();
-                return;
-            }
-            unlisten = fn;
-        }).catch(error => {
-            if (!disposed) {
-                console.warn("[TypingReveal] Failed to subscribe to chat-typing:", error);
-            }
         });
-
-        return () => {
-            disposed = true;
-            unlisten?.();
-        };
-    }, []);
-
-    // Listen for cue events to track current playback intent
-    useEffect(() => {
-        let unlisten: (() => void) | undefined;
-        let disposed = false;
-        events.chatCue.listen((ev) => {
+        subscriptions.listen(events.chatCue.listen, ev => {
             if (!chatEventMatchesView(chatApplication.getSnapshot(), ev.payload)) return;
             emotionRef.current = ev.payload.cue;
-        }).then(fn => {
-            if (disposed) {
-                fn();
-                return;
-            }
-            unlisten = fn;
-        }).catch(error => {
-            if (!disposed) {
-                console.warn("[TypingReveal] Failed to subscribe to chat-cue:", error);
-            }
         });
-
-        return () => {
-            disposed = true;
-            unlisten?.();
-        };
+        return subscriptions.dispose;
     }, []);
 
     // ── Helpers ─────────────────────────

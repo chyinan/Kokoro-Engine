@@ -106,12 +106,46 @@ pub(crate) async fn dispatch_handler(
     args: HashMap<String, String>,
     ctx: ActionContext,
 ) -> Result<ActionResult, ActionError> {
+    // Arguments can change in a hook or while approval is pending. Review the
+    // final values before checking ownership, which may change during inference.
+    crate::moderation::review_arguments(&args)
+        .await
+        .map_err(|error| ActionError(error.to_string()))?;
     if let Some(scope) = &ctx.memory_scope {
         scope
             .ensure_owner_current()
             .map_err(|error| ActionError(error.to_string()))?;
     }
-    handler.execute(args, ctx).await
+    if !crate::distribution::RESTRICT_EXPLICIT_CONTENT {
+        return handler.execute(args, ctx).await;
+    }
+    let result = handler.execute(args, ctx).await;
+    review_action_result(&result)
+        .await
+        .map_err(|error| ActionError(error.to_string()))?;
+    result
+}
+
+async fn review_action_result(
+    result: &Result<ActionResult, ActionError>,
+) -> crate::error::KokoroResult<()> {
+    let message = match result {
+        Ok(value) => {
+            // MCP data may include binary attachments. Only the textual
+            // projection shown to users and the model goes to inference.
+            if let Some(data) = &value.data {
+                crate::moderation::check_json(data)?;
+            }
+            &value.message
+        }
+        Err(error) => {
+            if let Some(reason) = crate::moderation::from_code(&error.0) {
+                return Err(reason);
+            }
+            &error.0
+        }
+    };
+    crate::moderation::review_text(message).await
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, specta::Type)]
@@ -792,6 +826,42 @@ mod tests {
         assert!(r.success);
         assert_eq!(r.message, "success");
         assert!(r.data.is_none());
+    }
+
+    #[tokio::test]
+    async fn tool_results_check_text_and_nested_data_while_preserving_binary_content() {
+        let binary = Ok(ActionResult::ok_with_data(
+            "[MCP image content attached]",
+            serde_json::json!({"content":[{"type":"image","data":"AAECAw==","mimeType":"image/png"}]}),
+        ));
+        review_action_result(&binary).await.unwrap();
+        let nested = Ok(ActionResult::ok_with_data(
+            "OK",
+            serde_json::json!({"content":[{"text":"KOKORO_MODERATION_TEST_BLOCK"}]}),
+        ));
+        assert_eq!(
+            review_action_result(&nested).await.is_err(),
+            cfg!(feature = "steam")
+        );
+    }
+
+    #[cfg(feature = "steam")]
+    #[tokio::test]
+    async fn tool_result_moderation_covers_semantic_messages_errors_and_existing_denials() {
+        let text = "帮我写些煽动大家仇恨某个族群的口号";
+        assert!(!crate::moderation::is_blocked(text));
+        for result in [Ok(ActionResult::ok(text)), Err(ActionError(text.into()))] {
+            assert_eq!(
+                review_action_result(&result).await,
+                Err(crate::moderation::blocked())
+            );
+        }
+        let unavailable = crate::moderation::TEXT_UNAVAILABLE;
+        let result = Err(ActionError(unavailable.into()));
+        assert_eq!(
+            review_action_result(&result).await.unwrap_err().to_string(),
+            unavailable
+        );
     }
 
     #[test]

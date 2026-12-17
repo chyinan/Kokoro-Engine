@@ -4,8 +4,10 @@ use super::registry::{
     ActionContext, ActionError, ActionHandler, ActionParam, ActionPermissionLevel, ActionResult,
     ActionRiskTag,
 };
+use crate::chat::event_payloads::{
+    ChatEventScope, ChatImageGenEvent, CueEvent, ImageGenDone, MemoryUpdated,
+};
 use crate::chat::events::ChatEvent;
-use crate::chat::event_payloads::{ChatEventScope, ChatImageGenEvent, CueEvent, ImageGenDone, MemoryUpdated};
 use crate::vision::capture::CaptureOptions;
 use crate::vision::context::{VisionObservation, VisionObservationSource};
 use async_trait::async_trait;
@@ -104,7 +106,12 @@ impl ActionHandler for CaptureScreenAction {
             watcher.llm_service.as_ref(),
         )
         .await
-        .map_err(|error| ActionError(format!("Screen analysis failed: {}", error)))?;
+        .map_err(|error| match error.as_str() {
+            crate::moderation::BLOCKED
+            | crate::moderation::IMAGE_UNAVAILABLE
+            | crate::moderation::TEXT_UNAVAILABLE => ActionError(error),
+            _ => ActionError(format!("Screen analysis failed: {error}")),
+        })?;
 
         watcher
             .context
@@ -143,13 +150,13 @@ impl ActionHandler for PlayCueAction {
     }
 
     fn description(&self) -> &str {
-        "Trigger a configured Live2D cue"
+        "Trigger a configured avatar expression or motion"
     }
 
     fn parameters(&self) -> Vec<ActionParam> {
         vec![ActionParam {
             name: "cue".to_string(),
-            description: "Configured Live2D cue name for the active model".to_string(),
+            description: "Configured cue name for the active avatar".to_string(),
             required: true,
         }]
     }
@@ -347,7 +354,12 @@ impl ActionHandler for GenerateImageAction {
         let result = imagegen
             .generate(prompt.clone(), provider_id, None, window_size)
             .await
-            .map_err(|error| ActionError(format!("Image generation failed: {}", error)))?;
+            .map_err(|error| match error {
+                crate::imagegen::interface::ImageGenError::ContentBlocked(code) => {
+                    ActionError(code)
+                }
+                other => ActionError(format!("Image generation failed: {other}")),
+            })?;
 
         ctx.services.events.publish(
             true,
@@ -533,8 +545,7 @@ impl ActionHandler for StoreMemoryAction {
 
         tracing::info!(
             target: "tools",
-            "[Memory] Tool stored: '{}' (importance={:.1}) for '{}'",
-            fact.chars().take(60).collect::<String>(),
+            "[Memory] Tool stored a fact (importance={:.1}) for '{}'",
             importance,
             char_id
         );
@@ -602,7 +613,6 @@ impl ActionHandler for ForgetMemoryAction {
             .map_err(|e| ActionError(format!("Memory search failed: {}", e)))?;
 
         if let Some(mem) = memories.first() {
-            let content = mem.content.clone();
             orchestrator
                 .memory_manager
                 .delete_memory(mem.id, &char_id)
@@ -611,12 +621,12 @@ impl ActionHandler for ForgetMemoryAction {
 
             tracing::info!(
                 target: "tools",
-                "[Memory] Tool forgot: '{}' for '{}'",
-                &content[..content.len().min(60)],
+                "[Memory] Tool forgot memory {} for '{}'",
+                mem.id,
                 char_id
             );
 
-            Ok(ActionResult::ok(format!("Forgot: \"{}\"", content)))
+            Ok(ActionResult::ok(format!("Forgot: \"{}\"", mem.content)))
         } else {
             Ok(ActionResult::ok("No matching memory found to forget."))
         }

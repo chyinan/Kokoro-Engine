@@ -10,20 +10,19 @@
  * - Expression and motion control via ref
  */
 import { events } from "@/lib/generated/ipc";
+import { createEventSubscriptions } from "@/lib/event-subscriptions";
 import { useEffect, useRef, useCallback, forwardRef, useImperativeHandle } from "react";
 import { Live2DModel } from "pixi-live2d-display/cubism4";
 import { Live2DController } from "./Live2DController";
 import { APP_SETTING_KEYS, readJsonSetting } from "../../lib/app-settings";
 import type { AppliedCharacterCueProfile } from "../characters/character-cue-profile";
+import type { AvatarModelSource, AvatarViewProps } from "../avatar/AvatarStage";
+import { useAvatarPerformance } from "../avatar/useAvatarPerformance";
 import { drawableHitTest, estimateRegionByY, REGION_DESCRIPTIONS } from "./DrawableHitTest";
-import { onChatCue } from "../../lib/kokoro-bridge";
-import { chatApplication } from "../../lib/chat/application";
-import { chatEventMatchesView } from "../../lib/chat/projection";
 import { interactionService, type GestureEvent } from "../../core/services/interaction-service";
-import * as PIXI from "pixi.js";
+import { Application, clearTextureCache, Ticker, type InteractionEvent } from "./pixi-runtime";
 
-PIXI.utils.skipHello();
-Live2DModel.registerTicker(PIXI.Ticker);
+Live2DModel.registerTicker(Ticker);
 
 // ── Types ──────────────────────────────────────────
 
@@ -38,7 +37,7 @@ export interface Live2DViewerHandle {
     fitToView: () => void;
 }
 
-export type Live2DDisplayMode = "full" | "upper" | "upper-thigh";
+export type { AvatarDisplayMode as Live2DDisplayMode } from "../avatar/AvatarStage";
 
 const RIGHT_DRAG_HOLD_MS = 250;
 const RIGHT_DRAG_MOVE_THRESHOLD_PX = 3;
@@ -56,38 +55,16 @@ function saveStoredHorizontalOffset(storageKey: string | undefined, offset: numb
     window.localStorage.setItem(storageKey, String(Math.round(offset)));
 }
 
-export interface Live2DViewerProps {
+export interface Live2DViewerProps extends AvatarViewProps {
     /** URL to the .model3.json file */
     modelUrl: string;
     /** Relative imported-model path used for cue profile loading. */
     modelPath?: string | null;
     /** Source of modelPath; package paths are absolute filesystem assets. */
-    modelSource?: "user" | "package" | "builtin" | "none";
+    modelSource?: AvatarModelSource;
     /** Optional controller instance to manage the model state.
      * Chat cue events are routed through this controller when provided. */
     controller?: Live2DController;
-    /** Called when a hit area on the model is tapped (legacy) */
-    onHitAreaTap?: (hitArea: string) => void;
-    /** CSS class for the container */
-    className?: string;
-    /** Background alpha (0-1), default 0 */
-    backgroundAlpha?: number;
-    /** Display mode: full body, upper body, upper body + thighs */
-    displayMode?: Live2DDisplayMode;
-    /** Whether the model's eyes follow the mouse cursor (default true) */
-    gazeTracking?: boolean;
-    /** Fixed canvas size (disables auto-resize), useful for pet window */
-    fixedSize?: { width: number; height: number };
-    /** Optional user scale multiplier applied on top of auto-fit */
-    scaleMultiplier?: number;
-    /** Max render FPS. Use 0 for unlimited. */
-    maxFps?: number;
-    /** Callback when model is loaded and sized */
-    onModelLoaded?: (bounds: { width: number; height: number }) => void;
-    /** Enables right-button long-press horizontal model dragging. */
-    enableHorizontalDrag?: boolean;
-    /** Optional localStorage key used to persist horizontal drag offset. */
-    horizontalOffsetStorageKey?: string;
 }
 
 // ── Component ──────────────────────────────────────
@@ -95,14 +72,25 @@ export interface Live2DViewerProps {
 const Live2DViewer = forwardRef<Live2DViewerHandle, Live2DViewerProps>(
     ({ modelUrl, modelPath = null, modelSource = "none", controller, onHitAreaTap, className, backgroundAlpha = 0, displayMode = "full", gazeTracking = true, fixedSize, scaleMultiplier = 1, maxFps = 60, onModelLoaded, enableHorizontalDrag = false, horizontalOffsetStorageKey }, ref) => {
         const containerRef = useRef<HTMLDivElement>(null);
-        const appRef = useRef<PIXI.Application | null>(null);
+        const appRef = useRef<Application | null>(null);
         const modelRef = useRef<Live2DModel | null>(null);
         const gazeTrackingRef = useRef(gazeTracking);
         const fitModelRef = useRef<(() => void) | null>(null);
+        const displayModeRef = useRef(displayMode);
         const scaleMultiplierRef = useRef(scaleMultiplier);
         const horizontalDragEnabledRef = useRef(enableHorizontalDrag);
         const horizontalOffsetStorageKeyRef = useRef(horizontalOffsetStorageKey);
         const horizontalOffsetRef = useRef(readStoredHorizontalOffset(horizontalOffsetStorageKey));
+
+        // Package model paths are absolute and are intentionally served
+        // through asset://; the library profile IPC only accepts library
+        // IDs, so rely on the validated package cue cache instead.
+        const absoluteModelPath = modelPath !== null && (
+            /^[A-Za-z]:[\\/]/.test(modelPath)
+            || modelPath.startsWith("\\\\")
+            || modelPath.startsWith("/")
+        );
+        const usesPackageProfile = modelSource === "package" || absoluteModelPath;
 
         // Internal controller if none provided
         const internalControllerRef = useRef<Live2DController | null>(null);
@@ -126,17 +114,10 @@ const Live2DViewer = forwardRef<Live2DViewerHandle, Live2DViewerProps>(
         useEffect(() => {
             const ctrl = getActiveController();
             if (!ctrl) return;
-            // Package model paths are absolute and are intentionally served
-            // through asset://; the library profile IPC only accepts library
-            // IDs, so rely on the validated package cue cache instead.
-            const absoluteModelPath = modelPath !== null && (
-                /^[A-Za-z]:[\\/]/.test(modelPath)
-                || modelPath.startsWith("\\\\")
-                || modelPath.startsWith("/")
-            );
-            if (modelSource === "package" || absoluteModelPath) return;
+            if (usesPackageProfile) return;
             void ctrl.loadProfileForModel(modelPath);
-        }, [getActiveController, modelPath, modelSource]);
+            return () => ctrl.setProfile(null);
+        }, [getActiveController, modelPath, usesPackageProfile]);
 
         useEffect(() => {
             const readCachedCues = () => getActiveController()?.setCharacterCues(
@@ -158,118 +139,32 @@ const Live2DViewer = forwardRef<Live2DViewerHandle, Live2DViewerProps>(
         }, [getActiveController]);
 
         useEffect(() => {
-            let unlisten: (() => void) | undefined;
-            let disposed = false;
-
-            events.live2dProfileUpdated.listen((event) => {
-                const ctrl = getActiveController();
-                if (!ctrl || !modelPath) return;
-                if (event.payload?.model_path !== modelPath) return;
-                ctrl.setProfile(event.payload);
-            }).then(fn => {
-                if (disposed) {
-                    fn();
-                    return;
-                }
-                unlisten = fn;
-            }).catch(error => {
-                if (!disposed) {
-                    console.warn("[Live2DViewer] Failed to subscribe to profile updates:", error);
+            const subscriptions = createEventSubscriptions();
+            subscriptions.listen(events.live2dProfileUpdated.listen, ({ payload }) => {
+                if (modelPath && payload?.model_path === modelPath) {
+                    getActiveController()?.setProfile(payload);
                 }
             });
-
-            return () => {
-                disposed = true;
-                unlisten?.();
-            };
+            return subscriptions.dispose;
         }, [getActiveController, modelPath]);
 
-        // Expose control methods to parent
-        useImperativeHandle(ref, () => {
-            const ctrl = getActiveController();
-            return {
-                playCue(cue: string) {
-                    ctrl?.playCue(cue);
-                },
-                playMotion(group: string, index = 0) {
-                    ctrl?.playMotion(group, index);
-                },
-                setMouthOpen(val: number) {
-                    // Manual override through handle is discouraged but supported
-                    // This might conflict with the LipSyncProcessor in the controller
-                    // We can manually push to the processor just in case
-                    ctrl?.getLipSync().updateAudio(val); // Hacky adapter
-                },
-                getModel() {
-                    return modelRef.current;
-                },
-                getController() {
-                    return ctrl || undefined;
-                },
-                fitToView() {
-                    fitModelRef.current?.();
-                }
-            };
-        });
+        // Resolve the controller at call time. The internal one is created after the ref is attached.
+        useImperativeHandle(ref, () => ({
+            playCue(cue: string) {
+                void getActiveController()?.playCue(cue);
+            },
+            playMotion(group: string, index = 0) {
+                getActiveController()?.playMotion(group, index);
+            },
+            setMouthOpen(val: number) {
+                getActiveController()?.getLipSync().updateAudio(val);
+            },
+            getModel: () => modelRef.current,
+            getController: () => getActiveController() ?? undefined,
+            fitToView: () => fitModelRef.current?.(),
+        }), [getActiveController]);
 
-        // Centralize chat-driven cue listeners here so both the main stage
-        // and the floating pet window react through the same controller instance.
-        useEffect(() => {
-            let unlisten: (() => void) | undefined;
-            let disposed = false;
-
-            onChatCue((data) => {
-                if (disposed || !chatEventMatchesView(chatApplication.getSnapshot(), data)) return;
-                const ctrl = getActiveController();
-                if (ctrl) {
-                    void ctrl.playCue(data.cue);
-                }
-            }).then(fn => {
-                if (disposed) {
-                    fn();
-                    return;
-                }
-                unlisten = fn;
-            }).catch(error => {
-                if (!disposed) {
-                    console.warn("[Live2DViewer] Failed to subscribe to chat cues:", error);
-                }
-            });
-
-            return () => {
-                disposed = true;
-                unlisten?.();
-            };
-        }, [getActiveController]);
-
-        // Listen for idle behavior events
-        useEffect(() => {
-            let unlisten: (() => void) | undefined;
-            let disposed = false;
-
-            events.idleBehavior.listen((event) => {
-                if (event.payload?.character_id && event.payload.character_id !== chatApplication.getSnapshot().character_id) return;
-                const ctrl = getActiveController();
-                if (ctrl && event.payload && event.payload.behavior) {
-                    ctrl.playIdleBehavior(event.payload.behavior);
-                }
-            }).then(fn => {
-                if (disposed) {
-                    fn();
-                    return;
-                }
-                unlisten = fn;
-            }).catch(error => {
-                if (!disposed) {
-                    console.warn("[Live2DViewer] Failed to subscribe to idle behavior:", error);
-                }
-            });
-
-            return () => {
-                disposed = true;
-                unlisten?.();
-            };
-        }, [getActiveController]);
+        useAvatarPerformance(getActiveController);
 
         // Sync gazeTracking prop to ref (avoids recreating handlePointerMove)
         useEffect(() => {
@@ -286,9 +181,10 @@ const Live2DViewer = forwardRef<Live2DViewerHandle, Live2DViewerProps>(
         }, [enableHorizontalDrag, horizontalOffsetStorageKey]);
 
         useEffect(() => {
+            displayModeRef.current = displayMode;
             scaleMultiplierRef.current = scaleMultiplier;
             fitModelRef.current?.();
-        }, [scaleMultiplier]);
+        }, [displayMode, scaleMultiplier]);
 
         useEffect(() => {
             const app = appRef.current;
@@ -298,7 +194,7 @@ const Live2DViewer = forwardRef<Live2DViewerHandle, Live2DViewerProps>(
         }, [maxFps]);
 
         // Gaze tracking: model eyes follow cursor
-        const handlePointerMove = useCallback((e: PIXI.InteractionEvent) => {
+        const handlePointerMove = useCallback((e: InteractionEvent) => {
             const model = modelRef.current;
             if (!model || !gazeTrackingRef.current) return;
             model.focus(e.data.global.x, e.data.global.y);
@@ -309,7 +205,7 @@ const Live2DViewer = forwardRef<Live2DViewerHandle, Live2DViewerProps>(
             if (!container) return;
 
             // Create PixiJS application
-            const app = new PIXI.Application({
+            const app = new Application({
                 backgroundAlpha: backgroundAlpha,
                 resizeTo: fixedSize ? undefined : container,
                 width: fixedSize?.width,
@@ -329,12 +225,17 @@ const Live2DViewer = forwardRef<Live2DViewerHandle, Live2DViewerProps>(
 
             // Load the Live2D model
             let cancelled = false;
+            let longPressTimer: ReturnType<typeof setTimeout> | null = null;
+            const clearLongPress = () => {
+                if (longPressTimer !== null) clearTimeout(longPressTimer);
+                longPressTimer = null;
+            };
             let tick: ((delta: number) => void) | null = null;
             let syncTickerState: (() => void) | null = null;
             let removeHorizontalDragListeners: (() => void) | null = null;
 
             // Clear PIXI texture cache to avoid stale error results from previous loads
-            PIXI.utils.clearTextureCache();
+            clearTextureCache();
 
             const loadModel = async () => {
                 try {
@@ -350,16 +251,9 @@ const Live2DViewer = forwardRef<Live2DViewerHandle, Live2DViewerProps>(
                     modelRef.current = model;
                     const ctrl = getActiveController();
                     if (ctrl) {
+                        if (usesPackageProfile) ctrl.setProfile(null);
                         ctrl.setModel(model);
-                        const absoluteModelPath = modelPath !== null && (
-                            /^[A-Za-z]:[\\/]/.test(modelPath)
-                            || modelPath.startsWith("\\\\")
-                            || modelPath.startsWith("/")
-                        );
-                        if (modelSource === "package" || absoluteModelPath) {
-                            // Clear any library profile from the previous
-                            // model before deriving native capabilities.
-                            ctrl.setProfile(null);
+                        if (usesPackageProfile) {
                             ctrl.setProfile({
                                 version: 1,
                                 model_path: modelPath ?? modelUrl,
@@ -428,7 +322,7 @@ const Live2DViewer = forwardRef<Live2DViewerHandle, Live2DViewerProps>(
                             return;
                         }
 
-                        switch (displayMode) {
+                        switch (displayModeRef.current) {
                             case "upper":
                                 scale = Math.min(scaleX, scaleY) * 1.5 * scaleMultiplierRef.current;
                                 model.scale.set(scale);
@@ -473,15 +367,12 @@ const Live2DViewer = forwardRef<Live2DViewerHandle, Live2DViewerProps>(
                     // Handle resize (only if not fixed size)
                     app.renderer.on('resize', fitModel);
 
-                    // Ensure model is interactive
-                    (model as any).interactive = true;
+                    model.interactive = true;
 
                     // ── Pointer-based gesture detection ──
                     // Replaces model.on("hit") with tap / long_press detection
                     const LONG_PRESS_MS = 600;
                     let pointerDownTime = 0;
-                    let longPressTimer: ReturnType<typeof setTimeout> | null = null;
-                    let longPressFired = false;
 
                     const hitTestFirst = (globalX: number, globalY: number): string | null => {
                         // Level 1: Prefer model-defined HitAreas when available.
@@ -532,28 +423,23 @@ const Live2DViewer = forwardRef<Live2DViewerHandle, Live2DViewerProps>(
                         }
                     };
 
-                    model.on("pointerdown", (e: PIXI.InteractionEvent) => {
+                    model.on("pointerdown", (e: InteractionEvent) => {
                         if (e.data.button !== 0) return; // 只处理左键
                         pointerDownTime = Date.now();
-                        longPressFired = false;
+                        clearLongPress();
                         const { x, y } = e.data.global;
 
                         longPressTimer = setTimeout(() => {
-                            longPressFired = true;
+                            longPressTimer = null;
                             const area = hitTestFirst(x, y);
                             if (area) handleGesture(area, "long_press");
                         }, LONG_PRESS_MS);
                     });
 
-                    model.on("pointerup", (e: PIXI.InteractionEvent) => {
+                    model.on("pointerup", (e: InteractionEvent) => {
                         if (e.data.button !== 0) return; // 只处理左键
-                        if (longPressTimer) {
-                            clearTimeout(longPressTimer);
-                            longPressTimer = null;
-                        }
-                        // If long press already fired, ignore the up event
-                        if (longPressFired) return;
-
+                        if (longPressTimer === null) return; // Cancelled or already fired.
+                        clearLongPress();
                         const elapsed = Date.now() - pointerDownTime;
                         if (elapsed < LONG_PRESS_MS) {
                             const { x, y } = e.data.global;
@@ -562,12 +448,8 @@ const Live2DViewer = forwardRef<Live2DViewerHandle, Live2DViewerProps>(
                         }
                     });
 
-                    model.on("pointerupoutside", () => {
-                        if (longPressTimer) {
-                            clearTimeout(longPressTimer);
-                            longPressTimer = null;
-                        }
-                    });
+                    model.on("pointerupoutside", clearLongPress);
+                    model.on("pointercancel", clearLongPress);
 
                     const canvas = app.view as HTMLCanvasElement;
                     const clientToGlobal = (clientX: number, clientY: number) => {
@@ -711,7 +593,7 @@ const Live2DViewer = forwardRef<Live2DViewerHandle, Live2DViewerProps>(
                         container.removeEventListener("contextmenu", handleRightDragContextMenu, true);
                     };
 
-                    app.stage.addChild(model as unknown as PIXI.DisplayObject);
+                    app.stage.addChild(model);
 
                     // Add update loop
                     tick = (delta: number) => {
@@ -743,8 +625,10 @@ const Live2DViewer = forwardRef<Live2DViewerHandle, Live2DViewerProps>(
             // Cleanup
             return () => {
                 cancelled = true;
+                clearLongPress();
                 const model = modelRef.current;
                 if (model) {
+                    getActiveController()?.detachModel(model);
                     model.destroy();
                     modelRef.current = null;
                 }
@@ -765,7 +649,7 @@ const Live2DViewer = forwardRef<Live2DViewerHandle, Live2DViewerProps>(
                 }
                 appRef.current = null;
             };
-        }, [modelUrl, backgroundAlpha, displayMode, handlePointerMove, onHitAreaTap, getActiveController]);
+        }, [modelUrl, modelPath, usesPackageProfile, backgroundAlpha, handlePointerMove, onHitAreaTap, getActiveController]);
 
         useEffect(() => {
             if (!fixedSize) return;

@@ -185,12 +185,11 @@ pub(super) async fn verify_state_ownership(
         .lock()
         .unwrap()
         .iter()
-        .filter(|prompt| {
+        .rfind(|prompt| {
             prompt
                 .to_string()
                 .contains("[ownership-tools] original owner")
         })
-        .last()
         .unwrap()
         .to_string();
     assert!(continuation.contains("ORIGINAL OWNED PERSONA"));
@@ -1739,13 +1738,14 @@ async fn verify_inactive_role_user_save_retry(app: &tauri::AppHandle, directory:
         synthesized,
         "original role automatic speech was not scheduled"
     );
-    let calls = calls.lock().unwrap();
-    assert_eq!(calls.len(), 1);
-    assert_eq!(calls[0].0, "voice-a");
-    assert_eq!(calls[0].1.voice.as_deref(), Some("role-a-voice"));
-    assert_eq!(calls[0].1.speed, Some(1.25));
-    assert_eq!(calls[0].1.pitch, Some(0.9));
-    drop(calls);
+    {
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "voice-a");
+        assert_eq!(calls[0].1.voice.as_deref(), Some("role-a-voice"));
+        assert_eq!(calls[0].1.speed, Some(1.25));
+        assert_eq!(calls[0].1.pitch, Some(0.9));
+    }
     let cue = events
         .lock()
         .unwrap()

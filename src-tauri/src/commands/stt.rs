@@ -33,9 +33,7 @@ pub async fn transcribe_audio(
 #[command]
 #[specta::specta]
 pub async fn get_stt_config(state: State<'_, SttService>) -> Result<SttConfig, KokoroError> {
-    let app_data = crate::utils::paths::data_dir()
-        .unwrap_or_else(|| std::path::PathBuf::from("."))
-        .join("com.chyin.kokoro");
+    let app_data = crate::utils::paths::app_data_dir();
     let config_path = app_data.join("stt_config.json");
     Ok(state.load_config_with_defaults(&config_path).await)
 }
@@ -47,9 +45,7 @@ pub async fn save_stt_config(
     state: State<'_, SttService>,
     config: SttConfig,
 ) -> Result<(), KokoroError> {
-    let app_data = crate::utils::paths::data_dir()
-        .unwrap_or_else(|| std::path::PathBuf::from("."))
-        .join("com.chyin.kokoro");
+    let app_data = crate::utils::paths::app_data_dir();
     let config_path = app_data.join("stt_config.json");
     state.save_and_reload(&config_path, config).await
 }

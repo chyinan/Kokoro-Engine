@@ -1,4 +1,5 @@
 use crate::ai::context::AIOrchestrator;
+use crate::ai::memory::MemoryManager;
 use crate::error::KokoroError;
 use crate::ipc::wire::Response;
 use tauri::State;
@@ -24,45 +25,49 @@ pub async fn test_vector_store(
     state: State<'_, AIOrchestrator>,
 ) -> Result<Response<DbTestResult>, KokoroError> {
     let _operation = crate::ipc::admit_in(&state.lifecycle, "database", "test_vector_store")?;
-    // Memories only exist for a real character instance, so the diagnostic runs
-    // against the first one instead of inventing an owner.
-    let character_id: Option<String> =
-        sqlx::query_scalar("SELECT id FROM characters ORDER BY created_at ASC, id ASC LIMIT 1")
-            .fetch_optional(&state.db)
-            .await
-            .map_err(|e| KokoroError::Database(e.to_string()))?;
-    let Some(character_id) = character_id else {
-        return Ok(Response(DbTestResult {
-            success: false,
-            message: "No character exists to own a test memory.".to_string(),
-            record_count: 0,
-        }));
-    };
-
-    // 1. Add a test memory
-    state
-        .memory_manager
-        .add_memory("Test memory: Kokoro loves apples.", &character_id)
+    run_vector_store_diagnostic()
         .await
-        .map_err(|e| KokoroError::Database(e.to_string()))?;
+        .map(Response)
+        .map_err(|e| KokoroError::Database(e.to_string()))
+}
 
-    // 2. Search
-    let results = state
-        .memory_manager
-        .search_memories("What does Kokoro love?", 1, &character_id)
-        .await
-        .map_err(|e| KokoroError::Database(e.to_string()))?;
+async fn run_vector_store_diagnostic() -> anyhow::Result<DbTestResult> {
+    // Use the production schema and memory pipeline with a disposable owner.
+    let db = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await?;
+    crate::ai::database_migrations::run(&db).await?;
+    sqlx::query("INSERT INTO characters (id, name) VALUES ('diagnostic', 'Kokoro')")
+        .execute(&db)
+        .await?;
+    let memory = MemoryManager::new(db);
+    let sample = "Test memory: Kokoro loves apples.";
+    memory.add_memory(sample, "diagnostic").await?;
+    let results = memory
+        .search_memories("What does Kokoro love?", 1, "diagnostic")
+        .await?;
 
-    let success = !results.is_empty();
+    let success = results.first().is_some_and(|row| row.content == sample);
     let message = if success {
-        format!("Found: {}", results[0].content)
+        format!("Found: {sample}")
     } else {
         "No results found".to_string()
     };
 
-    Ok(Response(DbTestResult {
+    Ok(DbTestResult {
         success,
         message,
         record_count: results.len(),
-    }))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    #[tokio::test]
+    async fn vector_store_diagnostic_runs_without_user_data() {
+        let result = super::run_vector_store_diagnostic().await.unwrap();
+        assert!(result.success, "{}", result.message);
+        assert_eq!(result.record_count, 1);
+    }
 }

@@ -8,8 +8,12 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
 import type { CharacterRecord, VisionConfig, SttConfig, TtsSystemConfig, BotConfig } from "@/lib/kokoro-bridge";
+import { APP_SETTING_KEYS } from "@/lib/app-settings";
+import { DEFAULT_VRM_MODEL_ID } from "@/lib/generated/ipc";
+import { readVrmQuality } from "@/features/vrm/vrm-quality";
 import { emptyCharacterDetails } from "@/features/characters/character-record";
-import { DEFAULT_BACKGROUND_CONFIG } from "../hooks/useBackgroundSlideshow";
+import { db } from "@/lib/db";
+import { DEFAULT_BACKGROUND_CONFIG, useBackgroundSlideshow } from "../hooks/useBackgroundSlideshow";
 import {
   saveVisionConfig,
   saveSttConfig,
@@ -40,6 +44,7 @@ vi.mock("react-i18next", () => ({
 }));
 
 vi.mock("@/lib/db", () => ({
+  db: { getAllImages: vi.fn() },
   characterDb: {
     getAll: vi.fn(async () => []),
     remove: vi.fn(async () => undefined),
@@ -519,8 +524,16 @@ describe("SettingsPanel persona lifecycle and isolation", () => {
   const anna = { name: "Anna", path: "Anna/Anna.model3.json" };
   const beta = { name: "Beta", path: "Beta/Beta.model3.json" };
   const renamed = { name: "New", path: "New/Anna.model3.json" };
+  const builtinVrm = { id: DEFAULT_VRM_MODEL_ID, name: "AvatarSample_A · Kokoro", version: "0.0", built_in: true };
 
-  async function openModels(initial: string, command: (name: string) => Promise<unknown>) {
+  async function openModels(
+    initial: string,
+    command: (name: string) => Promise<unknown>,
+    onRenderFpsChange: (fps: number) => Promise<void> = vi.fn(),
+    isOpen = true,
+    vrmModel: string | null = null,
+    renderFps = 60,
+  ) {
     const write = vi.fn(async () => undefined);
     vi.mocked(invoke).mockImplementation(async (name, args) => {
       if (name === "get_live2d_model_profile") return {
@@ -530,14 +543,190 @@ describe("SettingsPanel persona lifecycle and isolation", () => {
       return command(name);
     });
     await act(async () => root.render(createElement(SettingsPanel, {
-      isOpen: true, onClose: vi.fn(), activeTab: "model",
+      isOpen, onClose: vi.fn(), activeTab: "model", vrmModel,
       backgroundControls: { ...dummyBackgroundControls(), config: DEFAULT_BACKGROUND_CONFIG },
       displayMode: "full", onDisplayModeChange: vi.fn(), customModelPath: initial,
-      onCustomModelChange: vi.fn(), renderFps: 60, onRenderFpsChange: vi.fn(),
+      onCustomModelChange: vi.fn(), renderFps, onRenderFpsChange,
       onActivateCharacter: vi.fn(), onCharacterRuntimeChange: write,
     })));
     return write;
   }
+
+  async function chooseFps(optionKey: string, currentKey = "fps_60") {
+    await clickBotButton(`settings.model.render_fps.options.${currentKey}`);
+    const option = Array.from(document.querySelectorAll<HTMLSpanElement>("#select-portal-root span"))
+      .find(span => span.textContent === `settings.model.render_fps.options.${optionKey}`)!;
+    await act(async () => option.click());
+  }
+
+  it("leaves Live2D untouched until an explicit save applies the bundled VRM", async () => {
+    const command = async (name: string) => name === "list_vrm_models" ? [builtinVrm] : [];
+    const write = await openModels(anna.path, command);
+    expect(vi.mocked(invoke).mock.calls.some(([name]) => name === "list_vrm_models")).toBe(false);
+    await clickBotButton("VRM");
+    expect(container.querySelector('[data-vrm-model-id][aria-pressed="true"]')?.textContent).toContain(builtinVrm.name);
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-onboarding-id="settings-cancel-button"]')!.click());
+    expect(write).not.toHaveBeenCalled();
+    expect(container.querySelector("[data-vrm-model-id]")).toBeNull();
+    await clickBotButton("VRM");
+    await saveSettings();
+    expect(write).toHaveBeenCalledExactlyOnceWith({ vrmModel: builtinVrm.id });
+    expect(vi.mocked(invoke).mock.calls.some(([name]) => name === "import_vrm_model")).toBe(false);
+  });
+
+  it("saves VRM quality only on confirmation, restores it on reopen and leaves Live2D and FPS alone", async () => {
+    const command = async (name: string) => name === "list_vrm_models" ? [builtinVrm] : [];
+    const persistFps = vi.fn();
+    const write = await openModels(anna.path, command, persistFps, true, builtinVrm.id);
+    const selected = () => container.querySelector('[data-vrm-quality-option][aria-pressed="true"]')
+      ?.getAttribute("data-vrm-quality-option");
+    expect(selected()).toBe("standard");
+    await clickBotButton("settings.model.vrm_quality.eco");
+    expect(selected()).toBe("eco");
+    expect(container.textContent).toContain("settings.model.vrm_quality.eco_desc");
+    expect(readVrmQuality()).toBe("standard");
+    await saveSettings();
+    expect(readVrmQuality()).toBe("eco");
+    expect(write).not.toHaveBeenCalled();
+    expect(persistFps).not.toHaveBeenCalled();
+
+    await clickBotButton("settings.model.vrm_quality.high");
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-onboarding-id="settings-cancel-button"]')!.click());
+    expect(readVrmQuality()).toBe("eco");
+    await openModels(anna.path, command, persistFps, false);
+    await openModels(anna.path, command, persistFps, true, builtinVrm.id);
+    expect(selected()).toBe("eco");
+    await clickBotButton("Live2D");
+    expect(selected()).toBeUndefined();
+  });
+
+  it("keeps the VRM quality draft after a failed save and retries only until it succeeds", async () => {
+    const original = Storage.prototype.setItem;
+    const storage = vi.spyOn(Storage.prototype, "setItem");
+    let fail = true;
+    storage.mockImplementation(function (this: Storage, key, value) {
+      if (key === APP_SETTING_KEYS.vrmQuality && fail) {
+        fail = false;
+        throw new Error("Cannot write VRM quality");
+      }
+      return original.call(this, key, value);
+    });
+    try {
+      await openModels(anna.path, async () => []);
+      await clickBotButton("VRM");
+      await clickBotButton("settings.model.vrm_quality.high");
+      await saveSettings();
+      expect(container.textContent).toContain("Cannot write VRM quality");
+      expect(readVrmQuality()).toBe("standard");
+      await saveSettings();
+      expect(readVrmQuality()).toBe("high");
+      await saveSettings();
+      expect(storage.mock.calls.filter(([key]) => key === APP_SETTING_KEYS.vrmQuality)).toHaveLength(2);
+    } finally {
+      storage.mockRestore();
+    }
+  });
+
+  it("keeps a community character's Live2D selection when saving a VRM and switching back", async () => {
+    const avatar = { id: "c".repeat(64), name: "Koko", version: "1.0" };
+    const write = await openModels(anna.path, async name => {
+      if (name === "list_live2d_models") return [anna, beta];
+      if (name === "list_vrm_models") return [avatar];
+    });
+    const card = (name: string) => [...container.querySelectorAll("button")]
+      .find(button => button.textContent?.startsWith(name))!;
+    await clickBotButton("VRM");
+    await act(async () => card(avatar.name).click());
+    expect(write).not.toHaveBeenCalled();
+    await saveSettings();
+    expect(write).toHaveBeenCalledExactlyOnceWith({ vrmModel: avatar.id });
+
+    await clickBotButton("Live2D");
+    expect(card(anna.name)).toBeDefined();
+    await saveSettings();
+    expect(write).toHaveBeenLastCalledWith({ vrmModel: null });
+    await act(async () => card(beta.name).click());
+    await saveSettings();
+    expect(write).toHaveBeenLastCalledWith({ live2dModel: beta.path });
+  });
+
+  it("follows a late persisted FPS without treating it as an edit", async () => {
+    const persist = vi.fn(async (_fps: number) => {});
+    const show = (fps: number) => openModels(anna.path, async () => [anna], persist, true, null, fps);
+    await show(60);
+    await show(45);
+    expect(container.querySelector<HTMLInputElement>('input[type="number"]')?.value).toBe("45");
+    await saveSettings();
+    expect(persist).not.toHaveBeenCalled();
+    await chooseFps("fps_60", "custom");
+    await saveSettings();
+    expect(persist).toHaveBeenCalledExactlyOnceWith(60);
+  });
+
+  it("keeps a new Unlimited selection when the persisted FPS arrives", async () => {
+    const persist = vi.fn(async (_fps: number) => {});
+    await openModels(anna.path, async () => [anna], persist);
+    await chooseFps("unlimited");
+    await openModels(anna.path, async () => [anna], persist, true, null, 45);
+    expect(botButton("settings.model.render_fps.options.unlimited")).toBeDefined();
+    await saveSettings();
+    expect(persist).toHaveBeenCalledExactlyOnceWith(0);
+  });
+
+  it("does not write a startup FPS as part of a save already waiting on a model change", async () => {
+    const persist = vi.fn(async (_fps: number) => {});
+    const show = (fps: number) => openModels(anna.path, async () => [anna, beta], persist, true, null, fps);
+    const applyModel = await show(60);
+    let finish!: (value: undefined) => void;
+    applyModel.mockReturnValueOnce(new Promise<undefined>(resolve => { finish = resolve; }));
+    const chooseBeta = [...container.querySelectorAll("button")].find(el => el.textContent?.startsWith(beta.name))!;
+    await act(async () => chooseBeta.click());
+    await saveSettings();
+    expect(applyModel).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ live2dModel: beta.path }));
+    expect(saveButton().disabled).toBe(true);
+    await show(45);
+    await act(async () => finish(undefined));
+    expect(persist).not.toHaveBeenCalled();
+    expect(container.querySelector<HTMLInputElement>('input[type="number"]')?.value).toBe("45");
+  });
+
+  it("waits for render FPS persistence and retries only until the write succeeds", async () => {
+    let fail!: (error: Error) => void;
+    const pending = new Promise<void>((_, reject) => { fail = reject; });
+    const persist = vi.fn(async (_fps: number) => {}).mockReturnValueOnce(pending);
+    await openModels(anna.path, async () => [anna], persist);
+    await chooseFps("fps_30");
+    await saveSettings();
+    expect(persist).toHaveBeenCalledExactlyOnceWith(30);
+    expect(saveButton().disabled).toBe(true);
+    expect(saveButton().textContent).not.toContain("common.actions.saved");
+
+    await act(async () => fail(new Error("Cannot persist render FPS")));
+    expect(container.textContent).toContain("Cannot persist render FPS");
+    expect(saveButton().textContent).not.toContain("common.actions.saved");
+    await saveSettings();
+    expect(persist.mock.calls).toEqual([[30], [30]]);
+    expect(container.textContent).not.toContain("Cannot persist render FPS");
+    expect(saveButton().textContent).toContain("common.actions.saved");
+    await saveSettings();
+    expect(persist).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([false, true])("reconciles a render FPS save after reopening (new draft: %s)", async edited => {
+    let finish!: () => void;
+    const pending = new Promise<void>(resolve => { finish = resolve; });
+    const persist = vi.fn(async (_fps: number) => {}).mockReturnValueOnce(pending);
+    const render = (open: boolean) => openModels(anna.path, async () => [anna], persist, open);
+    await render(true);
+    await chooseFps("fps_30");
+    await saveSettings();
+    await render(false);
+    await render(true);
+    if (edited) await chooseFps("unlimited");
+    await act(async () => finish());
+    await saveSettings();
+    expect(persist.mock.calls).toEqual(edited ? [[30], [0]] : [[30]]);
+  });
 
   it.each([
     ["delete", anna, beta, beta.path],
@@ -928,6 +1117,76 @@ describe("SettingsPanel persona lifecycle and isolation", () => {
       .toBe(config.backup_dir);
   });
 
+  async function openResponseLanguageSettings() {
+    const writeRuntime = vi.fn(async () => undefined);
+    const props = {
+      isOpen: true, onClose: vi.fn(), activeTab: "persona" as const,
+      characters: [char1, char2], backgroundControls: { ...dummyBackgroundControls(), config: DEFAULT_BACKGROUND_CONFIG },
+      displayMode: "full" as const, onDisplayModeChange: vi.fn(), customModelPath: null,
+      onCustomModelChange: vi.fn(), renderFps: 60, onRenderFpsChange: vi.fn(),
+      onActivateCharacter: vi.fn(), onCharacterRuntimeChange: writeRuntime,
+    };
+    const render = (activeCharacterId: string) =>
+      act(async () => root.render(createElement(SettingsPanel, { ...props, activeCharacterId })));
+    const commit = (activeCharacterId: string, responseLanguage: string) => act(async () => {
+      localStorage.setItem(APP_SETTING_KEYS.responseLanguage, responseLanguage);
+      window.dispatchEvent(new CustomEvent("kokoro-character-runtime-changed", {
+        detail: { runtime: { character_id: activeCharacterId, response_language: responseLanguage } },
+      }));
+    });
+    const trigger = () => Array.from(container.querySelectorAll("label"))
+      .find(label => label.textContent?.includes("settings.persona.response_lang.label"))!
+      .parentElement!.querySelector("button")!;
+    const choose = async (label: string) => {
+      await act(async () => trigger().click());
+      const option = Array.from(document.querySelectorAll<HTMLSpanElement>("#select-portal-root span"))
+        .find(span => span.textContent === label)!;
+      await act(async () => option.click());
+    };
+    localStorage.setItem(APP_SETTING_KEYS.responseLanguage, "English");
+    await render(char1.id);
+    return { render, commit, choose, trigger, writeRuntime };
+  }
+
+  it("never saves the previous character's response-language draft into a switching or switched character", async () => {
+    const { render, commit, choose, trigger, writeRuntime } = await openResponseLanguageSettings();
+    await choose("日本語 (Japanese)");
+    await render(char2.id); // The new selection can render before the commit event.
+    await saveSettings();
+    expect(writeRuntime).not.toHaveBeenCalled();
+    await commit(char2.id, "中文");
+    expect(trigger().textContent).toBe("中文 (Simplified Chinese)");
+    await saveSettings();
+    expect(writeRuntime).not.toHaveBeenCalled();
+  });
+
+  it("saves the new character's language even if it equals the previous character's baseline", async () => {
+    const { render, commit, choose, writeRuntime } = await openResponseLanguageSettings();
+    await render(char2.id);
+    await commit(char2.id, "中文");
+    await choose("English");
+    await saveSettings();
+    expect(writeRuntime).toHaveBeenCalledExactlyOnceWith({ responseLanguage: "English" });
+  });
+
+  it("preserves a dirty response language when the same character runtime is refreshed", async () => {
+    const { commit, choose, trigger, writeRuntime } = await openResponseLanguageSettings();
+    await choose("日本語 (Japanese)");
+    await commit(char1.id, "English");
+    expect(trigger().textContent).toBe("日本語 (Japanese)");
+    await saveSettings();
+    expect(writeRuntime).toHaveBeenCalledExactlyOnceWith({ responseLanguage: "日本語" });
+  });
+
+  it("preserves the explicit Auto choice for the newly committed character", async () => {
+    const { render, commit, choose, writeRuntime } = await openResponseLanguageSettings();
+    await render(char2.id);
+    await commit(char2.id, "中文");
+    await choose("settings.persona.response_lang.auto");
+    await saveSettings();
+    expect(writeRuntime).toHaveBeenCalledExactlyOnceWith({ responseLanguage: "" });
+  });
+
   it.each([false, true])("does not forward character A runtime changes after switching to B while saving A (return to A: %s)", async returnToA => {
     let finishUpdate!: () => void;
     vi.mocked(updateCharacter).mockImplementationOnce(() => new Promise<void>(resolve => { finishUpdate = resolve; }));
@@ -1080,7 +1339,7 @@ describe("SettingsPanel persona lifecycle and isolation", () => {
     expect(runtimeCalls[1]?.persona).not.toBe("Persona A Mutated");
   });
 
-  it("retries applying pending persona on subsequent save for the same character after runtime failure", async () => {
+  it.each(["Persona A Mutated", ""])("retries applying pending persona %j for the same character after runtime failure", async persona => {
     let runtimeCallCount = 0;
     const runtimeCalls: any[] = [];
     const onCharacterRuntimeChange = vi.fn(async (overrides: any) => {
@@ -1132,7 +1391,7 @@ describe("SettingsPanel persona lifecycle and isolation", () => {
           window.HTMLTextAreaElement.prototype,
           "value",
         )?.set;
-        nativeSetter?.call(personaTextarea, "Persona A Mutated");
+        nativeSetter?.call(personaTextarea, persona);
         personaTextarea.dispatchEvent(new Event("input", { bubbles: true }));
         personaTextarea.dispatchEvent(new Event("change", { bubbles: true }));
       }
@@ -1147,7 +1406,7 @@ describe("SettingsPanel persona lifecycle and isolation", () => {
     });
 
     expect(onCharacterRuntimeChange).toHaveBeenCalledTimes(1);
-    expect(runtimeCalls[0]?.persona).toBe("Persona A Mutated");
+    expect(runtimeCalls[0]?.persona).toBe(persona);
 
     // Second Save on the same character without modifying draft again:
     // personaDirty is false, but pending runtime persona for char-1 must be retried
@@ -1156,7 +1415,7 @@ describe("SettingsPanel persona lifecycle and isolation", () => {
     });
 
     expect(onCharacterRuntimeChange).toHaveBeenCalledTimes(2);
-    expect(runtimeCalls[1]?.persona).toBe("Persona A Mutated");
+    expect(runtimeCalls[1]?.persona).toBe(persona);
 
     // Third Save: pending persona was cleared after successful runtime activation,
     // so no redundant onCharacterRuntimeChange call is made
@@ -1165,6 +1424,35 @@ describe("SettingsPanel persona lifecycle and isolation", () => {
     });
 
     expect(onCharacterRuntimeChange).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps the same edited control mounted while switching settings groups", async () => {
+    const baseline = { enabled: false, backup_dir: "", interval_days: 1, auto_cleanup: false, keep_days: 30 };
+    vi.mocked(getAutoBackupConfig).mockResolvedValueOnce(baseline);
+    localStorage.setItem(APP_SETTING_KEYS.settingsActiveTab, "backup");
+    await act(async () => root.render(createElement(SettingsPanel, {
+      isOpen: true, onClose: vi.fn(),
+      backgroundControls: { ...dummyBackgroundControls(), config: DEFAULT_BACKGROUND_CONFIG },
+      displayMode: "full", onDisplayModeChange: vi.fn(), customModelPath: null,
+      onCustomModelChange: vi.fn(), renderFps: 60, onRenderFpsChange: vi.fn(),
+      onActivateCharacter: vi.fn(), onCharacterRuntimeChange: vi.fn(),
+    })));
+    const enabled = container.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+    await act(async () => enabled.click());
+    const switchTab = (tab: SettingsTabId) => act(async () => {
+      const button = Array.from(container.querySelectorAll<HTMLButtonElement>("[data-settings-group-tab]"))
+        .find(candidate => candidate.textContent === `settings.tabs.${tab}`);
+      button!.click();
+    });
+    await switchTab("bg");
+    expect(enabled.isConnected).toBe(true);
+    expect(enabled.closest(".hidden")).not.toBeNull();
+    await switchTab("backup");
+    expect(enabled.isConnected).toBe(true);
+    expect(enabled.closest(".hidden")).toBeNull();
+    expect(enabled.checked).toBe(true);
+    expect(localStorage.getItem(APP_SETTING_KEYS.settingsActiveTab)).toBe("backup");
+    expect(getAutoBackupConfig).toHaveBeenCalledOnce();
   });
 
   it("dismisses the language menu on Escape before cancelling unsaved settings", async () => {
@@ -1425,6 +1713,61 @@ describe("SettingsPanel persona lifecycle and isolation", () => {
 
     setItemSpy.mockRestore();
   });
+
+  it.each(["before", "after", "edited"] as const)(
+    "keeps a completed STT write when the reopened panel reads the old snapshot (%s)",
+    async phase => {
+      const before: SttConfig = {
+        active_provider: "browser", providers: [{ id: "browser", provider_type: "browser", enabled: true }],
+        auto_send: false, language: "en", continuous_listening: false, wake_word_enabled: false,
+      };
+      let finishWrite!: () => void;
+      vi.mocked(saveSttConfig).mockImplementationOnce(() => new Promise<void>(resolve => { finishWrite = resolve; }));
+      vi.mocked(getSttConfig).mockResolvedValueOnce(before);
+      const props = {
+        onClose: vi.fn(), activeTab: "stt" as const, sttConfig: before,
+        activeCharacterId: char1.id, characters: [char1, char2],
+        backgroundControls: { ...dummyBackgroundControls(), config: DEFAULT_BACKGROUND_CONFIG },
+        displayMode: "full" as const, onDisplayModeChange: vi.fn(), customModelPath: null,
+        onCustomModelChange: vi.fn(), renderFps: 60, onRenderFpsChange: vi.fn(),
+        onActivateCharacter: vi.fn(), onCharacterRuntimeChange: vi.fn(),
+      };
+      const render = (isOpen: boolean) => act(async () => root.render(createElement(SettingsPanel, { ...props, isOpen })));
+      const toggle = (key: "continuous_listening" | "auto_send") => Array.from(container.querySelectorAll("button"))
+        .find(button => button.parentElement?.textContent?.includes("settings.stt." + key + ".title"))!;
+      const on = (key: "continuous_listening" | "auto_send") => toggle(key).classList.contains("bg-[var(--color-accent)]");
+
+      await render(true);
+      await act(async () => toggle("continuous_listening").click());
+      await saveSettings();
+      expect(saveSttConfig).toHaveBeenCalledExactlyOnceWith({ ...before, continuous_listening: true });
+      await act(async () => container.querySelector<HTMLButtonElement>('[data-onboarding-id="settings-close-button"]')!.click());
+      await render(false);
+
+      let finishRead!: (value: SttConfig) => void;
+      if (phase === "after") {
+        vi.mocked(getSttConfig).mockImplementationOnce(() => new Promise(resolve => { finishRead = resolve; }));
+      } else {
+        vi.mocked(getSttConfig).mockResolvedValueOnce(before);
+      }
+      await render(true);
+      if (phase === "edited") await act(async () => toggle("auto_send").click());
+      await act(async () => finishWrite());
+      if (phase === "after") await act(async () => finishRead(before));
+
+      expect(localStorage.getItem("kokoro_stt_continuous_listening")).toBe("true");
+      expect(on("continuous_listening")).toBe(true);
+      if (phase === "edited") expect(on("auto_send")).toBe(true);
+      await saveSettings();
+      if (phase === "edited") {
+        expect(saveSttConfig).toHaveBeenCalledTimes(2);
+        expect(saveSttConfig).toHaveBeenLastCalledWith({ ...before, continuous_listening: true, auto_send: true });
+      } else {
+        expect(saveSttConfig).toHaveBeenCalledTimes(1);
+      }
+      expect(localStorage.getItem("kokoro_stt_continuous_listening")).toBe("true");
+    },
+  );
 
   it("STT backend save failure prevents localStorage pollution, baseline update, and event dispatch; Cancel restores baseline", async () => {
     const setItemSpy = vi.spyOn(Storage.prototype, "setItem");
@@ -1922,6 +2265,74 @@ describe("SettingsPanel persona lifecycle and isolation", () => {
       root.unmount();
     });
     container.remove();
+  });
+
+  describe("background settings with an unresolved image library", () => {
+    const key = "kokoro_bg_config";
+    const saved = () => JSON.parse(localStorage.getItem(key)!);
+    const close = () => act(async () => container.querySelector<HTMLButtonElement>('[data-onboarding-id="settings-close-button"]')!.click());
+    function BackgroundSettings({ open }: { open: boolean }) {
+      return createElement(SettingsPanel, {
+        isOpen: open, onClose: vi.fn(), activeTab: "bg",
+        backgroundControls: useBackgroundSlideshow(),
+        displayMode: "full", onDisplayModeChange: vi.fn(), customModelPath: null,
+        onCustomModelChange: vi.fn(), renderFps: 60, onRenderFpsChange: vi.fn(),
+        onActivateCharacter: vi.fn(), onCharacterRuntimeChange: vi.fn(),
+      });
+    }
+    const show = (open = true) => act(async () => root.render(createElement(BackgroundSettings, { open })));
+
+    beforeEach(() => {
+      localStorage.setItem(key, JSON.stringify({ mode: "slideshow", interval: 45 }));
+    });
+
+    it("saves blur without disabling slideshow after a failed read, but honors an explicit mode change", async () => {
+      const log = vi.spyOn(console, "error").mockImplementation(() => {});
+      vi.mocked(db.getAllImages).mockRejectedValueOnce(new Error("Image library unavailable"));
+      try {
+        await show();
+        expect(log).toHaveBeenCalledWith("Failed to load background images:", expect.any(Error));
+      } finally {
+        log.mockRestore();
+      }
+      const label = [...container.querySelectorAll("label")].find(el => el.textContent === "settings.background.blur.label");
+      await act(async () => (label!.nextElementSibling as HTMLButtonElement).click());
+      await saveSettings();
+      expect(saved()).toMatchObject({ mode: "slideshow", blur: true, interval: 45 });
+      await act(async () => botButton("settings.background.mode.static").click());
+      await saveSettings();
+      expect(saved()).toMatchObject({ mode: "static", blur: true });
+    });
+
+    it("does not persist a false empty baseline on cancel when images arrive after opening", async () => {
+      let finish!: (images: Awaited<ReturnType<typeof db.getAllImages>>) => void;
+      vi.mocked(db.getAllImages).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+      vi.stubGlobal("URL", class extends URL {
+        static createObjectURL = () => "blob:test";
+        static revokeObjectURL = vi.fn();
+      });
+      try {
+        await show();
+        await act(async () => finish([{ id: 1, blob: new Blob(["image"]), created: 1 }]));
+        expect(container.querySelector('img[src="blob:test"]')).not.toBeNull();
+        await close();
+        await show(false);
+        await show();
+        expect(saved().mode).toBe("slideshow");
+        expect(container.textContent).toContain("settings.background.slideshow.interval");
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+
+    it("still normalizes an explicit slideshow selection for a confirmed empty library", async () => {
+      vi.mocked(db.getAllImages).mockResolvedValueOnce([]);
+      await show();
+      await act(async () => botButton("settings.background.mode.slideshow").click());
+      await saveSettings();
+      expect(saved().mode).toBe("static");
+      expect(container.textContent).not.toContain("settings.background.slideshow.interval");
+    });
   });
 
   it("background image asset actions apply immediately while display preferences follow draft cancel isolation", async () => {

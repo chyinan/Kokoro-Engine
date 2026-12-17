@@ -12,7 +12,7 @@
  * HitAreas and when to fall back to geometry-based estimation.
  */
 import type { Live2DModel } from "pixi-live2d-display/cubism4";
-import * as PIXI from "pixi.js";
+import { Point } from "@pixi/math";
 
 // ── Body Region Types ─────────────────────────────
 
@@ -95,7 +95,7 @@ export function drawableHitTest(
     // Convert PIXI global coordinates → Cubism unit space.
     // toModelPosition returns canvas pixel coords; drawable vertices are in
     // unit space (pixels / PixelsPerUnit, centered at canvas origin).
-    const modelPos = model.toModelPosition(new PIXI.Point(globalX, globalY));
+    const modelPos = model.toModelPosition(new Point(globalX, globalY));
     const ci = (coreModel as any)._model?.canvasinfo;
     const ppu: number = ci?.PixelsPerUnit ?? 1;
     const originX: number = ci?.CanvasOriginX ?? 0;

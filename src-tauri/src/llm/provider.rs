@@ -193,10 +193,20 @@ pub trait LlmProvider: Send + Sync {
     fn id(&self) -> &str;
 }
 
+// The configured URL may be a base or a pasted request URL, even in saved profiles.
+fn normalize_openai_base_url(endpoint: &str) -> &str {
+    let trimmed = endpoint.trim().trim_end_matches('/');
+    trimmed
+        .strip_suffix("/chat/completions")
+        .or_else(|| trimmed.strip_suffix("/responses"))
+        .filter(|base| !base.ends_with('/')) // Preserve hosts like http://responses.
+        .unwrap_or(trimmed)
+}
+
 pub fn build_openai_client(api_key: String, base_url: Option<String>) -> Client<OpenAIConfig> {
     let mut config = OpenAIConfig::new().with_api_key(api_key);
     if let Some(base_url) = base_url {
-        config = config.with_api_base(base_url);
+        config = config.with_api_base(normalize_openai_base_url(&base_url));
     }
     Client::with_config(config)
 }
@@ -530,7 +540,7 @@ impl OpenAIProvider {
         Self {
             http_client: HttpClient::new(),
             api_key,
-            base_url: base_url.trim_end_matches('/').to_string(),
+            base_url: normalize_openai_base_url(&base_url).to_string(),
             model: model.unwrap_or_else(|| "gpt-3.5-turbo".to_string()),
             provider_id: "openai".to_string(),
         }
@@ -783,7 +793,47 @@ impl LlmProvider for OpenAIProvider {
 
 #[cfg(test)]
 mod tests {
-    use super::{driven_stream, SinkExt, StreamExt};
+    use super::{
+        driven_stream, normalize_openai_base_url, LlmProvider, OpenAIProvider, SinkExt, StreamExt,
+    };
+    use crate::llm::messages::user_text_message;
+    use serde_json::json;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    #[test]
+    fn keeps_custom_api_bases_and_single_label_hosts() {
+        assert_eq!(
+            normalize_openai_base_url("http://responses/"),
+            "http://responses"
+        );
+        assert_eq!(
+            normalize_openai_base_url(" https://proxy.test/custom/responses/ "),
+            "https://proxy.test/custom"
+        );
+    }
+
+    #[tokio::test]
+    async fn chat_accepts_api_bases_and_full_openai_endpoints() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/proxy/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "choices": [{"message": {"content": "OK"}}]
+            })))
+            .mount(&server)
+            .await;
+
+        for suffix in ["", "/chat/completions/", "/responses/"] {
+            let provider = OpenAIProvider::new(
+                "test-key".to_string(),
+                Some(format!("{}/proxy/v1{suffix}", server.uri())),
+                None,
+            );
+            let output = provider.chat(vec![user_text_message("hello")], None).await;
+            assert_eq!(output.unwrap(), "OK");
+        }
+    }
 
     #[tokio::test]
     async fn dropping_stream_drops_the_reader_synchronously() {

@@ -14,7 +14,7 @@ Webhook / LINE / Discord / QQ / Telegram ──┼─ ChatService::submit
                                                   └─ journal 与提交后工作
 ```
 
-`lib.rs` 在启动时通过 `desktop_chat::install_services` 组装聊天及平台适配器。桌面 IPC 从注册状态取得 `ChatService`，平台监听任务持有 `BotChatServices`，其中的聊天服务、运行状态及 Provider 服务共享应用实例。Webhook、LINE、Discord、QQ 和 Telegram 在各自入口完成授权、角色绑定和媒体转换，通过 `ChatPolicy::External` 提交到同一应用任务。平台根据已提交的回复组装网络返回或后续发送。AI 初始化失败时，已启用的平台仍可启动并完成入站授权；需要聊天时适配器按平台规则报告服务不可用。
+`app_startup.rs` 在启动时通过 `desktop_chat::install_services` 组装聊天及平台适配器。桌面 IPC 从注册状态取得 `ChatService`，平台监听任务持有 `BotChatServices`，其中的聊天服务、运行状态及 Provider 服务共享应用实例。Webhook、LINE、Discord、QQ 和 Telegram 在各自入口完成授权、角色绑定和媒体转换，通过 `ChatPolicy::External` 提交到同一应用任务。平台根据已提交的回复组装网络返回或后续发送。AI 初始化失败时，已启用的平台仍可启动并完成入站授权；需要聊天时适配器按平台规则报告服务不可用。
 
 `ChatRequest` 和 `StreamChatResponse` 定义在 `chat/application.rs`，与聊天提交和回合执行共用。`chat/runtime.rs` 定义 `ChatRuntimeState`、`ChatTurnSnapshot` 与桌面恢复用的 `ChatViewSnapshot`。`chat/events.rs` 定义 `ChatEvent` 及现有事件名的映射，IPC 请求与响应继续使用现有序列化字段。
 
@@ -22,7 +22,7 @@ Webhook / LINE / Discord / QQ / Telegram ──┼─ ChatService::submit
 | --- | --- |
 | 聊天通过 Tauri 状态查找与 `commands/tts.rs` 共用的 `TtsService`，并持桌面句柄调用语音输出 | `chat/application.rs` 接收同一 `TtsService`，`chat/runtime.rs` 把已捕获的语音快照交给它，播放事件经 `tts/desktop.rs` 发送。 |
 | 提示词构建调用全局 Live2D 选中模型配置，模型库的文件操作和重命名后的选中状态修改位于 `commands/live2d.rs` | `live2d.rs` 和 `live2d/library.rs` 的 `Live2dStore` 接收显式目录。回合读取绑定角色的 cue map，再交给 `ai/context.rs` 构建提示词。 |
-| QQ 和 Telegram 使用 `commands::bot` 的回复或音频转换函数 | `bot/mod.rs` 持有共享的 Bot 请求、媒体和传输逻辑。启动 IPC 负责注入服务。 |
+| QQ 和 Telegram 使用 `commands::bot` 的回复或音频转换函数 | `bot/mod.rs` 管理服务生命周期，`bot/{conversation,media,http}.rs` 处理会话、媒体和 HTTP 传输。 |
 | 聊天重生成测试调用 `commands::context::delete_last_messages_inner` | 测试与 IPC 降到 `ai/context/history.rs` 的尾部历史删除，使用同一份事务及窗口同步逻辑。 |
 | `ActionContext.app` 给内置工具提供 Tauri 状态查找和桌面操作 | `actions/registry.rs` 的 `ActionServices` 显式提供状态与能力，`desktop_chat.rs` 装配截图和通知出口。 |
 
@@ -47,9 +47,9 @@ Webhook / LINE / Discord / QQ / Telegram ──┼─ ChatService::submit
 
 ## 宿主边界
 
-- `lib.rs` 和 `desktop_chat.rs` 持有应用启停和 Tauri 状态装配。原生截图与通知通过桌面能力注册，`tts/desktop.rs` 管理窗口播放事件。
+- `lib.rs`、`app_startup.rs` 和 `desktop_chat.rs` 持有应用启停和 Tauri 状态装配。原生截图与通知通过桌面能力注册，`tts/desktop.rs` 管理窗口播放事件。
 - `vision/watcher.rs` 的自动采集启动和主动视觉通知使用宿主句柄。聊天和手动截图工具使用共享的视觉配置、已完成观察与 VLM 服务。
-- `desktop_heartbeat.rs` 管理主动聊天与定期任务触发。自动备份仍由它调用 `commands::auto_backup::check_and_run`。该宿主路径解析 Tauri 数据目录，检查备份间隔并调用现有导出和清理逻辑；备份实现仍在既有命令模块中。
+- `desktop_heartbeat.rs` 通过 `commands::auto_backup::check_and_run` 触发计划备份。手动和自动备份共用 `commands/backup/export.rs`，角色资源和统计信息取自同一份数据库快照。
 - `commands/live2d_protocol.rs` 使用 Tauri 资源路径和协议处理器为窗口提供 Live2D 文件。模型配置与库文件操作由 `Live2dStore` 负责。
 
 ## 验证
