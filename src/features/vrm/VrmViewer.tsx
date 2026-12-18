@@ -22,6 +22,7 @@ export default function VrmViewer(props: VrmViewerProps) {
   const view = useRef({ ...props, quality });
   const lighting = useRef<ReturnType<typeof createVrmLighting> | null>(null);
   const resize = useRef<(() => void) | null>(null);
+  const resizeDrawingBuffer = useRef<(() => void) | null>(null);
   const current = useCallback(() => performer.current, []);
   useAvatarPerformance(current, true);
 
@@ -29,8 +30,10 @@ export default function VrmViewer(props: VrmViewerProps) {
   useLayoutEffect(() => { view.current = { ...props, quality }; });
   useLayoutEffect(() => {
     resize.current?.();
-  }, [quality, props.idle, fixedSize?.width, fixedSize?.height, props.displayMode, props.scaleMultiplier,
+  }, [quality, fixedSize?.width, fixedSize?.height, props.displayMode, props.scaleMultiplier,
     props.enableHorizontalDrag, props.horizontalOffsetStorageKey, props.backgroundAlpha]);
+  // Idle changes the physical buffer, not logical framing or a live drag.
+  useLayoutEffect(() => { resizeDrawingBuffer.current?.(); }, [props.idle]);
   useLayoutEffect(() => {
     lighting.current?.configure(quality, props.backgroundLight ?? null);
   }, [quality, props.backgroundLight]);
@@ -51,6 +54,7 @@ export default function VrmViewer(props: VrmViewerProps) {
       observer?.disconnect();
       intersection?.disconnect();
       resize.current = null;
+      resizeDrawingBuffer.current = null;
       lighting.current?.dispose();
       lighting.current = null;
       performer.current?.dispose();
@@ -112,9 +116,16 @@ export default function VrmViewer(props: VrmViewerProps) {
         offset = fitted.offsetX;
         return fitted;
       };
+      const updateDrawingBuffer = () => {
+        if (signal.aborted || !renderer || !(width > 0 && height > 0)) return;
+        const scale = vrmPixelRatio(view.current.quality, width, height, window.devicePixelRatio, view.current.idle);
+        if (canvas.width !== Math.floor(width * scale) || canvas.height !== Math.floor(height * scale)) {
+          renderer.setDrawingBufferSize(width, height, scale);
+        }
+      };
       const updateSize = () => {
         if (signal.aborted || !renderer) return;
-        const { fixedSize, horizontalOffsetStorageKey, enableHorizontalDrag, backgroundAlpha, quality } = view.current;
+        const { fixedSize, horizontalOffsetStorageKey, enableHorizontalDrag, backgroundAlpha } = view.current;
         width = fixedSize?.width ?? container.clientWidth;
         height = fixedSize?.height ?? container.clientHeight;
         if (!(width > 0 && height > 0)) return;
@@ -122,10 +133,7 @@ export default function VrmViewer(props: VrmViewerProps) {
         const saved = horizontalOffsetStorageKey && enableHorizontalDrag
           ? Number(localStorage.getItem(horizontalOffsetStorageKey)) : 0;
         offset = Number.isFinite(saved) ? saved : 0;
-        const scale = vrmPixelRatio(quality, width, height, window.devicePixelRatio, view.current.idle);
-        if (canvas.width !== Math.floor(width * scale) || canvas.height !== Math.floor(height * scale)) {
-          renderer.setDrawingBufferSize(width, height, scale);
-        }
+        updateDrawingBuffer();
         renderer.setClearAlpha(backgroundAlpha ?? 0);
         const fitted = fit();
         if (!initialized) {
@@ -134,6 +142,7 @@ export default function VrmViewer(props: VrmViewerProps) {
         }
       };
       resize.current = updateSize;
+      resizeDrawingBuffer.current = updateDrawingBuffer;
       observer = new ResizeObserver(updateSize);
       observer.observe(container);
       updateSize();
