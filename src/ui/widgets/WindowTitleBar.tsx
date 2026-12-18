@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Maximize2, Minimize2, Minus, X } from "lucide-react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useTranslation } from "react-i18next";
@@ -122,6 +122,7 @@ export default function WindowTitleBar() {
   const { t } = useTranslation();
   const isMac = isMacLike();
   const [isMaximized, setIsMaximized] = useState(false);
+  const observation = useRef<{ request: number; retry?: number } | null>(null);
   const labels = {
     group: t("common.window_controls.group"),
     close: t("common.window_controls.close"),
@@ -135,49 +136,53 @@ export default function WindowTitleBar() {
   };
 
   const syncMaximized = useCallback(async () => {
+    const active = observation.current;
+    if (!active) return;
+    const request = ++active.request;
     try {
       const maximized = await getCurrentWindow().isMaximized();
-      setIsMaximized(maximized);
+      if (observation.current === active && request === active.request) {
+        setIsMaximized(maximized);
+      }
     } catch (error) {
       console.error(error);
     }
   }, []);
 
   const toggleMaximize = useCallback(async () => {
+    const active = observation.current;
+    if (!active) return;
     try {
-      const appWindow = getCurrentWindow();
-      await appWindow.toggleMaximize();
-      const maximized = await appWindow.isMaximized();
-      setIsMaximized(maximized);
-      window.setTimeout(() => void syncMaximized(), 100);
+      await getCurrentWindow().toggleMaximize();
+      if (observation.current !== active) return;
+      await syncMaximized();
+      if (observation.current !== active) return;
+      window.clearTimeout(active.retry);
+      active.retry = window.setTimeout(() => void syncMaximized(), 100);
     } catch (error) {
       console.error(error);
     }
   }, [syncMaximized]);
 
   useEffect(() => {
-    let disposed = false;
+    const active: NonNullable<typeof observation.current> = { request: 0 };
+    observation.current = active;
     const appWindow = getCurrentWindow();
-    const sync = async () => {
-      try {
-        const maximized = await appWindow.isMaximized();
-        if (!disposed) setIsMaximized(maximized);
-      } catch (error) {
-        console.error(error);
-      }
+    const handleResize = () => {
+      if (observation.current === active) void syncMaximized();
     };
-    const handleResize = () => void sync();
     const unlistenResized = appWindow.onResized(handleResize);
 
-    void sync();
+    void syncMaximized();
     window.addEventListener("resize", handleResize);
 
     return () => {
-      disposed = true;
+      observation.current = null;
+      window.clearTimeout(active.retry);
       window.removeEventListener("resize", handleResize);
       void unlistenResized.then((unlisten) => unlisten()).catch(console.error);
     };
-  }, []);
+  }, [syncMaximized]);
 
   return (
     <>
