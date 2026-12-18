@@ -1337,6 +1337,7 @@
             "delete": "Delete conversation",
             "rename": "Rename",
             "rename_failed": "Couldn't rename this conversation. Try saving again.",
+            "pin_failed": "Couldn't change this conversation’s pin status. Try again.",
             "loading": "Loading chat history…",
             "loadFailed": "Could not load chat history.",
             "empty": "No conversations yet",
