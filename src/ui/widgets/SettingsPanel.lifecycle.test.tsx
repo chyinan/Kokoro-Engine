@@ -1218,6 +1218,124 @@ describe("SettingsPanel persona lifecycle and isolation", () => {
     return { render, commit, choose, trigger, writeRuntime };
   }
 
+  async function openRolePlaybackSettings() {
+    const writeRuntime = vi.fn(async () => undefined);
+    const close = vi.fn();
+    const props = {
+      isOpen: true, onClose: close, activeTab: "tts" as const,
+      characters: [char1, char2], backgroundControls: { ...dummyBackgroundControls(), config: DEFAULT_BACKGROUND_CONFIG },
+      displayMode: "full" as const, onDisplayModeChange: vi.fn(), customModelPath: null,
+      onCustomModelChange: vi.fn(), renderFps: 60, onRenderFpsChange: vi.fn(),
+      onActivateCharacter: vi.fn(), onCharacterRuntimeChange: writeRuntime,
+    };
+    const render = (activeCharacterId: string, isOpen = true) =>
+      act(async () => root.render(createElement(SettingsPanel, { ...props, isOpen, activeCharacterId })));
+    const storePlayback = (speed: string, pitch = "1") => {
+      localStorage.setItem(APP_SETTING_KEYS.ttsProvider, "browser");
+      localStorage.setItem(APP_SETTING_KEYS.ttsSpeed, speed);
+      localStorage.setItem(APP_SETTING_KEYS.ttsPitch, pitch);
+    };
+    const commit = (characterId: string, speed: string, pitch?: string) => act(async () => {
+      storePlayback(speed, pitch);
+      const committed = { runtime: { character_id: characterId, response_language: "English" } };
+      localStorage.setItem(APP_SETTING_KEYS.characterRuntimeCache, JSON.stringify(committed));
+      window.dispatchEvent(new CustomEvent("kokoro-character-runtime-changed", { detail: committed }));
+    });
+    const slider = () => Array.from(container.querySelectorAll("label"))
+      .find(label => label.textContent === "settings.tts.active_settings.speed")!
+      .parentElement!.querySelector<HTMLInputElement>('input[type="range"]')!;
+    const chooseSpeed = async (value: string) => act(async () => {
+      const input = slider();
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+
+    storePlayback("1");
+    await render(char1.id);
+    return { render, commit, slider, chooseSpeed, writeRuntime, close };
+  }
+
+  it("does not save failed role A playback as role B before the runtime commit", async () => {
+    const { render, chooseSpeed, slider, writeRuntime } = await openRolePlaybackSettings();
+    await chooseSpeed("1.4");
+    writeRuntime.mockRejectedValueOnce(new Error("temporarily cannot save playback"));
+    await saveSettings();
+    expect(writeRuntime).toHaveBeenCalledExactlyOnceWith({ tts: expect.objectContaining({ speed: 1.4 }) });
+    expect(slider().value).toBe("1.4");
+    expect(container.textContent).toContain("temporarily cannot save playback");
+
+    await render(char2.id);
+    await saveSettings();
+    expect(writeRuntime).toHaveBeenCalledOnce();
+  });
+
+  it("does not save untouched role B playback after its runtime commit", async () => {
+    const { render, commit, slider, writeRuntime } = await openRolePlaybackSettings();
+    await render(char2.id);
+    await commit(char2.id, "1.7");
+    expect(slider().value).toBe("1.7");
+    await saveSettings();
+    expect(writeRuntime).not.toHaveBeenCalled();
+  });
+
+  it("saves a role B playback edit even when it equals role A's original value", async () => {
+    const { render, commit, chooseSpeed, writeRuntime } = await openRolePlaybackSettings();
+    await render(char2.id);
+    await commit(char2.id, "1.7");
+    await chooseSpeed("1");
+    await saveSettings();
+    expect(writeRuntime).toHaveBeenCalledExactlyOnceWith({ tts: expect.objectContaining({ speed: 1 }) });
+  });
+
+  it("preserves dirty playback through a same-role refresh without reverting untouched fields", async () => {
+    const { commit, chooseSpeed, slider, writeRuntime } = await openRolePlaybackSettings();
+    await chooseSpeed("1.4");
+    await commit(char1.id, "1", "1.2");
+    expect(slider().value).toBe("1.4");
+    await saveSettings();
+    expect(writeRuntime).toHaveBeenCalledExactlyOnceWith({ tts: expect.objectContaining({ speed: 1.4, pitch: 1.2 }) });
+  });
+
+  it("cancels unsaved playback back to the newly committed role's values", async () => {
+    const { render, commit, chooseSpeed, slider, writeRuntime, close } = await openRolePlaybackSettings();
+    await render(char2.id);
+    await commit(char2.id, "1.7");
+    await chooseSpeed("1.2");
+    await act(async () => container.querySelector<HTMLButtonElement>('[data-onboarding-id="settings-cancel-button"]')!.click());
+    expect(close).toHaveBeenCalledOnce();
+    expect(slider().value).toBe("1.7");
+    expect(writeRuntime).not.toHaveBeenCalled();
+  });
+
+  it("retains a same-role failed playback draft for a successful retry", async () => {
+    const { chooseSpeed, slider, writeRuntime } = await openRolePlaybackSettings();
+    await chooseSpeed("1.3");
+    writeRuntime.mockRejectedValueOnce(new Error("temporarily cannot save playback"));
+    await saveSettings();
+    expect(slider().value).toBe("1.3");
+    await saveSettings();
+    expect(writeRuntime).toHaveBeenCalledTimes(2);
+    expect(writeRuntime).toHaveBeenLastCalledWith({ tts: expect.objectContaining({ speed: 1.3 }) });
+    await saveSettings();
+    expect(writeRuntime).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not assign the previous runtime to role B playback when Settings reopens before its commit", async () => {
+    const { render, commit, chooseSpeed, slider, writeRuntime } = await openRolePlaybackSettings();
+    await commit(char1.id, "1");
+    await render(char1.id, false);
+    await render(char2.id);
+    await chooseSpeed("1.4");
+    await saveSettings();
+    expect(writeRuntime).not.toHaveBeenCalled();
+
+    await commit(char2.id, "1.7");
+    expect(slider().value).toBe("1.7");
+    await chooseSpeed("1.4");
+    await saveSettings();
+    expect(writeRuntime).toHaveBeenCalledExactlyOnceWith({ tts: expect.objectContaining({ speed: 1.4 }) });
+  });
+
   it("never saves the previous character's response-language draft into a switching or switched character", async () => {
     const { render, commit, choose, trigger, writeRuntime } = await openResponseLanguageSettings();
     await choose("日本語 (Japanese)");

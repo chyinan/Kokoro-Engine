@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { APP_SETTING_KEYS } from "@/lib/app-settings";
 import { act, useRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -82,4 +83,28 @@ it("advances the footer baseline after an API tab save and can save the original
     providers.apiProps.onConfigChange(llm);
     await providers.saveLlm();
     expect(saveLlmConfig).toHaveBeenCalledExactlyOnceWith(llm);
+});
+
+function RoleSpeechPanel({ id }: { id: string }) {
+    speech = useSpeechSettingsDraft(true, useRef(1), stt, id);
+    return null;
+}
+
+it("saves a global provider edit during a role switch without grafting the old role's playback voice", async () => {
+    localStorage.setItem(APP_SETTING_KEYS.ttsProvider, "edge");
+    localStorage.setItem(APP_SETTING_KEYS.ttsVoice, "role-a-current-voice");
+    const baseline: TtsSystemConfig = {
+        ...tts,
+        providers: [{ id: "edge", enabled: true, provider_type: "edge_tts", default_voice: "global-voice", extra: {} }],
+    };
+    vi.mocked(getTtsConfig).mockResolvedValueOnce(baseline);
+    await act(async () => root.render(<RoleSpeechPanel id="role-a" />));
+    const edited = { ...baseline, queue: { max_concurrent: 3 } };
+    await act(async () => {
+        speech.ttsProps.onTtsVoiceChange("unsaved-role-a-voice");
+        speech.ttsProps.onTtsConfigChange(edited);
+    });
+    await act(async () => root.render(<RoleSpeechPanel id="role-b" />));
+    await act(async () => speech.saveTts(speech.captureRead()));
+    expect(saveTtsConfig).toHaveBeenCalledExactlyOnceWith(edited);
 });

@@ -1,17 +1,18 @@
 // pattern: Imperative Shell
 
-import { useEffect, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import {
     APP_SETTING_KEYS,
     dispatchRuntimeSettingsChanged,
     readBooleanSetting,
+    readJsonSetting,
     readStringSetting,
     writeBooleanSetting,
     writeStringSetting,
 } from "@/lib/app-settings";
 import {
     getSttConfig, getTtsConfig, listTtsProviders, listTtsVoices, saveSttConfig, saveTtsConfig,
-    type ProviderStatus, type SttConfig, type TtsSystemConfig, type VoiceProfile,
+    type CommittedCharacterRuntime, type ProviderStatus, type SttConfig, type TtsSystemConfig, type VoiceProfile,
 } from "@/lib/kokoro-bridge";
 import type { CharacterRuntimeOverrides } from "@/features/characters/character-runtime-overrides";
 import { isSttConfigDirty, isTtsConfigDirty, isTtsParamsDirty, type TtsParamSnapshot } from "../settings-dirty-check";
@@ -20,7 +21,7 @@ import { normalizeTtsVoice } from "./tts-voice";
 
 // A provider refresh can finish while the user edits the preloaded draft.
 // Keep those edits, taking untouched fields from the newly committed snapshot.
-function retainEdits<T extends SttConfig | TtsSystemConfig>(
+function retainEdits<T extends SttConfig | TtsSystemConfig | TtsParamSnapshot>(
     previous: T | null, current: T | null, saved: T,
 ): T {
     if (!current || !previous || previous === current) return saved;
@@ -42,15 +43,30 @@ function readPlayback(): TtsParamSnapshot {
     };
 }
 
+function readPlaybackDraft(activeCharacterId?: string) {
+    // The active selection can update before the new role's runtime commits.
+    const committed = readJsonSetting<CommittedCharacterRuntime | null>(APP_SETTING_KEYS.characterRuntimeCache, null);
+    const baseline = readPlayback();
+    return { characterId: committed?.runtime?.character_id ?? activeCharacterId, baseline, value: baseline };
+}
+
 // Global provider configuration saves independently of the current character's
 // playback parameters, which are committed through the panel's runtime update.
 export function useSpeechSettingsDraft(
     isOpen: boolean,
     openRevisionRef: RefObject<number>,
     initialSttConfig?: SttConfig,
+    activeCharacterId?: string,
 ) {
-    const [playback, setPlayback] = useState(readPlayback);
-    const baselinePlayback = useRef(playback);
+    const [playbackDraft, setPlaybackDraft] = useState(() => readPlaybackDraft(activeCharacterId));
+    const { value: playback } = playbackDraft;
+    const ownsPlayback = playbackDraft.characterId === activeCharacterId;
+    const setPlayback = useCallback((update: (current: TtsParamSnapshot) => TtsParamSnapshot) => {
+        setPlaybackDraft(current => current.characterId === activeCharacterId
+            ? { ...current, value: update(current.value) }
+            : current
+        );
+    }, [activeCharacterId]);
     const [voiceInterrupt, setVoiceInterrupt] = useState(() =>
         readBooleanSetting(APP_SETTING_KEYS.voiceInterrupt, false)
     );
@@ -102,15 +118,24 @@ export function useSpeechSettingsDraft(
         if (!isOpen) return;
         setLocalTtsConfig(baselineTtsConfigRef.current);
         setLocalSttConfig(baselineSttConfigRef.current);
-        baselinePlayback.current = readPlayback();
-        setPlayback(baselinePlayback.current);
+        setPlaybackDraft(readPlaybackDraft(activeCharacterId));
         baselineVoiceInterruptRef.current = readBooleanSetting(APP_SETTING_KEYS.voiceInterrupt, false);
         setVoiceInterrupt(baselineVoiceInterruptRef.current);
         void refresh();
     }, [isOpen]);
 
     useEffect(() => {
-        const sync = () => setPlayback(readPlayback());
+        const sync = (event: Event) => {
+            const characterId = (event as CustomEvent<CommittedCharacterRuntime>).detail?.runtime?.character_id;
+            if (!characterId) return;
+            const baseline = readPlayback();
+            setPlaybackDraft(current => ({
+                characterId, baseline,
+                value: current.characterId === characterId
+                    ? retainEdits(current.baseline, current.value, baseline)
+                    : baseline,
+            }));
+        };
         window.addEventListener("kokoro-character-runtime-changed", sync);
         return () => window.removeEventListener("kokoro-character-runtime-changed", sync);
     }, []);
@@ -121,10 +146,10 @@ export function useSpeechSettingsDraft(
             const voice = normalizeTtsVoice(current.providerId, current.voice, ttsVoices, localTtsConfig);
             return current.voice === voice ? current : { ...current, voice };
         });
-    }, [playback.providerId, ttsVoices, localTtsConfig]);
+    }, [playback.providerId, ttsVoices, localTtsConfig, setPlayback]);
 
     const reset = () => {
-        setPlayback(baselinePlayback.current);
+        setPlaybackDraft(current => ({ ...current, value: current.baseline }));
         setLocalTtsConfig(baselineTtsConfigRef.current);
         setLocalSttConfig(baselineSttConfigRef.current);
         setVoiceInterrupt(baselineVoiceInterruptRef.current);
@@ -171,7 +196,7 @@ export function useSpeechSettingsDraft(
         const config = {
             ...localTtsConfig,
             providers: localTtsConfig.providers.map(provider => {
-                if (provider.id !== playback.providerId ||
+                if (!ownsPlayback || provider.id !== playback.providerId ||
                     !["openai", "openai_realtime", "edge_tts"].includes(provider.provider_type)) {
                     return provider;
                 }
@@ -190,7 +215,7 @@ export function useSpeechSettingsDraft(
     };
 
     const runtimeChange = (): CharacterRuntimeOverrides["tts"] => {
-        if (!isTtsParamsDirty(baselinePlayback.current, playback)) return;
+        if (!ownsPlayback || !isTtsParamsDirty(playbackDraft.baseline, playback)) return;
         const provider = localTtsConfig?.providers?.find(item => item.id === playback.providerId);
         return {
             enabled: playback.enabled,
@@ -202,7 +227,10 @@ export function useSpeechSettingsDraft(
         };
     };
 
-    const commitPlayback = () => { baselinePlayback.current = playback; };
+    const commitPlayback = () => setPlaybackDraft(current => current.characterId === activeCharacterId
+        ? { ...current, baseline: playback }
+        : current
+    );
     const ttsProps: TtsTabProps = {
         ttsConfig: localTtsConfig,
         onTtsConfigChange: setLocalTtsConfig,

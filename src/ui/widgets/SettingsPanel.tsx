@@ -310,7 +310,7 @@ export default function SettingsPanel(props: SettingsPanelProps) {
     }, [isOpen, activeCharacterId]);
 
     const providers = useProviderSettingsDraft(props);
-    const speech = useSpeechSettingsDraft(isOpen, openRevisionRef, sttConfigProp);
+    const speech = useSpeechSettingsDraft(isOpen, openRevisionRef, sttConfigProp, activeCharacterId);
     const bot = useBotSettingsDraft(isOpen, openRevisionRef, writeRevisionRef, setSaveError);
 
     useEffect(() => {
