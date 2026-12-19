@@ -1394,6 +1394,7 @@
             "delete": "删除对话",
             "rename": "重命名",
             "rename_failed": "无法重命名此会话，请重试保存。",
+            "pin_failed": "无法更改此对话的置顶状态，请重试。",
             "loading": "正在加载对话记录…",
             "loadFailed": "加载对话记录失败。",
             "empty": "暂无对话记录",

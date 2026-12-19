@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { AnimatePresence, motion } from "framer-motion";
 import {
@@ -83,17 +83,22 @@ export function SettingsDialog({
             .join(" ").toLowerCase().includes(term);
     };
     const navigate = (id: SettingsTabId, focusHeading = false) => {
-        focusNextPage.current = focusHeading && id !== activeTab;
+        focusNextPage.current = Boolean(term) || (focusHeading && id !== activeTab);
         setQuery("");
         onTabChange(id);
-        if (focusHeading && id === activeTab) pageHeading.current?.focus({ preventScroll: true });
+        if (!term && focusHeading && id === activeTab) pageHeading.current?.focus({ preventScroll: true });
     };
 
-    useEffect(() => {
-        if (!isOpen || !focusNextPage.current) return;
-        focusNextPage.current = false;
-        pageHeading.current?.focus({ preventScroll: true });
-    }, [activeTab, isOpen]);
+    // Selected search results can disappear when the paired sidebar entry returns.
+    // Move focus after the new heading has rendered, rather than blurring to the page.
+    useLayoutEffect(() => {
+        if (!isOpen) {
+            focusNextPage.current = false;
+        } else if (!term && focusNextPage.current) {
+            focusNextPage.current = false;
+            pageHeading.current?.focus({ preventScroll: true });
+        }
+    }, [isOpen, term, activeTab]);
 
     useEffect(() => {
         if (!isOpen) return;
@@ -129,7 +134,10 @@ export function SettingsDialog({
                 if (query || document.activeElement === search.current) {
                     event.preventDefault();
                     setQuery("");
-                    search.current?.blur();
+                    const focused = document.activeElement;
+                    if (focused === search.current || nav.current?.contains(focused)) {
+                        pageHeading.current?.focus();
+                    }
                 } else onCancel();
             }
         };
@@ -152,7 +160,7 @@ export function SettingsDialog({
             <button key={id} type="button" title={title} aria-current={selected ? "page" : undefined}
                 data-settings-group-tab={getSettingsGroupForTab(id)} data-settings-tab={id}
                 data-onboarding-id={id === "api" || id === "persona" ? `settings-tab-${id}` : undefined}
-                className="settings-nav-item" onClick={event => navigate(id, event.detail === 0)}>
+                className="settings-nav-item" onClick={() => navigate(id)}>
                 <Icon size={17} strokeWidth={1.7} /><span>{title}</span>
                 {id === "about" && !term && <small>v{version}</small>}
             </button>

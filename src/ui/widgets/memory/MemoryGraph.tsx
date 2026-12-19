@@ -121,7 +121,7 @@ export function MemoryGraph({ memories, onSelectKeyword }: MemoryGraphProps) {
     const canvasRef = useRef<HTMLCanvasElement>(null);
     const containerRef = useRef<HTMLDivElement>(null);
     const pointerRef = useRef<Point | null>(null);
-    const hitTestRef = useRef<(() => string | null) | null>(null);
+    const hitTestRef = useRef<((pointer: Point | null, keepHover: boolean) => string | null) | null>(null);
     const hoveredNodeIdRef = useRef<string | null>(null);
     const drawRef = useRef<(() => void) | null>(null);
     const [canvasSize, setCanvasSize] = useState({ width: 600, height: 400 });
@@ -255,11 +255,10 @@ export function MemoryGraph({ memories, onSelectKeyword }: MemoryGraphProps) {
         pointerRef.current = null;
         hoveredNodeIdRef.current = null;
         canvas.style.cursor = "default";
-        const hitTest = () => {
-            const pointer = pointerRef.current;
+        const hitTest = (pointer: Point | null, keepHover: boolean) => {
             if (!pointer) return null;
             const distance = (node: Node) => (node.x - pointer.x) ** 2 + (node.y - pointer.y) ** 2;
-            const previous = byId.get(hoveredNodeIdRef.current ?? "");
+            const previous = keepHover ? byId.get(hoveredNodeIdRef.current ?? "") : undefined;
             // Hold a small margin while nodes pass one another, then use the nearest actual node.
             if (previous && distance(previous) < (previous.radius + 7) ** 2) return previous.id;
             let closest: Node | undefined;
@@ -410,7 +409,7 @@ export function MemoryGraph({ memories, onSelectKeyword }: MemoryGraphProps) {
                 }
             });
 
-            const hovered = hitTest();
+            const hovered = hitTest(pointerRef.current, true);
             if (hovered !== hoveredNodeIdRef.current) {
                 hoveredNodeIdRef.current = hovered;
                 canvas.style.cursor = hovered ? "pointer" : "default";
@@ -440,19 +439,26 @@ export function MemoryGraph({ memories, onSelectKeyword }: MemoryGraphProps) {
         drawRef.current?.();
     };
 
-    const handleMouseMove = (e: ReactMouseEvent) => {
-        const canvas = canvasRef.current;
-        if (!canvas) return;
+    const canvasPoint = (e: ReactMouseEvent<HTMLCanvasElement>): Point | null => {
+        const canvas = e.currentTarget;
         const rect = canvas.getBoundingClientRect();
-        pointerRef.current = {
-            x: (e.clientX - rect.left) * (rect.width ? canvas.width / rect.width : 1),
-            y: (e.clientY - rect.top) * (rect.height ? canvas.height / rect.height : 1),
+        if (rect.width <= 0 || rect.height <= 0) return null;
+        // Simulation positions are in canvas pixels, not CSS display pixels.
+        return {
+            x: (e.clientX - rect.left) * canvas.width / rect.width,
+            y: (e.clientY - rect.top) * canvas.height / rect.height,
         };
-        setHover(hitTestRef.current?.() ?? null);
     };
 
-    const handleClick = () => {
-        if (hoveredNodeIdRef.current) onSelectKeyword?.(hoveredNodeIdRef.current);
+    const handleMouseMove = (e: ReactMouseEvent<HTMLCanvasElement>) => {
+        pointerRef.current = canvasPoint(e);
+        setHover(hitTestRef.current?.(pointerRef.current, true) ?? null);
+    };
+
+    const handleClick = (e: ReactMouseEvent<HTMLCanvasElement>) => {
+        // Clicks must not reuse an old hover or its margin while the nodes move.
+        const id = hitTestRef.current?.(canvasPoint(e), false);
+        if (id) onSelectKeyword?.(id);
     };
 
     return (

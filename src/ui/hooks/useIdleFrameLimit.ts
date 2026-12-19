@@ -42,11 +42,12 @@ export function useIdleFrameLimit(configured: number) {
       timer = window.setTimeout(check, idleDelay);
     };
     const events = ["pointermove", "pointerdown", "keydown", "wheel", "focus"] as const;
-    for (const event of events) window.addEventListener(event, wake, { passive: true });
+    // Avatar positioning consumes its drag events, but the motion still counts as activity.
+    for (const event of events) window.addEventListener(event, wake, { capture: event === "pointermove", passive: true });
     wake();
     return () => {
       window.clearTimeout(timer);
-      for (const event of events) window.removeEventListener(event, wake);
+      for (const event of events) window.removeEventListener(event, wake, event === "pointermove");
     };
   }, [configured, speaking]);
   return idle && !speaking && configured > idleFps ? idleFps : configured;

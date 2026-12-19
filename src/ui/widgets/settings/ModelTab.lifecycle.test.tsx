@@ -7,6 +7,8 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { deferred } from "@/lib/chat/__tests__/harness";
 import { save as pickExportPath } from "@tauri-apps/plugin-dialog";
 import * as bridge from "@/lib/kokoro-bridge";
+import * as vrm from "@/lib/vrm";
+import { DEFAULT_VRM_MODEL_ID } from "@/lib/generated/ipc";
 import ModelTab from "./ModelTab";
 import { previewArt } from "@/features/avatar/preview-art";
 import type { AvatarDisplayMode } from "@/features/avatar/AvatarStage";
@@ -473,4 +475,88 @@ it("restores a previously hidden Hiyori entry through the model library", async 
   await click("settings.model.list.default");
   await click("settings.model.preview.select");
   expect(container.querySelector(".model-art img")?.getAttribute("src")).toBe(previewArt.live?.full);
+});
+
+it.skipIf(!import.meta.env.KOKORO_HAS_HIYORI && !import.meta.env.KOKORO_HAS_DEFAULT_VRM)("moves keyboard focus into the model library opened from the preview", async () => {
+  await render(false);
+  const openLibrary = button("settings.model.preview.library");
+  await act(async () => {
+    openLibrary.focus();
+    openLibrary.click();
+  });
+  expect(openLibrary.isConnected).toBe(false);
+  const back = button("settings.model.preview.select");
+  expect(document.activeElement === back, "library Back should receive focus").toBe(true);
+});
+
+it.skipIf(!import.meta.env.KOKORO_HAS_HIYORI && !import.meta.env.KOKORO_HAS_DEFAULT_VRM)("restores keyboard focus to the preview's library button after Back", async () => {
+  await render();
+  const back = button("settings.model.preview.select");
+  await act(async () => {
+    back.focus();
+    back.click();
+  });
+  expect(container.querySelector(".model-library")?.hasAttribute("hidden")).toBe(true);
+  expect(document.activeElement === button("settings.model.preview.library"), "preview's library button should recover focus").toBe(true);
+});
+
+it.skipIf(!import.meta.env.KOKORO_HAS_DEFAULT_VRM)("keeps framing synchronized when expanding and closing the bundled model preview", async () => {
+  function ExpandedPreviewHarness() {
+    const [mode, setMode] = useState<AvatarDisplayMode>("full");
+    return <ModelTab displayMode={mode} onDisplayModeChange={setMode} customModelPath={null}
+      onCustomModelPathChange={vi.fn()} vrmModel={DEFAULT_VRM_MODEL_ID} onVrmModelChange={vi.fn()}
+      renderFps={60} onRenderFpsChange={vi.fn()} />;
+  }
+  await act(async () => root.render(<ExpandedPreviewHarness />));
+  const dialog = container.querySelector<HTMLDialogElement>("dialog.model-zoom")!;
+  const showModal = vi.fn(() => dialog.setAttribute("open", ""));
+  const close = vi.fn(() => dialog.removeAttribute("open"));
+  Object.defineProperties(dialog, { showModal: { value: showModal }, close: { value: close } });
+  const expand = container.querySelector<HTMLButtonElement>('[aria-label="settings.model.preview.expand"]')!;
+  await act(async () => expand.click());
+  expect(showModal).toHaveBeenCalledOnce();
+  expect(dialog.hasAttribute("open")).toBe(true);
+  await act(async () => {
+    Array.from(dialog.querySelectorAll("button"))
+      .find(element => element.textContent === "settings.model.preview.upper_thigh")!.click();
+  });
+  expect(dialog.querySelector(".model-art img")?.getAttribute("src")).toBe(previewArt.vrm?.hero);
+  const inline = expand.closest(".model-stage")!;
+  expect(inline.querySelector(".model-art img")?.getAttribute("src")).toBe(previewArt.vrm?.hero);
+  await act(async () => dialog.querySelector<HTMLButtonElement>('[aria-label="settings.model.preview.collapse"]')!.click());
+  expect(close).toHaveBeenCalledOnce();
+  expect(dialog.hasAttribute("open")).toBe(false);
+  expect(inline.querySelector(".model-art img")?.getAttribute("src")).toBe(previewArt.vrm?.hero);
+});
+
+it("does not steal keyboard focus just by mounting the model tab", async () => {
+  const prior = document.createElement("input");
+  container.before(prior);
+  try {
+    prior.focus();
+    await render(false);
+    expect(document.activeElement === prior).toBe(true);
+  } finally {
+    prior.remove();
+  }
+});
+
+it.skipIf(import.meta.env.KOKORO_HAS_HIYORI || import.meta.env.KOKORO_HAS_DEFAULT_VRM)(
+  "starts in the library without bundled assets and moves focus only on explicit navigation", async () => {
+    function CustomVrmHarness() {
+      const [id, setId] = useState<string | null>(null);
+      return <ModelTab displayMode="full" onDisplayModeChange={vi.fn()} customModelPath={null}
+        onCustomModelPathChange={vi.fn()} vrmModel={id} onVrmModelChange={setId}
+        renderFps={60} onRenderFpsChange={vi.fn()} />;
+    }
+    vi.spyOn(vrm, "listVrmModels").mockResolvedValue([]);
+    await act(async () => root.render(<CustomVrmHarness />));
+    expect(container.querySelector(".model-library")?.hasAttribute("hidden")).toBe(false);
+    const back = button("settings.model.preview.select");
+    expect(document.activeElement !== back).toBe(true);
+    await act(async () => { back.focus(); back.click(); });
+    expect(document.activeElement === button("settings.model.preview.library")).toBe(true);
+    const format = container.querySelector<HTMLButtonElement>('.model-card[data-format="vrm"] button')!;
+    await act(async () => { format.focus(); format.click(); });
+    expect(document.activeElement === button("settings.model.preview.select")).toBe(true);
 });

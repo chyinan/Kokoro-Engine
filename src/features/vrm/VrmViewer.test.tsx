@@ -13,6 +13,7 @@ import { CENTER_AVATAR, HOME_AVATAR_POSITION } from "../avatar/avatar-position";
 import { VRMUtils, type VRM } from "@pixiv/three-vrm";
 import { interactionService } from "@/core/services/interaction-service";
 import VrmViewer from "./VrmViewer";
+import { useIdleFrameLimit } from "@/ui/hooks/useIdleFrameLimit";
 import { APP_SETTING_KEYS } from "@/lib/app-settings";
 import { readVrmQuality, saveVrmQuality, vrmFrameLimit, vrmPixelRatio } from "./vrm-quality";
 
@@ -32,6 +33,9 @@ vi.mock("three", async original => ({
     dispose = gpu.dispose;
     forceContextLoss = gpu.release;
   },
+}));
+vi.mock("@/core/services", () => ({
+  audioPlayer: { isPlaying: false, onPlayStateChange: () => () => {} },
 }));
 vi.mock("@/lib/vrm", () => ({ vrmModelUrl: (id: string) => `/vrm/${id}` }));
 vi.mock("../avatar/useAvatarPerformance", () => ({ useAvatarPerformance: vi.fn() }));
@@ -478,4 +482,54 @@ it("releases the renderer after a WebGL error and ignores later frames", async (
   expect(gpu.release).toHaveBeenCalledOnce();
   expect(avatar.disposed).toHaveBeenCalledOnce();
   expect(host.querySelector("canvas")).toBeNull();
+});
+
+it("changes idle frame and pixel limits without recentering an in-progress home avatar drag", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  try {
+    vi.stubGlobal("devicePixelRatio", 1.5);
+    vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(600);
+    vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(400);
+    const parse = vi.spyOn(GLTFLoader.prototype, "parseAsync").mockResolvedValue(model().gltf);
+    function Home() {
+      const maxFps = useIdleFrameLimit(60);
+      return (
+        <VrmViewer modelId="home" maxFps={maxFps} idle={maxFps < 60}
+            onLoadError={failed} enableHorizontalDrag horizontalOffsetStorageKey="home-offset"
+            enableVerticalDrag verticalOffsetStorageKey="home-offset-y" />
+      );
+    }
+    await act(async () => root.render(<Home />));
+    frame(0);
+    const camera = gpu.draw.mock.calls[0][1];
+    const stage = host.firstElementChild as HTMLDivElement;
+    vi.spyOn(stage, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 600, 400));
+    stage.setPointerCapture = vi.fn();
+      const pointer = (type: string, x: number, y: number) => stage.dispatchEvent(Object.assign(
+        new MouseEvent(type, { button: 2, clientX: x, clientY: y, bubbles: true }), { pointerId: 1 },
+    ));
+
+      await act(async () => { pointer("pointerdown", 300, 200); pointer("pointermove", 370, 240); });
+      expect(stage.style.cursor).toBe("grabbing");
+      const dragged = camera.position.clone();
+      expect(dragged.x).toBeLessThan(0);
+      expect(dragged.y).toBeGreaterThan(0);
+    expect(localStorage.getItem("home-offset")).toBeNull();
+      expect(localStorage.getItem("home-offset-y")).toBeNull();
+
+    await act(async () => vi.advanceTimersByTime(20_000));
+    expect(gpu.setSize).toHaveBeenLastCalledWith(600, 400, 1);
+      expect(camera.position).toEqual(dragged);
+
+      await act(async () => { pointer("pointermove", 380, 250); });
+    expect(gpu.setSize).toHaveBeenLastCalledWith(600, 400, 1.5);
+      expect(camera.position.x).toBeLessThan(dragged.x);
+      expect(camera.position.y).toBeGreaterThan(dragged.y);
+      await act(async () => { pointer("pointerup", 380, 250); });
+    expect(localStorage.getItem("home-offset")).toBe("80");
+      expect(localStorage.getItem("home-offset-y")).toBe("50");
+    expect(parse).toHaveBeenCalledOnce();
+  } finally {
+    vi.useRealTimers();
+  }
 });

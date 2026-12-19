@@ -5,10 +5,11 @@ import { createEventSubscriptions } from "@/lib/event-subscriptions";
 import { events } from "@/lib/generated/ipc";
 import type { ChatViewSnapshot } from "@/lib/kokoro-bridge";
 import { useVoiceInput, VoiceState, useWakeWord } from "../../hooks";
-import { combineDraftWithTranscription, saveCharacterDraft } from "./chat-draft-layout";
+import { combineDraftWithTranscription, loadSavedCharacterDraft, saveCharacterDraft } from "./chat-draft-layout";
 import type { UseCharacterChatDraftResult } from "./use-character-draft";
 
 type ChatSession = Pick<ChatViewSnapshot, "character_id" | "conversation_id" | "generation">;
+type RecordingDraft = ChatSession & { input: string; preview?: string };
 
 function sameSession(current: ChatSession, captured: ChatSession) {
   return current.character_id === captured.character_id
@@ -32,8 +33,8 @@ export function useChatVoice({
   const { character_id, conversation_id, generation } = view;
   const current = useRef({ input, character_id, conversation_id, generation });
   current.current = { input, character_id, conversation_id, generation };
-  // A single immutable snapshot owns the recording from start to completion or rollback.
-  const recording = useRef<(ChatSession & { input: string }) | null>(null);
+  // Keep the original draft and distinguish our last provisional write from manual edits.
+  const recording = useRef<RecordingDraft | null>(null);
   const prevVoiceStateRef = useRef<VoiceState>(VoiceState.Idle);
   const [sttEnabled, setSttEnabled] = useState(() =>
     readBooleanSetting(APP_SETTING_KEYS.sttEnabled, false)
@@ -70,14 +71,15 @@ export function useChatVoice({
   }, []);
 
   const handleTranscription = useCallback((text: string, continuous = false) => {
+    const transcript = text.trim();
+    if (!transcript) return;
     const session = recording.current ?? current.current;
     const character = session.character_id;
     const base = recording.current?.input ?? "";
     recording.current = null;
-    const transcript = text.trim();
     const fullMessage = combineDraftWithTranscription(base, transcript);
     if (!sameSession(current.current, session) || !sttAutoSend || interactionDisabled
-      || recoveringDraft || submittingRef.current || chatApplication.getSnapshot().busy || !transcript) {
+      || recoveringDraft || submittingRef.current || chatApplication.getSnapshot().busy) {
       if (character !== current.current.character_id) saveCharacterDraft(character, fullMessage);
       else {
         setInput(previous => {
@@ -130,7 +132,7 @@ export function useChatVoice({
   }, [submittingRef]);
 
   const startRecording = useCallback(() => {
-    recording.current = current.current;
+    recording.current = { ...current.current };
     void startVoice({ autoStopOnSilence: true });
   }, [startVoice]);
 
@@ -152,19 +154,25 @@ export function useChatVoice({
   useEffect(() => {
     if (voiceState !== VoiceState.Listening || !sttPartialText) return;
     const session = recording.current;
-    if (!session || sameSession(current.current, session)) {
-      setInput(combineDraftWithTranscription(session?.input ?? "", sttPartialText));
+    if (session && sameSession(current.current, session) &&
+      current.current.input === (session.preview ?? session.input)) {
+      const preview = combineDraftWithTranscription(session.input, sttPartialText);
+      session.preview = preview;
+      setInput(preview);
     }
   }, [sttPartialText, voiceState, setInput]);
 
-  // A stopped recording without a final result must restore its owner's draft.
+  // Undo only the provisional text this recording wrote, never the user's newer draft.
   useEffect(() => {
     if (prevVoiceStateRef.current === VoiceState.Listening && voiceState === VoiceState.Idle) {
       const session = recording.current;
       recording.current = null;
-      if (session) {
-        if (current.current.character_id === session.character_id) setInput(session.input);
-        else saveCharacterDraft(session.character_id, session.input);
+      if (session?.preview !== undefined) {
+        if (current.current.character_id === session.character_id) {
+          setInput(previous => previous === session.preview ? session.input : previous);
+        } else if (loadSavedCharacterDraft(session.character_id) === session.preview) {
+          saveCharacterDraft(session.character_id, session.input);
+        }
       }
     }
     prevVoiceStateRef.current = voiceState;

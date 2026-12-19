@@ -145,41 +145,44 @@ impl CuriosityModule {
 pub(super) fn topic_kind(kind: &str, text: &str) -> Option<&'static str> {
     let lower = text.to_lowercase();
     let mentions = |terms: &[&str]| terms.iter().any(|term| lower.contains(term));
-    if mentions(&[
-        "取消",
-        "办完了",
-        "辦完了",
-        "已结束",
-        "已結束",
-        "已解决",
-        "已解決",
-        "已经做完",
-        "已經做完",
-        "不想聊",
-        "已经去过",
-        "已經去過",
-        "no plans",
-        "finished the",
-        "already done",
-        "resolved",
-        "已完成",
-        "已经完成",
-        "已經完成",
-        "不再",
-        "不打算",
-        "不想再",
-        "别再提",
-        "別再提",
-        "cancelled",
-        "canceled",
-        "completed",
-        "no longer",
-        "called off",
-        "don't bring up",
-        "中止",
-        "취소",
-        "отмен",
-    ]) {
+    let closed_word = lower
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|word| matches!(word, "resolved" | "completed"));
+    if closed_word
+        || mentions(&[
+            "取消",
+            "办完了",
+            "辦完了",
+            "已结束",
+            "已結束",
+            "已解决",
+            "已解決",
+            "已经做完",
+            "已經做完",
+            "不想聊",
+            "已经去过",
+            "已經去過",
+            "no plans",
+            "finished the",
+            "already done",
+            "已完成",
+            "已经完成",
+            "已經完成",
+            "不再",
+            "不打算",
+            "不想再",
+            "别再提",
+            "別再提",
+            "cancelled",
+            "canceled",
+            "no longer",
+            "called off",
+            "don't bring up",
+            "中止",
+            "취소",
+            "отмен",
+        ])
+    {
         return None;
     }
     if matches!(kind, "plan" | "commitment" | "promise")
@@ -224,4 +227,30 @@ pub(super) fn topic_kind(kind: &str, text: &str) -> Option<&'static str> {
         return Some("experience");
     }
     None
+}
+
+#[cfg(test)]
+mod topic_kind_tests {
+    use super::topic_kind;
+
+    #[test]
+    fn terminal_english_words_do_not_match_unfinished_compounds() {
+        for open in [
+            "Follow up on the unresolved scheduling issue",
+            "Finish the uncompleted demo",
+        ] {
+            assert_eq!(topic_kind("plan", open), Some("plan"), "{open}");
+        }
+
+        for closed in [
+            "Scheduling issue resolved.",
+            "The demo is COMPLETED.",
+            "Rehearsal canceled!",
+            "Rehearsal cancelled!",
+            "旅行已经取消",
+            "The other outing was called off",
+        ] {
+            assert_eq!(topic_kind("plan", closed), None, "{closed}");
+        }
+    }
 }
