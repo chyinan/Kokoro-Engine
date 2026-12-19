@@ -203,12 +203,15 @@ body,
   /* Chrome/Safari/WebKit */
 }
 
-/* ── Number Input Without Spinner ───────────────────────── */
+/* Hide the native arrows without replacing the number control or its input behavior. */
+.settings-scroll input[type="number"],
 .number-input-no-spinner {
-  appearance: textfield;
   -moz-appearance: textfield;
+  appearance: textfield;
 }
 
+.settings-scroll input[type="number"]::-webkit-outer-spin-button,
+.settings-scroll input[type="number"]::-webkit-inner-spin-button,
 .number-input-no-spinner::-webkit-outer-spin-button,
 .number-input-no-spinner::-webkit-inner-spin-button {
   margin: 0;

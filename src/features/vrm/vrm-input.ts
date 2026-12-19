@@ -1,6 +1,8 @@
 import { Raycaster, Vector2, Vector3, type Object3D, type OrthographicCamera } from "three";
 import { interactionService } from "@/core/services/interaction-service";
 import type { AvatarViewProps } from "../avatar/AvatarStage";
+import type { AvatarOffset } from "../avatar/avatar-position";
+import { bindAvatarPositionDrag } from "../avatar/avatar-position-drag";
 import type { VrmPerformer } from "./VrmPerformer";
 import type { VrmBounds } from "./vrm-scene";
 
@@ -11,8 +13,10 @@ interface VrmInput {
   performer: VrmPerformer;
   bounds: VrmBounds;
   view: () => AvatarViewProps;
-  getOffset: () => number;
-  setOffset: (offset: number) => void;
+  getRequested: () => AvatarOffset;
+  getVisible: () => AvatarOffset;
+  preview: (offset: AvatarOffset) => void;
+  save: () => void;
 }
 
 export function bindVrmInput(input: VrmInput, signal: AbortSignal) {
@@ -22,7 +26,6 @@ export function bindVrmInput(input: VrmInput, signal: AbortSignal) {
   const raycaster = new Raycaster();
   let gaze: Vector2 | null = null;
   let lastMove = -Infinity;
-  let drag: { id: number; start: number; offset: number } | null = null;
   let press: { id: number; area: string; timer: number } | null = null;
 
   const locate = (event: PointerEvent) => {
@@ -42,19 +45,19 @@ export function bindVrmInput(input: VrmInput, signal: AbortSignal) {
     if (press) window.clearTimeout(press.timer);
     press = null;
   };
-  container.addEventListener("pointerdown", event => {
-    const draggable = event.button === 2 && input.view().enableHorizontalDrag;
-    if ((!draggable && event.button !== 0) || drag || press || !locate(event)) return;
+  const hitModel = (event: PointerEvent) => {
+    if (!locate(event)) return;
     raycaster.setFromCamera(pointer, camera);
-    const hit = raycaster.intersectObject(model, true)[0];
+    return raycaster.intersectObject(model, true)[0];
+  };
+  bindAvatarPositionDrag({
+    ...input, options: input.view,
+    hit: event => !press && !!hitModel(event),
+  }, signal);
+  container.addEventListener("pointerdown", event => {
+    if (event.button !== 0 || press) return;
+    const hit = hitModel(event);
     if (!hit) return;
-    if (draggable) {
-      event.preventDefault();
-      container.setPointerCapture(event.pointerId);
-      drag = { id: event.pointerId, start: event.clientX, offset: input.getOffset() };
-      container.style.cursor = "ew-resize";
-      return;
-    }
     const area = hit.point.y >= bounds.head.y - bounds.size.y * 0.03
       ? "head" : hit.point.y < bounds.waist ? "leg" : "body";
     const timer = window.setTimeout(() => {
@@ -65,9 +68,6 @@ export function bindVrmInput(input: VrmInput, signal: AbortSignal) {
   }, { signal });
 
   container.addEventListener("pointermove", event => {
-    if (drag?.id === event.pointerId) {
-      input.setOffset(drag.offset + event.clientX - drag.start);
-    }
     if (input.view().gazeTracking !== false && locate(event)) {
       gaze ??= new Vector2();
       lastMove = performance.now();
@@ -76,35 +76,21 @@ export function bindVrmInput(input: VrmInput, signal: AbortSignal) {
     }
   }, { signal });
 
-  const resetDrag = () => {
-    container.style.cursor = "";
-    drag = null;
-  };
   container.addEventListener("pointerup", event => {
-    if (drag?.id === event.pointerId) {
-      input.setOffset(drag.offset + event.clientX - drag.start);
-      const key = input.view().horizontalOffsetStorageKey;
-      if (key) localStorage.setItem(key, String(Math.round(input.getOffset())));
-      resetDrag();
-    } else if (press?.id === event.pointerId) {
+    if (event.button === 0 && press?.id === event.pointerId) {
       const area = press.area;
       cancelPress();
       tap(area, "tap");
     }
-  }, { signal });
-  container.addEventListener("contextmenu", event => {
-    if (input.view().enableHorizontalDrag) event.preventDefault();
   }, { signal });
   container.addEventListener("pointerleave", () => {
     gaze = null;
     cancelPress();
   }, { signal });
   container.addEventListener("pointercancel", cancelPress, { signal });
-  container.addEventListener("lostpointercapture", resetDrag, { signal });
   const cancelInput = () => {
     gaze = null;
     cancelPress();
-    resetDrag();
   };
   signal.addEventListener("abort", cancelInput);
   window.addEventListener("blur", cancelInput, { signal });

@@ -10,6 +10,7 @@ import type {
   CharacterActivationToken,
   CommittedCharacterRuntime,
 } from "@/lib/kokoro-bridge";
+import { BUILTIN_LIVE2D_MODEL_PATH } from "@/lib/kokoro-bridge";
 import type {
   FrontendRuntimeState,
   PreparedCharacterRuntime,
@@ -91,6 +92,25 @@ function committed(characterId: string, revision: number): CommittedCharacterRun
     revision,
     runtime: preparedRuntime(characterId),
     target_conversation_id: `conversation-${characterId}`,
+  };
+}
+
+function localPresetToken(revision = 1): CharacterActivationToken {
+  const prepared = token("local-character", revision);
+  return {
+    ...prepared,
+    resolved_runtime: {
+      ...prepared.resolved_runtime,
+      tts: {
+        ...prepared.resolved_runtime.tts,
+        mode: "local_preset_confirmation",
+        provider_id: null,
+        provider_type: "gpt_sovits",
+        local_preset: "gpt-sovits-loopback",
+        endpoint: "http://127.0.0.1:9880",
+        requires_save_confirmation: true,
+      },
+    },
   };
 }
 
@@ -221,6 +241,27 @@ describe("character activation shell", () => {
     expect(deps.dispatchRuntimeChanged).toHaveBeenCalledWith(committed("recovered", 7));
   });
 
+  it("recovers the active character's bundled model over a previously cached imported Hiyori", async () => {
+    const recovered = committed("recovered", 7);
+    recovered.runtime.live2d_model = { source: "library", model_id: BUILTIN_LIVE2D_MODEL_PATH };
+    const deps = dependencies({
+      getCommittedCharacterRuntime: vi.fn(async () => recovered),
+      readFrontendRuntime: vi.fn(() => ({
+        ...oldFrontendState(),
+        live2dModel: "Hiyori/hiyori_pro_t11.model3.json",
+        live2dModelSource: "user" as const,
+      })),
+    });
+    await createCharacterActivationService(deps).recoverCommittedRuntime();
+    expect(deps.applyFrontendRuntime).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      activeCharacterId: "recovered",
+      live2dModel: BUILTIN_LIVE2D_MODEL_PATH,
+      live2dModelSource: "builtin",
+    }));
+    expect(deps.prepareCharacterActivation).not.toHaveBeenCalled();
+    expect(deps.commitCharacterActivation).not.toHaveBeenCalled();
+  });
+
   it("serializes concurrent activation requests in revision order", async () => {
     let nextRevision = 0;
     const calls: Array<string> = [];
@@ -318,6 +359,42 @@ describe("character activation shell", () => {
       available: true,
     });
     expect(deps.saveConfirmedLocalTtsPreset).toHaveBeenCalledTimes(1);
+  });
+
+  it("waits for the probe notice before offering save and completes a declined offer with fallback", async () => {
+    let dismissNotice!: () => void;
+    const deps = dependencies({
+      prepareCharacterActivation: vi.fn()
+        .mockResolvedValueOnce(localPresetToken())
+        .mockResolvedValueOnce(token("local-character", 2)),
+      presentLocalTtsPresetProbe: vi.fn(() => new Promise<void>(resolve => { dismissNotice = resolve; })),
+    });
+    const result = createCharacterActivationService(deps).activateCharacter("local-character");
+    await vi.waitFor(() => expect(deps.presentLocalTtsPresetProbe).toHaveBeenCalledTimes(1));
+    expect(deps.confirmLocalTtsPresetSave).not.toHaveBeenCalled();
+    expect(deps.commitCharacterActivation).not.toHaveBeenCalled();
+    dismissNotice();
+    await result;
+    expect(deps.confirmLocalTtsPresetSave).toHaveBeenCalledTimes(1);
+    expect(deps.saveConfirmedLocalTtsPreset).not.toHaveBeenCalled();
+    expect(deps.prepareCharacterActivation).toHaveBeenLastCalledWith("local-character", { allowLocalPreset: false });
+  });
+
+  it.each(["notice", "confirm"])("does not save after a newer activation commits during %s", async stage => {
+    const newer = committed("newer-character", 4);
+    const deps = dependencies({
+      getCommittedCharacterRuntime: vi.fn()
+        .mockResolvedValueOnce(stage === "notice" ? newer : null)
+        .mockResolvedValue(newer),
+      prepareCharacterActivation: vi.fn().mockResolvedValue(localPresetToken(3)),
+      confirmLocalTtsPresetSave: vi.fn(async () => true),
+    });
+    await expect(createCharacterActivationService(deps).activateCharacter("local-character"))
+      .rejects.toThrow("stale activation token");
+    expect(deps.confirmLocalTtsPresetSave).toHaveBeenCalledTimes(stage === "notice" ? 0 : 1);
+    expect(deps.saveConfirmedLocalTtsPreset).not.toHaveBeenCalled();
+    expect(deps.commitCharacterActivation).not.toHaveBeenCalled();
+    expect(deps.dispatchRuntimeChanged).toHaveBeenCalledWith(newer);
   });
 
   it("re-prepares after saving a local preset and commits only the server-resolved provider", async () => {

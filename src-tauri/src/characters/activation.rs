@@ -939,9 +939,14 @@ fn resolve_library_live2d_reference(
     package_root: Option<&Path>,
     model_id: Option<&str>,
 ) -> Option<PackageAssetReference> {
-    let (Some(package_root), Some(model_id)) = (package_root, model_id) else {
-        return None;
-    };
+    let model_id = model_id?;
+    // This reserved ID identifies a bundled asset, not an imported file.
+    if model_id == crate::live2d::BUILTIN_LIVE2D_MODEL_PATH {
+        return Some(PackageAssetReference::Library {
+            model_id: model_id.to_owned(),
+        });
+    }
+    let package_root = package_root?;
     let relative = Path::new(model_id);
     if model_id.trim().is_empty()
         || relative.is_absolute()

@@ -302,6 +302,8 @@ export const events = {
 /* Constants */
 export const DEFAULT_VRM_MODEL_ID = "2e4376ea9caf18e86ee3bc630669bcc7b63c8b7211b00eb965d54c5b6aeeb040" as const;
 
+export const DEFAULT_VRM_MODEL_NAME = "Tsumugi" as const;
+
 /* Types */
 /**  Metadata for a registered action (returned to frontend / LLM prompt). */
 export type ActionInfo = ActionInfo_Serialize | ActionInfo_Deserialize;

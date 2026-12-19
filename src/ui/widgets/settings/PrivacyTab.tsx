@@ -4,6 +4,7 @@ import type { SttConfig } from "@/lib/kokoro-bridge";
 import type { VisionTabProps } from "./VisionTab";
 import type { SettingsTabId } from "./settings-groups";
 import { openExternalUrl } from "./AboutTab";
+import { SettingsSwitchRow } from "./SettingsSwitch";
 
 interface PrivacyProps {
     vision: VisionTabProps;
@@ -20,17 +21,13 @@ export default function PrivacyTab({ vision, speech, navigate }: PrivacyProps) {
     const { t } = useTranslation();
     const config = vision.initialConfig;
     const toggle = (label: string, checked: boolean | undefined, update: (v: boolean) => void) => (
-        <label className="flex cursor-pointer items-center justify-between gap-4 py-2 text-sm">
-            {t(label)}
-            <input type="checkbox" checked={!!checked} onChange={e => update(e.target.checked)}
-                className="h-4 w-4 accent-[var(--color-accent)]" />
-        </label>
+        <SettingsSwitchRow checked={!!checked} label={t(label)} onClick={() => update(!checked)} />
     );
     const link = "text-sm text-[var(--color-accent)] hover:underline";
     return (
-        <div className="space-y-5 text-[var(--color-text-primary)]">
+        <div className="settings-stack text-[var(--color-text-primary)]">
             <p className="text-sm leading-relaxed">{t("settings.about.steam_moderation")}</p>
-            <section className="divide-y divide-[var(--color-border)]">
+            <section className="settings-section">
                 {config && <>
                     {toggle("settings.vision.enable.label", config.vlm_enabled,
                         vlm_enabled => vision.onConfigChange?.({ ...config, vlm_enabled }))}
@@ -52,7 +49,7 @@ export default function PrivacyTab({ vision, speech, navigate }: PrivacyProps) {
                 {(["vision", "stt", "api", "tts", "imagegen", "memory", "mods"] as const).map(tab =>
                     <button type="button" className={link} key={tab} onClick={() => navigate(tab)}>{t("settings.tabs." + tab)}</button>)}
             </div>
-            <section className="space-y-2 border-t border-[var(--color-border)] pt-4">
+            <section className="settings-section space-y-2">
                 <h3 className="font-semibold">{t("settings.privacy.feedback")}</h3>
                 <p className="text-sm leading-relaxed">{t("settings.privacy.route")}</p>
                 <div className="flex flex-wrap gap-4">

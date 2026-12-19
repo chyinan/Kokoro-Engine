@@ -1,8 +1,9 @@
-import { useEffect, useState } from "react";
-import { Gauge, MonitorSmartphone, Timer } from "lucide-react";
+import { useEffect, useId, useRef, useState } from "react";
+import { Gauge, MonitorSmartphone, Pencil, Timer } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Select } from "@/components/ui/select";
 import { getKokoroErrorMessage, listVisionScreens, type VisionConfig, type VisionScreenInfo } from "@/lib/kokoro-bridge";
+import { SettingsSlider } from "./SettingsSlider";
 
 interface VisionCaptureSettingsProps {
     config: VisionConfig;
@@ -10,12 +11,23 @@ interface VisionCaptureSettingsProps {
 }
 
 export function VisionCaptureSettings({ config, update }: VisionCaptureSettingsProps) {
-    const { t } = useTranslation();
+    const { t, i18n } = useTranslation();
+    const intervalId = useId();
+    const sensitivityId = useId();
+    const intervalButtonRef = useRef<HTMLButtonElement>(null);
+    const restoreIntervalFocus = useRef(false);
     const [screens, setScreens] = useState<VisionScreenInfo[]>([]);
     const [screensLoading, setScreensLoading] = useState(false);
     const [screensError, setScreensError] = useState<string | null>(null);
     const [editingInterval, setEditingInterval] = useState(false);
     const [intervalInput, setIntervalInput] = useState("");
+
+    useEffect(() => {
+        if (!editingInterval && restoreIntervalFocus.current) {
+            restoreIntervalFocus.current = false;
+            intervalButtonRef.current?.focus();
+        }
+    }, [editingInterval]);
 
     useEffect(() => {
         let cancelled = false;
@@ -65,6 +77,18 @@ export function VisionCaptureSettings({ config, update }: VisionCaptureSettingsP
             : []),
     ];
     const changeThresholdPercent = (config.change_threshold ?? 0) * 100;
+    const locale = i18n?.resolvedLanguage ?? i18n?.language;
+    const seconds = new Intl.NumberFormat(locale, { style: "unit", unit: "second", unitDisplay: "long" });
+    const percent = new Intl.NumberFormat(locale, { style: "percent" });
+    const intervalLabel = t("settings.vision.interval.label");
+    const editIntervalLabel = t("settings.vision.interval.edit");
+    const finishIntervalEdit = (commit: boolean) => {
+        if (commit) {
+            const parsed = parseInt(intervalInput, 10);
+            if (Number.isFinite(parsed) && parsed >= 5) update({ capture_interval_secs: parsed });
+        }
+        setEditingInterval(false);
+    };
 
     return (
         <>
@@ -90,88 +114,95 @@ export function VisionCaptureSettings({ config, update }: VisionCaptureSettingsP
                 </p>
             </div>
 
-            {/* Interval */}
-            <div className="space-y-2">
-                <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2">
-                        <Timer size={14} strokeWidth={1.5} className="text-[var(--color-text-muted)]" />
-                        <label className="text-sm text-[var(--color-text-primary)]">
-                            {t("settings.vision.interval.label")}
-                        </label>
+            <div className="divide-y divide-[var(--color-border)] rounded-xl border border-[var(--color-border)] bg-[var(--color-bg-surface)]/40 px-3">
+                {/* Interval */}
+                <div className="py-3">
+                    <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                            <Timer aria-hidden="true" size={14} strokeWidth={1.5} className="shrink-0 text-[var(--color-text-muted)]" />
+                            <label htmlFor={intervalId} className="text-sm text-[var(--color-text-primary)]">{intervalLabel}</label>
+                        </div>
+                        {editingInterval ? (
+                            <input
+                                type="number"
+                                min={5}
+                                autoFocus
+                                aria-label={editIntervalLabel}
+                                value={intervalInput}
+                                onChange={(e) => setIntervalInput(e.target.value)}
+                                onBlur={() => finishIntervalEdit(true)}
+                                onKeyDown={(e) => {
+                                    if (e.key === "Enter" || e.key === "Escape") {
+                                        e.preventDefault();
+                                        e.stopPropagation();
+                                        restoreIntervalFocus.current = true;
+                                        finishIntervalEdit(e.key === "Enter");
+                                    }
+                                }}
+                                className="settings-slider-value number-input-no-spinner w-20 text-right"
+                            />
+                        ) : (
+                            <button
+                                ref={intervalButtonRef}
+                                type="button"
+                                className="settings-slider-value gap-1.5"
+                                title={editIntervalLabel}
+                                aria-label={editIntervalLabel + ": " + seconds.format(config.capture_interval_secs)}
+                                onClick={() => {
+                                    setIntervalInput(String(config.capture_interval_secs));
+                                    setEditingInterval(true);
+                                }}
+                            >
+                                {config.capture_interval_secs}s
+                                <Pencil aria-hidden="true" size={11} strokeWidth={1.5} />
+                            </button>
+                        )}
                     </div>
-                    {editingInterval ? (
-                        <input
-                            type="number"
-                            min={5}
-                            autoFocus
-                            value={intervalInput}
-                            onChange={(e) => setIntervalInput(e.target.value)}
-                            onBlur={() => {
-                                const v = parseInt(intervalInput, 10);
-                                if (!isNaN(v) && v >= 5) update({ capture_interval_secs: v });
-                                setEditingInterval(false);
-                            }}
-                            onKeyDown={(e) => {
-                                if (e.key === "Enter") (e.target as HTMLInputElement).blur();
-                                if (e.key === "Escape") setEditingInterval(false);
-                            }}
-                            className="w-20 px-2 py-0.5 rounded text-sm text-right font-mono bg-[var(--color-bg-surface)] border border-[var(--color-accent)] text-[var(--color-accent)] focus:outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
-                        />
-                    ) : (
-                        <span
-                            className="text-sm text-[var(--color-accent)] font-mono cursor-pointer select-none"
-                            title={t("settings.vision.interval.dblclick_hint")}
-                            onDoubleClick={() => {
-                                setIntervalInput(String(config.capture_interval_secs));
-                                setEditingInterval(true);
-                            }}
-                        >
-                            {config.capture_interval_secs}s
-                        </span>
-                    )}
+                    <SettingsSlider
+                        id={intervalId}
+                        min={5}
+                        max={60}
+                        step={5}
+                        value={config.capture_interval_secs}
+                        onChange={(e) => update({ capture_interval_secs: e.target.valueAsNumber })}
+                        descriptionId={intervalId + "-desc"}
+                        formatValue={value => seconds.format(value)}
+                    />
+                    <p id={intervalId + "-desc"} className="text-xs text-[var(--color-text-muted)]">
+                        {t("settings.vision.interval.desc")}
+                        {config.capture_interval_secs > 60 && (
+                            <span className="ml-1 text-[var(--color-accent)]">
+                                ({t("settings.vision.interval.custom")})
+                            </span>
+                        )}
+                    </p>
                 </div>
-                <input
-                    type="range"
-                    min={5}
-                    max={60}
-                    step={5}
-                    value={Math.min(config.capture_interval_secs, 60)}
-                    onChange={(e) => update({ capture_interval_secs: Number(e.target.value) })}
-                    className="w-full accent-[var(--color-accent)]"
-                />
-                <p className="text-xs text-[var(--color-text-muted)]">
-                    {t("settings.vision.interval.desc")}
-                    {config.capture_interval_secs > 60 && (
-                        <span className="ml-1 text-[var(--color-accent)]">
-                            ({t("settings.vision.interval.custom")})
-                        </span>
-                    )}
-                </p>
-            </div>
 
-            {/* Sensitivity */}
-            <div className="space-y-2">
-                <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2">
-                        <Gauge size={14} strokeWidth={1.5} className="text-[var(--color-text-muted)]" />
-                        <label className="text-sm text-[var(--color-text-primary)]">
-                            {t("settings.vision.sensitivity.label")}
-                        </label>
+                {/* Sensitivity */}
+                <div className="py-3">
+                    <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                            <Gauge aria-hidden="true" size={14} strokeWidth={1.5} className="shrink-0 text-[var(--color-text-muted)]" />
+                            <label htmlFor={sensitivityId} className="text-sm text-[var(--color-text-primary)]">
+                                {t("settings.vision.sensitivity.label")}
+                            </label>
+                        </div>
+                        <span className="settings-slider-value">{changeThresholdPercent.toFixed(0)}%</span>
                     </div>
-                    <span className="text-sm text-[var(--color-accent)] font-mono">{changeThresholdPercent.toFixed(0)}%</span>
+                    <SettingsSlider
+                        id={sensitivityId}
+                        min={1}
+                        max={20}
+                        step={1}
+                        value={changeThresholdPercent}
+                        onChange={(e) => update({ change_threshold: e.target.valueAsNumber / 100 })}
+                        descriptionId={sensitivityId + "-desc"}
+                        formatValue={value => percent.format(value / 100)}
+                    />
+                    <p id={sensitivityId + "-desc"} className="text-xs text-[var(--color-text-muted)]">
+                        {t("settings.vision.sensitivity.desc", { percent: changeThresholdPercent.toFixed(0) })}
+                    </p>
                 </div>
-                <input
-                    type="range"
-                    min={1}
-                    max={20}
-                    step={1}
-                    value={changeThresholdPercent}
-                    onChange={(e) => update({ change_threshold: Number(e.target.value) / 100 })}
-                    className="w-full accent-[var(--color-accent)]"
-                />
-                <p className="text-xs text-[var(--color-text-muted)]">
-                    {t("settings.vision.sensitivity.desc", { percent: changeThresholdPercent.toFixed(0) })}
-                </p>
             </div>
 
             {/* LLM context history */}

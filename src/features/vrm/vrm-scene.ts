@@ -7,6 +7,7 @@ import { vrmModelUrl } from "@/lib/vrm";
 import { DEFAULT_VRM_MODEL_ID } from "@/lib/generated/ipc";
 import { reuseKokoroShadeSample, tuneKokoroLace } from "./vrm-lighting";
 import type { AvatarDisplayMode } from "../avatar/AvatarStage";
+import { clampAvatarY, type AvatarOffset } from "../avatar/avatar-position";
 
 // MToon uniforms (including outlines) can point to the same decoded atlas.
 // Keep only the compressed source for a one-time upgrade if the pet grows.
@@ -149,24 +150,27 @@ export function frameVrm(
   height: number,
   mode: AvatarDisplayMode,
   scale: number,
-  offset: number,
+  offset: AvatarOffset,
 ) {
   const bottom = mode === "upper" ? waist : mode === "upper-thigh" ? thigh : box.min.y;
   const pixelsPerUnit = 0.94 * scale * Math.min(width / size.x, height / (box.max.y - bottom));
   const modelWidth = size.x * pixelsPerUnit;
   const modelHeight = size.y * pixelsPerUnit;
   const margin = Math.max(0, (width - Math.min(modelWidth, 80)) / 2);
-  const offsetX = Math.min(margin, Math.max(-margin, offset));
+  const offsetX = Math.min(margin, Math.max(-margin, offset.x));
   const centerX = (box.min.x + box.max.x) / 2 - offsetX / pixelsPerUnit;
   const centerY = mode === "full" ? (box.min.y + box.max.y) / 2 : box.max.y - 0.47 * height / pixelsPerUnit;
+  const modelTop = height / 2 - (box.max.y - centerY) * pixelsPerUnit;
+  const offsetY = clampAvatarY(offset.y, height, modelTop, modelHeight);
   camera.left = -width / (2 * pixelsPerUnit);
   camera.right = -camera.left;
   camera.top = height / (2 * pixelsPerUnit);
   camera.bottom = -camera.top;
-  camera.position.set(centerX, centerY, box.max.z + size.y);
+  // Moving the camera up moves the projected avatar down by the same logical pixels.
+  camera.position.set(centerX, centerY + offsetY / pixelsPerUnit, box.max.z + size.y);
   camera.near = 0;
   camera.far = size.z + 2 * size.y;
   camera.updateProjectionMatrix();
   camera.updateMatrixWorld();
-  return { width: modelWidth, height: modelHeight, offsetX };
+  return { width: modelWidth, height: modelHeight, offset: { x: offsetX, y: offsetY } };
 }

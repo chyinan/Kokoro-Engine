@@ -24,13 +24,17 @@ it("edits the existing drafts and opens only fixed destinations on request", asy
             vision={{ initialConfig: vision, onConfigChange: changeVision }}
             speech={{ sttConfig: stt, onSttConfigChange: changeSpeech, voiceInterrupt: false, onVoiceInterruptChange: vi.fn() }}
         />));
-        const switches = host.querySelectorAll("input");
+        const switches = host.querySelectorAll('[role="switch"]');
         expect(switches).toHaveLength(6);
-        await act(async () => { switches[2].click(); switches[5].click(); });
+        const camera = host.querySelector<HTMLButtonElement>('[role="switch"][aria-label="settings.vision.camera.enable.label"]')!;
+        const listening = host.querySelector<HTMLButtonElement>('[role="switch"][aria-label="settings.stt.continuous_listening.title"]')!;
+        expect(camera.getAttribute("aria-checked")).toBe("true");
+        expect(listening.getAttribute("aria-checked")).toBe("true");
+        await act(async () => { camera.click(); listening.click(); });
         expect(changeVision).toHaveBeenCalledWith({ ...vision, camera_enabled: false });
         expect(changeSpeech).toHaveBeenCalledWith({ ...stt, continuous_listening: false });
         expect(openExternalUrl).not.toHaveBeenCalled();
-        for (const button of host.querySelectorAll("button")) button.click();
+        for (const button of host.querySelectorAll<HTMLButtonElement>('button:not([role="switch"])')) button.click();
         expect(navigate).toHaveBeenCalledWith("api");
         expect(vi.mocked(openExternalUrl).mock.calls).toEqual([
             ["https://help.steampowered.com/"],

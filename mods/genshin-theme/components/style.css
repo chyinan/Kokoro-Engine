@@ -87,6 +87,28 @@
     --gi-duration-lg: 0.4s;
 }
 
+.gi-action-dialog {
+    box-sizing: border-box;
+    width: min(420px, calc(100% - 24px));
+    max-height: calc(100% - 24px);
+    padding: 20px;
+    overflow: auto;
+    border: 1px solid var(--gi-gold);
+    border-radius: var(--gi-radius-lg);
+    background: var(--gi-parchment);
+    color: var(--gi-ink);
+    box-shadow: 0 14px 38px #0006;
+    font-family: var(--gi-font-sans);
+}
+.gi-action-dialog::backdrop { background: #15152191; }
+.gi-action-dialog h2 { margin: 0; font-size: 17px; line-height: 1.4; overflow-wrap: anywhere; }
+.gi-action-dialog p, .gi-action-dialog label { margin: 12px 0 0; font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
+.gi-action-dialog label { display: grid; gap: 6px; }
+.gi-action-dialog input { min-width: 0; width: 100%; box-sizing: border-box; }
+.gi-action-dialog-controls { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 18px; }
+.gi-action-dialog button:focus-visible, .gi-action-dialog input:focus-visible { outline: 2px solid var(--gi-ink); outline-offset: 2px; }
+.gi-action-dialog button:disabled { opacity: .45; cursor: not-allowed; }
+
 /* ── Reset ────────────────────────────────────────── */
 *,
 *::before,

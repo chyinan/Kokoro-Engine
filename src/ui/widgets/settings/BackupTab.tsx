@@ -1,15 +1,13 @@
 // pattern: Imperative Shell
 
-import { useState, useEffect, useMemo, useRef } from 'react';
-import { motion } from 'framer-motion';
-import { clsx } from 'clsx';
-import { Download, Upload, Loader2, Check, AlertTriangle, Database, FileJson, Clock, FolderOpen, Trash2, Play } from 'lucide-react';
+import { useState, useEffect, useId, useMemo, useRef, type ReactNode } from 'react';
+import { Download, Upload, Loader2, Check, AlertTriangle, Database, FileJson, Clock, FolderOpen, Play, type LucideIcon } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { save, open, open as openDialog } from '@tauri-apps/plugin-dialog';
 import { exportData, previewImport, importData, getAutoBackupConfig, saveAutoBackupConfig, runAutoBackupNow, listCharacters } from '../../../lib/kokoro-bridge';
 import type { ImportPreview, AutoBackupConfig, CharacterRecord } from '../../../lib/kokoro-bridge';
 import { migrateLegacyCharactersToSqlite } from '../../../lib/legacy-character-migration';
-import { sectionHeadingClasses, labelClasses } from '../../styles/settings-primitives';
+import { SettingsSwitchRow } from './SettingsSwitch';
 import { isAutoBackupConfigDirty } from '../settings-dirty-check';
 import { Select } from '../../../components/ui/select';
 import { backupCredentialWarningKey, buildManualExportOptions, type BackupResourceMode } from './backup-resource-options';
@@ -22,6 +20,31 @@ import {
 } from './backup-character-mapping';
 
 import { formatBytes } from "@/lib/utils";
+import './backup-settings.css';
+
+function BackupHeading({ id, icon: Icon, title, description }: { id: string; icon: LucideIcon; title: string; description: string }) {
+    return (
+        <header className="backup-heading">
+            <span className="backup-heading-icon"><Icon size={18} aria-hidden="true" /></span>
+            <div>
+                <h3 id={id} className="settings-heading">{title}</h3>
+                <p className="settings-description">{description}</p>
+            </div>
+        </header>
+    );
+}
+
+function BackupFeedback({ id, kind, children }: { id?: string; kind: 'success' | 'warning' | 'error'; children: ReactNode }) {
+    const Icon = kind === 'success' ? Check : AlertTriangle;
+    return (
+        <div id={id} className={'backup-feedback backup-feedback--' + kind}
+            role={kind === 'error' ? 'alert' : kind === 'success' ? 'status' : undefined}>
+            <Icon size={15} aria-hidden="true" />
+            <div>{children}</div>
+        </div>
+    );
+}
+
 
 export interface BackupTabProps {
     autoBackupConfig?: AutoBackupConfig | null;
@@ -43,6 +66,7 @@ export function BackupTab({
     onAutoBackupSaved,
 }: BackupTabProps = {}) {
     const { t } = useTranslation();
+    const id = useId();
 
     // Export state
     const [exporting, setExporting] = useState(false);
@@ -117,6 +141,8 @@ export function BackupTab({
     const [saving, setSaving] = useState(false);
     const [runningNow, setRunningNow] = useState(false);
     const busy = settingsWritePending || saving || runningNow;
+    const hasBackupFolder = typeof autoBackup.backup_dir === 'string' && autoBackup.backup_dir.trim().length > 0;
+    const canRunNow = autoBackup.enabled && hasBackupFolder && !dirty && !busy;
     const [runNowResult, setRunNowResult] = useState<{ path: string; config: AutoBackupConfig } | null>(null);
 
     useEffect(() => {
@@ -155,6 +181,7 @@ export function BackupTab({
     };
 
     const handleRunNow = async () => {
+        if (!canRunNow) return;
         setRunningNow(true);
         setRunNowResult(null);
         setAutoBackupError(null);
@@ -297,375 +324,236 @@ export function BackupTab({
         }
     };
 
-    const toggleClasses = clsx(
-        "relative w-9 h-5 rounded-full transition-colors cursor-pointer",
-        "after:content-[''] after:absolute after:top-0.5 after:left-0.5 after:w-4 after:h-4 after:rounded-full after:bg-white after:transition-transform"
-    );
+    const scheduleRunHint = !autoBackup.enabled ? t('settings.backup.auto_run_disabled')
+        : !hasBackupFolder ? t('settings.backup.auto_run_no_dir')
+        : dirty ? t('settings.backup.auto_save_first')
+        : t('settings.backup.auto_run_ready');
+    const filename = selection?.path.split(/[\\/]/).pop();
 
     return (
-        <div className="space-y-6">
-            {/* Auto Backup Section */}
-            <div>
-                <div className={clsx(sectionHeadingClasses, "mb-3")}>{t('settings.backup.auto_title')}</div>
-                <p className="text-xs text-[var(--color-text-muted)] mb-4">{t('settings.backup.auto_desc')}</p>
-
+        <div className="settings-stack backup-settings">
+            <section className="settings-section backup-card" aria-labelledby={id + '-schedule'}>
+                <BackupHeading id={id + '-schedule'} icon={Clock} title={t('settings.backup.auto_title')}
+                    description={t('settings.backup.auto_desc')} />
                 {loading ? (
-                    <div className="flex items-center gap-2 py-4 text-xs text-[var(--color-text-muted)]">
-                        <Loader2 size={14} className="animate-spin" />
-                        <span>{t('settings.backup.auto_loading', 'Loading auto backup configuration...')}</span>
-                    </div>
+                    <p className="backup-feedback settings-description" role="status">
+                        <Loader2 size={15} className="animate-spin" aria-hidden="true" />
+                        {t('settings.backup.auto_loading')}
+                    </p>
                 ) : (
-                    <div className="space-y-3">
-                        {/* Enable toggle */}
-                        <label className="flex items-center gap-2 text-xs text-[var(--color-text-primary)] cursor-pointer">
-                            <input type="checkbox" checked={autoBackup.enabled}
-                                onChange={e => setAutoBackup(prev => ({ ...prev, enabled: e.target.checked }))}
-                                className={clsx(toggleClasses, autoBackup.enabled ? "bg-[var(--color-accent)]" : "bg-[var(--color-border)]")}
-                                style={{ appearance: 'none' }}
-                            />
-                            {t('settings.backup.auto_enable')}
-                        </label>
-
-                    {autoBackup.enabled && (
-                        <div className="space-y-3 pl-1">
-                            {/* Backup dir */}
-                            <div>
-                                <div className="text-xs text-[var(--color-text-muted)] mb-1">{t('settings.backup.auto_dir')}</div>
-                                <div className="flex gap-2 items-center">
-                                    <input
-                                        type="text"
-                                        readOnly
-                                        value={autoBackup.backup_dir}
-                                        placeholder={t('settings.backup.auto_dir_placeholder')}
-                                        className="flex-1 px-3 py-1.5 rounded text-xs bg-black/30 border border-[var(--color-border)] text-[var(--color-text-secondary)] cursor-default"
-                                    />
-                                    <button onClick={handlePickDir}
-                                        className="flex items-center gap-1.5 px-3 py-1.5 rounded text-xs border border-[var(--color-border)] text-[var(--color-text-muted)] hover:text-[var(--color-accent)] hover:border-[var(--color-accent)] transition-colors">
-                                        <FolderOpen size={12} />
-                                        {t('settings.backup.auto_dir_pick')}
-                                    </button>
+                    <>
+                        <SettingsSwitchRow label={t('settings.backup.auto_enable')} checked={autoBackup.enabled}
+                            onClick={() => setAutoBackup(prev => ({ ...prev, enabled: !prev.enabled }))} />
+                        {autoBackup.enabled && (
+                            <div className="backup-schedule-fields">
+                                <div className="backup-schedule-grid">
+                                    <div className="backup-field">
+                                        <label htmlFor={id + '-folder'} className="settings-caption">{t('settings.backup.auto_dir')}</label>
+                                        <div className="backup-folder">
+                                            <input id={id + '-folder'} type="text" readOnly value={autoBackup.backup_dir}
+                                                placeholder={t('settings.backup.auto_dir_placeholder')} className="backup-input" />
+                                            <button type="button" className="backup-action" onClick={handlePickDir}>
+                                                <FolderOpen size={15} aria-hidden="true" />{t('settings.backup.auto_dir_pick')}
+                                            </button>
+                                        </div>
+                                    </div>
+                                    <fieldset className="backup-field backup-fieldset">
+                                        <legend className="settings-caption">{t('settings.backup.auto_interval')}</legend>
+                                        <div className="backup-choices">
+                                            {[1, 2, 3, 7].map(days => (
+                                                <button type="button" className="backup-choice" key={days}
+                                                    aria-pressed={autoBackup.interval_days === days}
+                                                    onClick={() => setAutoBackup(prev => ({ ...prev, interval_days: days }))}>
+                                                    {t('settings.backup.auto_interval_days', { count: days })}
+                                                </button>
+                                            ))}
+                                        </div>
+                                    </fieldset>
+                                </div>
+                                <div className="backup-retention">
+                                    <SettingsSwitchRow label={t('settings.backup.auto_cleanup')}
+                                        description={t('settings.backup.auto_cleanup_desc')} checked={autoBackup.auto_cleanup}
+                                        onClick={() => setAutoBackup(prev => ({ ...prev, auto_cleanup: !prev.auto_cleanup }))} />
+                                    {autoBackup.auto_cleanup && (
+                                        <div className="backup-retention-days">
+                                            <label htmlFor={id + '-keep'} className="settings-caption">{t('settings.backup.auto_keep_days')}</label>
+                                            <input id={id + '-keep'} type="number" min={1} max={365} value={autoBackup.keep_days} aria-describedby={id + '-keep-unit'}
+                                                onChange={e => {
+                                                    const days = Math.trunc(e.currentTarget.valueAsNumber || 1);
+                                                    setAutoBackup(prev => ({ ...prev, keep_days: Math.min(365, Math.max(1, days)) }));
+                                                }} className="backup-input" />
+                                            <span id={id + '-keep-unit'} className="settings-description">{t('settings.backup.days_unit')}</span>
+                                        </div>
+                                    )}
                                 </div>
                             </div>
-
-                            {/* Interval */}
-                            <div>
-                                <div className="text-xs text-[var(--color-text-muted)] mb-1">{t('settings.backup.auto_interval')}</div>
-                                <div className="flex gap-1.5">
-                                    {[1, 2, 3, 7].map(d => (
-                                        <button key={d} onClick={() => setAutoBackup(prev => ({ ...prev, interval_days: d }))}
-                                            className={clsx(
-                                                "px-3 py-1.5 rounded text-xs font-heading transition-colors",
-                                                autoBackup.interval_days === d
-                                                    ? "bg-[var(--color-accent)] text-black"
-                                                    : "bg-black/30 text-[var(--color-text-muted)] hover:text-[var(--color-text-secondary)]"
-                                            )}>
-                                            {t('settings.backup.auto_interval_days', { count: d })}
-                                        </button>
-                                    ))}
-                                </div>
-                            </div>
-
-                            {/* Auto cleanup */}
-                            <label className="flex items-center gap-2 text-xs text-[var(--color-text-primary)] cursor-pointer">
-                                <input type="checkbox" checked={autoBackup.auto_cleanup}
-                                    onChange={e => setAutoBackup(prev => ({ ...prev, auto_cleanup: e.target.checked }))}
-                                    className={clsx(toggleClasses, autoBackup.auto_cleanup ? "bg-[var(--color-accent)]" : "bg-[var(--color-border)]")}
-                                    style={{ appearance: 'none' }}
-                                />
-                                {t('settings.backup.auto_cleanup')}
-                            </label>
-
-                            {autoBackup.auto_cleanup && (
-                                <div className="flex items-center gap-2 pl-1">
-                                    <Trash2 size={12} className="text-[var(--color-text-muted)]" />
-                                    <span className="text-xs text-[var(--color-text-muted)]">{t('settings.backup.auto_keep_prefix')}</span>
-                                    <input
-                                        type="number"
-                                        min={1} max={365}
-                                        value={autoBackup.keep_days}
-                                        onChange={e => {
-                                            const days = Math.trunc(e.currentTarget.valueAsNumber || 1);
-                                            setAutoBackup(prev => ({ ...prev, keep_days: Math.min(365, Math.max(1, days)) }));
-                                        }}
-                                        className="w-16 px-2 py-1 rounded text-xs bg-black/30 border border-[var(--color-border)] text-[var(--color-text-primary)] text-center"
-                                    />
-                                    <span className="text-xs text-[var(--color-text-muted)]">{t('settings.backup.auto_keep_suffix')}</span>
-                                </div>
-                            )}
-                        </div>
-                    )}
-
-                    {/* Save + Run Now */}
-                    <div className="flex gap-2 pt-1">
-                        <motion.button whileHover={{ scale: 1.02 }} whileTap={{ scale: 0.98 }}
-                            onClick={() => void runSettingsWrite(handleSaveAutoBackup)}
-                            disabled={busy}
-                            className={clsx(
-                                "flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-heading font-semibold tracking-wider",
-                                "bg-[var(--color-accent)] text-black enabled:hover:bg-white transition-colors disabled:opacity-50"
-                            )}>
-                            {autoBackupSaved && !dirty ? <Check size={14} /> : <Clock size={14} />}
-                            {autoBackupSaved && !dirty ? t('common.actions.saved') : t('common.actions.save')}
-                        </motion.button>
-
-                        {autoBackup.enabled && autoBackup.backup_dir && (
-                            <motion.button whileHover={{ scale: 1.02 }} whileTap={{ scale: 0.98 }}
-                                onClick={() => void runSettingsWrite(handleRunNow)}
-                                disabled={busy || dirty}
-                                className={clsx(
-                                    "flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-heading font-semibold tracking-wider",
-                                    "border border-[var(--color-border)] text-[var(--color-text-secondary)]",
-                                    "hover:border-[var(--color-accent)] hover:text-[var(--color-accent)] transition-colors",
-                                    "disabled:opacity-50 disabled:cursor-not-allowed"
-                                )}>
-                                {runningNow ? <Loader2 size={14} className="animate-spin" /> : <Play size={14} />}
-                                {t('settings.backup.auto_run_now')}
-                            </motion.button>
                         )}
-                    </div>
-
-                    {dirty && autoBackup.enabled && autoBackup.backup_dir && (
-                        <p className="text-xs text-[var(--color-text-muted)]">{t('settings.backup.auto_save_first')}</p>
-                    )}
-                    {runNowResult && !isAutoBackupConfigDirty(runNowResult.config, autoBackup) && (
-                        <div className="flex items-start gap-2 text-xs text-[var(--color-accent)]">
-                            <Check size={14} className="mt-0.5 shrink-0" />
-                            <span>{t('settings.backup.auto_run_success', { path: runNowResult.path })}</span>
+                        <div className="backup-action-bar">
+                            <p id={id + '-run-hint'} className="settings-description">{scheduleRunHint}</p>
+                            <div className="settings-actions">
+                                <button type="button" className="backup-action backup-action--quiet"
+                                    onClick={() => void runSettingsWrite(handleSaveAutoBackup)} disabled={busy || !dirty}>
+                                    {saving ? <Loader2 size={15} className="animate-spin" aria-hidden="true" /> :
+                                        autoBackupSaved && !dirty ? <Check size={15} aria-hidden="true" /> : null}
+                                    {autoBackupSaved && !dirty ? t('common.actions.saved') : t('settings.backup.schedule_save')}
+                                </button>
+                                <button type="button" className="backup-action" aria-describedby={id + '-run-hint'}
+                                    onClick={() => void runSettingsWrite(handleRunNow)}
+                                    disabled={!canRunNow}>
+                                    {runningNow ? <Loader2 size={15} className="animate-spin" aria-hidden="true" /> : <Play size={15} aria-hidden="true" />}
+                                    {t('settings.backup.auto_run_now')}
+                                </button>
+                            </div>
                         </div>
-                    )}
-                    {autoBackupError && (
-                        <div className="flex items-start gap-2 text-xs text-red-400">
-                            <AlertTriangle size={14} className="mt-0.5 shrink-0" />
-                            <span>{autoBackupError}</span>
-                        </div>
-                    )}
-                </div>
+                        {runNowResult && !isAutoBackupConfigDirty(runNowResult.config, autoBackup) && (
+                            <BackupFeedback kind="success">{t('settings.backup.auto_run_success', { path: runNowResult.path })}</BackupFeedback>
+                        )}
+                        {autoBackupError && <BackupFeedback kind="error">{autoBackupError}</BackupFeedback>}
+                    </>
                 )}
-            </div>
+            </section>
 
-            <div className="border-t border-[var(--color-border)]" />
-
-            {/* Export Section */}
-            <div>
-                <div className={clsx(sectionHeadingClasses, "mb-3")}>{t('settings.backup.export_title')}</div>
-                <p className="text-xs text-[var(--color-text-muted)] mb-4">{t('settings.backup.export_desc')}</p>
-                <label className="mb-2 flex items-center gap-2 text-xs text-[var(--color-text-primary)] cursor-pointer">
-                    <input
-                        type="checkbox"
-                        checked={backupResourceMode === 'include-resources'}
-                        onChange={(event) => setBackupResourceMode(
-                            event.target.checked ? 'include-resources' : 'data-only',
-                        )}
-                    />
-                    {t('settings.backup.include_character_resources')}
-                </label>
-                <div className="mb-4 flex items-start gap-2 text-xs text-amber-300">
-                    <AlertTriangle size={14} className="mt-0.5 shrink-0" />
-                    <span>{t(backupCredentialWarningKey)}</span>
+            <section className="settings-section backup-card" aria-labelledby={id + '-export'}>
+                <BackupHeading id={id + '-export'} icon={Download} title={t('settings.backup.export_title')}
+                    description={t('settings.backup.export_desc')} />
+                <div className="backup-options">
+                    <div className="backup-file-content">
+                        <SettingsSwitchRow className="backup-export-switch" label={t('settings.backup.include_character_resources')}
+                            checked={backupResourceMode === 'include-resources'} disabled={exporting}
+                            onClick={() => setBackupResourceMode(mode => mode === 'include-resources' ? 'data-only' : 'include-resources')} />
+                        <button type="button" className="backup-action" onClick={handleExport} disabled={exporting}
+                            aria-describedby={id + '-export-warning'}>
+                            {exporting ? <Loader2 size={16} className="animate-spin" aria-hidden="true" /> : <Download size={16} aria-hidden="true" />}
+                            {exporting ? t('settings.backup.exporting') : t('settings.backup.export_button')}
+                        </button>
+                    </div>
+                    <BackupFeedback id={id + '-export-warning'} kind="warning">{t(backupCredentialWarningKey)}</BackupFeedback>
                 </div>
-                <motion.button
-                    whileHover={{ scale: 1.02 }}
-                    whileTap={{ scale: 0.98 }}
-                    onClick={handleExport}
-                    disabled={exporting}
-                    className={clsx(
-                        "flex items-center gap-2 px-4 py-2.5 rounded-lg text-sm font-heading font-semibold tracking-wider",
-                        "bg-[var(--color-accent)] text-black hover:bg-white transition-colors",
-                        "disabled:opacity-50 disabled:cursor-not-allowed"
-                    )}
-                >
-                    {exporting ? <Loader2 size={16} className="animate-spin" /> : <Download size={16} />}
-                    {exporting ? t('settings.backup.exporting') : t('settings.backup.export_button')}
-                </motion.button>
                 {exportResult && (
-                    <div className="mt-3 flex items-start gap-2 text-xs text-[var(--color-accent)]">
-                        <Check size={14} className="mt-0.5 shrink-0" />
-                        <span>{t('settings.backup.export_success', { size: exportResult.size })} — {exportResult.stats}</span>
-                    </div>
+                    <BackupFeedback kind="success">
+                        {t('settings.backup.export_success', { size: exportResult.size })} · {exportResult.stats}
+                    </BackupFeedback>
                 )}
-                {exportError && (
-                    <div className="mt-3 flex items-start gap-2 text-xs text-red-400">
-                        <AlertTriangle size={14} className="mt-0.5 shrink-0" />
-                        <span>{exportError}</span>
-                    </div>
-                )}
-            </div>
+                {exportError && <BackupFeedback kind="error">{exportError}</BackupFeedback>}
+            </section>
 
-            <div className="border-t border-[var(--color-border)]" />
+            <section className="settings-section backup-card" aria-labelledby={id + '-restore'}>
+                <BackupHeading id={id + '-restore'} icon={Upload} title={t('settings.backup.import_title')}
+                    description={t('settings.backup.import_desc')} />
+                <div className="backup-file-content">
+                    <p className="settings-description">{t('settings.backup.restore_preview_first')}</p>
+                    <button type="button" className="backup-action" onClick={handleSelectImport}
+                        disabled={importing || importDone?.reloadRequired}>
+                        <FolderOpen size={16} aria-hidden="true" />{t('settings.backup.import_button')}
+                    </button>
+                </div>
 
-            {/* Import Section */}
-            <div>
-                <div className={clsx(sectionHeadingClasses, "mb-3")}>{t('settings.backup.import_title')}</div>
-                <p className="text-xs text-[var(--color-text-muted)] mb-4">{t('settings.backup.import_desc')}</p>
-                <motion.button
-                    whileHover={{ scale: 1.02 }}
-                    whileTap={{ scale: 0.98 }}
-                    onClick={handleSelectImport}
-                    disabled={importing || importDone?.reloadRequired}
-                    className={clsx(
-                        "flex items-center gap-2 px-4 py-2.5 rounded-lg text-sm font-heading font-semibold tracking-wider",
-                        "border border-[var(--color-border)] text-[var(--color-text-secondary)]",
-                        "hover:border-[var(--color-accent)] hover:text-[var(--color-accent)] transition-colors"
-                    )}
-                >
-                    <Upload size={16} />
-                    {t('settings.backup.import_button')}
-                </motion.button>
-
-                {/* Preview */}
                 {preview && (
-                    <div className="mt-4 p-4 rounded-lg bg-black/30 border border-[var(--color-border)] space-y-4">
-                        <div className="text-xs text-[var(--color-text-muted)]">
-                            {t('settings.backup.preview_created', { date: new Date(preview.manifest.created_at).toLocaleString() })}
-                            {' · v'}{preview.manifest.app_version}
+                    <div className="backup-restore-preview" aria-labelledby={id + '-preview'} role="region">
+                        <div className="backup-options">
+                            <h4 id={id + '-preview'} className="settings-caption">{t('settings.backup.restore_preview')}</h4>
+                            <p className="backup-filename">{filename}</p>
+                            <p className="settings-description">
+                                {t('settings.backup.preview_created', { date: new Date(preview.manifest.created_at).toLocaleString() })}
+                                {' · v'}{preview.manifest.app_version}
+                            </p>
+                            <div className="backup-preview-stats settings-description">
+                                {preview.has_database && (
+                                    <span><Database size={14} aria-hidden="true" />
+                                        {preview.stats.memories} {t('settings.backup.memories')} · {preview.stats.conversations} {t('settings.backup.conversations')}
+                                    </span>
+                                )}
+                                {preview.has_configs && (
+                                    <span><FileJson size={14} aria-hidden="true" />
+                                        {preview.config_files.length} {t('settings.backup.config_files')}
+                                    </span>
+                                )}
+                            </div>
                         </div>
 
-                        {/* Stats */}
-                        <div className="flex gap-4 text-xs">
+                        <div className="backup-options">
                             {preview.has_database && (
-                                <div className="flex items-center gap-1.5 text-[var(--color-text-secondary)]">
-                                    <Database size={12} />
-                                    <span>{preview.stats.memories} {t('settings.backup.memories')} · {preview.stats.conversations} {t('settings.backup.conversations')}</span>
-                                </div>
-                            )}
-                            {preview.has_configs && (
-                                <div className="flex items-center gap-1.5 text-[var(--color-text-secondary)]">
-                                    <FileJson size={12} />
-                                    <span>{preview.config_files.length} {t('settings.backup.config_files')}</span>
-                                </div>
-                            )}
-                        </div>
-
-                        {/* Options */}
-                        <div className="space-y-2">
-                            {preview.has_database && (
-                                <label className="flex items-center gap-2 text-xs text-[var(--color-text-primary)] cursor-pointer">
-                                    <input type="checkbox" checked={importDb} onChange={e => setImportDb(e.target.checked)}
-                                        className={clsx(toggleClasses, importDb ? "bg-[var(--color-accent)]" : "bg-[var(--color-border)]")}
-                                        style={{ appearance: 'none' }}
-                                    />
+                                <label className="backup-checkbox">
+                                    <input type="checkbox" checked={importDb} disabled={importing} onChange={e => setImportDb(e.target.checked)} />
                                     {t('settings.backup.option_database')}
                                 </label>
                             )}
                             {preview.has_configs && (
-                                <label className="flex items-center gap-2 text-xs text-[var(--color-text-primary)] cursor-pointer">
-                                    <input type="checkbox" checked={importConfigs} onChange={e => setImportConfigs(e.target.checked)}
-                                        className={clsx(toggleClasses, importConfigs ? "bg-[var(--color-accent)]" : "bg-[var(--color-border)]")}
-                                        style={{ appearance: 'none' }}
-                                    />
+                                <label className="backup-checkbox">
+                                    <input type="checkbox" checked={importConfigs} disabled={importing} onChange={e => setImportConfigs(e.target.checked)} />
                                     {t('settings.backup.option_configs')}
                                 </label>
                             )}
                         </div>
 
-                        {/* Character ownership */}
                         {importDb && (preview.characters?.length ?? 0) > 0 && (
-                            <div className="space-y-3">
-                                <div className="space-y-1">
-                                    <div className="text-xs text-[var(--color-text-muted)] font-semibold">
-                                        {t('settings.backup.character_mapping_label')}
-                                    </div>
-                                    <p className="text-[11px] text-[var(--color-text-muted)]">
-                                        {t('settings.backup.character_mapping_hint')}
-                                    </p>
-                                </div>
-                                {preview.characters.map(character => (
-                                    <div key={character.id}>
-                                        <label className={labelClasses}>{character.name}</label>
-                                        <Select
-                                            value={characterTargets[character.id] ?? NEW_CHARACTER_TARGET}
-                                            onChange={value => setCharacterTargets(prev => ({
-                                                ...prev,
-                                                [character.id]: value,
-                                            }))}
-                                            options={optionsForCharacter(character.id)}
-                                        />
-                                        <div className="text-xs text-[var(--color-text-muted)] mt-1">
-                                            {t('settings.backup.character_data_summary', {
-                                                memories: character.memory_count,
-                                                conversations: character.conversation_count,
-                                            })}
+                            <div className="backup-options">
+                                <h5 className="settings-caption">{t('settings.backup.character_mapping_label')}</h5>
+                                <p className="settings-description">{t('settings.backup.character_mapping_hint')}</p>
+                                <div className="backup-mapping">
+                                    {preview.characters.map(character => (
+                                        <div className="backup-field" key={character.id}>
+                                            <span className="settings-caption">{character.name}</span>
+                                            <Select
+                                                value={characterTargets[character.id] ?? NEW_CHARACTER_TARGET}
+                                                onChange={value => setCharacterTargets(prev => ({ ...prev, [character.id]: value }))}
+                                                options={optionsForCharacter(character.id)} disabled={importing}
+                                            />
+                                            <p className="settings-description">
+                                                {t('settings.backup.character_data_summary', {
+                                                    memories: character.memory_count, conversations: character.conversation_count,
+                                                })}
+                                            </p>
                                         </div>
-                                    </div>
-                                ))}
+                                    ))}
+                                </div>
                                 {ignoredCharacterCount > 0 && (
-                                    <div className="flex items-start gap-2 text-[11px] text-amber-300">
-                                        <AlertTriangle size={12} className="mt-0.5 shrink-0" />
-                                        <span>{t('settings.backup.character_ignore_warning')}</span>
-                                    </div>
+                                    <BackupFeedback kind="warning">{t('settings.backup.character_ignore_warning')}</BackupFeedback>
                                 )}
                             </div>
                         )}
 
-                        {/* Conflict strategy */}
-                        <div className="space-y-1">
-                            <div className="text-xs text-[var(--color-text-muted)] font-semibold">{t('settings.backup.conflict_label')}</div>
-                            <div className="flex gap-2">
-                                {(["overwrite", "skip"] as const).map(s => (
-                                    <button key={s} onClick={() => setConflictStrategy(s)}
-                                        aria-pressed={conflictStrategy === s}
-                                        disabled={importing}
-                                        className={clsx(
-                                            "px-3 py-1.5 rounded text-xs font-heading transition-colors",
-                                            conflictStrategy === s
-                                                ? "bg-[var(--color-accent)] text-black"
-                                                : "bg-black/30 text-[var(--color-text-muted)] hover:text-[var(--color-text-secondary)]"
-                                        )}
-                                    >
-                                        {t(`settings.backup.conflict_${s}`)}
+                        <fieldset className="backup-field backup-fieldset">
+                            <legend className="settings-caption">{t('settings.backup.conflict_label')}</legend>
+                            <div className="backup-choices">
+                                {(["overwrite", "skip"] as const).map(strategy => (
+                                    <button type="button" className="backup-choice" key={strategy}
+                                        aria-pressed={conflictStrategy === strategy} disabled={importing}
+                                        onClick={() => setConflictStrategy(strategy)}>
+                                        {t('settings.backup.conflict_' + strategy)}
                                     </button>
                                 ))}
                             </div>
                             {importDb && conflictStrategy === "overwrite" && (
-                                <p className="flex items-start gap-2 text-xs text-amber-300">
-                                    <AlertTriangle size={13} className="mt-0.5 shrink-0" aria-hidden="true" />
-                                    {t('settings.backup.overwrite_history_warning')}
-                                </p>
+                                <BackupFeedback kind="warning">{t('settings.backup.overwrite_history_warning')}</BackupFeedback>
                             )}
-                        </div>
+                        </fieldset>
 
-                        {/* Confirm */}
-                        <motion.button
-                            whileHover={{ scale: 1.02 }}
-                            whileTap={{ scale: 0.98 }}
-                            onClick={handleImport}
-                            disabled={importing || (!importDb && !importConfigs)}
-                            className={clsx(
-                                "flex items-center gap-2 px-4 py-2.5 rounded-lg text-sm font-heading font-semibold tracking-wider",
-                                "bg-[var(--color-accent)] text-black hover:bg-white transition-colors",
-                                "disabled:opacity-50 disabled:cursor-not-allowed"
-                            )}
-                        >
-                            {importing ? <Loader2 size={16} className="animate-spin" /> : <Upload size={16} />}
-                            {importing ? t('settings.backup.importing') : t('settings.backup.confirm_import')}
-                        </motion.button>
+                        <div className="backup-action-bar">
+                            <p id={id + '-restore-hint'} className="settings-description">
+                                {t(!importDb && !importConfigs ? 'settings.backup.restore_select_content' : 'settings.backup.restore_confirm_hint')}
+                            </p>
+                            <button type="button" className={'backup-action' + (conflictStrategy === 'overwrite' ? ' backup-action--caution' : '')}
+                                onClick={handleImport} disabled={importing || (!importDb && !importConfigs)}
+                                aria-describedby={id + '-restore-hint'}>
+                                {importing ? <Loader2 size={16} className="animate-spin" aria-hidden="true" /> : <Upload size={16} aria-hidden="true" />}
+                                {importing ? t('settings.backup.importing') : t('settings.backup.confirm_import')}
+                            </button>
+                        </div>
                     </div>
                 )}
-
                 {importDone && (
-                    <div className="mt-3 flex items-start gap-2 text-xs text-[var(--color-accent)]">
-                        <Check size={14} className="mt-0.5 shrink-0" />
-                        <div>
-                            <p role="status" className="whitespace-pre-wrap">{importDone.message}</p>
-                            {importDone.reloadRequired && (
-                                <button
-                                    type="button"
-                                    onClick={() => window.location.reload()}
-                                    className="mt-2 rounded-md border border-current px-2 py-1"
-                                >
-                                    {t('settings.backup.reload_now')}
-                                </button>
-                            )}
-                        </div>
-                    </div>
+                    <BackupFeedback kind="success">
+                        <p className="backup-result">{importDone.message}</p>
+                        {importDone.reloadRequired && (
+                            <button type="button" className="backup-action" onClick={() => window.location.reload()}>
+                                {t('settings.backup.reload_now')}
+                            </button>
+                        )}
+                    </BackupFeedback>
                 )}
-                {importError && (
-                    <div className="mt-3 flex items-start gap-2 text-xs text-red-400">
-                        <AlertTriangle size={14} className="mt-0.5 shrink-0" />
-                        <span>{importError}</span>
-                    </div>
-                )}
-            </div>
+                {importError && <BackupFeedback kind="error">{importError}</BackupFeedback>}
+            </section>
         </div>
     );
 }

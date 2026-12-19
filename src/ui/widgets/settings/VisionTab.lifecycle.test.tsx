@@ -118,7 +118,7 @@ describe("VisionTab lifecycle", () => {
       await act(async () => root.render(<VisionTab />));
       await act(async () => root.render(<VisionTab initialConfig={draft} committedConfig={saved} />));
       await act(async () => finish(saved));
-      expect(container.querySelector('[aria-label="vlm-enable-toggle"]')?.getAttribute("aria-pressed")).toBe("false");
+      expect(container.querySelector('#vlm-enable-toggle')?.getAttribute("aria-checked")).toBe("false");
       expect(container.textContent).toContain("settings.vision.test.save_first");
       await act(async () => root.render(<VisionTab initialConfig={draft} committedConfig={draft} />));
       expect(container.textContent).not.toContain("settings.vision.test.save_first");
@@ -162,12 +162,12 @@ describe("VisionTab lifecycle", () => {
     const initial = { ...defaultConfig, camera_enabled: false };
     try {
       await act(async () => root.render(<VisionTab initialConfig={initial} committedConfig={initial} />));
-      const toggle = container.querySelector<HTMLButtonElement>('[aria-label="auto-vision-enable-toggle"]')!;
+      const toggle = container.querySelector<HTMLButtonElement>('#auto-vision-enable-toggle')!;
       await act(async () => toggle.click());
       await act(async () => root.render(
         <VisionTab initialConfig={initial} committedConfig={{ ...initial, capture_interval_secs: 30 }} />,
       ));
-      expect(toggle.getAttribute("aria-pressed")).toBe("true");
+      expect(toggle.getAttribute("aria-checked")).toBe("true");
       expect(container.textContent).toContain("settings.vision.test.save_first");
     } finally {
       act(() => root.unmount());
@@ -393,7 +393,7 @@ describe("VisionTab lifecycle", () => {
       await new Promise((r) => setTimeout(r, 60));
     });
 
-    const vlmToggle = container.querySelector<HTMLButtonElement>('[aria-label="vlm-enable-toggle"]');
+    const vlmToggle = container.querySelector<HTMLButtonElement>('#vlm-enable-toggle');
     expect(vlmToggle).not.toBeNull();
 
     await act(async () => {
@@ -406,7 +406,7 @@ describe("VisionTab lifecycle", () => {
       expect.objectContaining({ vlm_enabled: false }),
     );
 
-    const autoToggle = container.querySelector<HTMLButtonElement>('[aria-label="auto-vision-enable-toggle"]');
+    const autoToggle = container.querySelector<HTMLButtonElement>('#auto-vision-enable-toggle');
     expect(autoToggle).not.toBeNull();
 
     await act(async () => {

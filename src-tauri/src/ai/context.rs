@@ -227,6 +227,7 @@ pub struct MemorySnippet {
 }
 
 pub const MAX_IN_MEMORY_HISTORY_MESSAGES: usize = 20;
+pub(crate) const DEFAULT_CONTEXT_STRATEGY: &str = "summary";
 pub const DEFAULT_MAX_MESSAGE_CHARS: usize = 2000;
 const TRUNCATION_MARKER: &str = "…[truncated]";
 
@@ -463,7 +464,7 @@ impl AIOrchestrator {
             character_name: Arc::new(Mutex::new(DEFAULT_CHARACTER_NAME.into())),
             user_name: Arc::new(Mutex::new(DEFAULT_USER_NAME.into())),
             proactive_enabled: Arc::new(AtomicBool::new(true)),
-            context_strategy: Arc::new(Mutex::new("window".to_string())),
+            context_strategy: Arc::new(Mutex::new(DEFAULT_CONTEXT_STRATEGY.to_owned())),
             max_message_chars: Arc::new(Mutex::new(DEFAULT_MAX_MESSAGE_CHARS)),
             vision_context_history_mode: Arc::new(Mutex::new("latest".to_string())),
             runtime_degraded: Arc::new(Mutex::new(None)),

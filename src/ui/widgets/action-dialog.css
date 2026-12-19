@@ -1,0 +1,54 @@
+.kokoro-action-dialog {
+    position: fixed;
+    inset: 0;
+    width: min(440px, calc(100% - 32px));
+    max-height: calc(100% - 32px);
+    margin: auto;
+    padding: 0;
+    overflow: auto;
+    border: 1px solid var(--color-border-accent);
+    border-radius: 16px;
+    background: var(--color-bg-primary);
+    background: color-mix(in srgb, var(--color-bg-elevated) 70%, var(--color-bg-primary));
+    color: var(--color-text-primary);
+    box-shadow: 0 22px 74px var(--color-bg-overlay);
+    font: 14px var(--font-body);
+}
+
+.kokoro-action-dialog::backdrop {
+    background: var(--color-bg-overlay);
+    backdrop-filter: blur(3px);
+}
+
+.kokoro-action-dialog form { display: grid; gap: 14px; padding: 22px; }
+.kokoro-action-dialog h2 { margin: 0; font-size: 18px; font-weight: 650; overflow-wrap: anywhere; }
+.kokoro-action-dialog p { margin: 0; color: var(--color-text-secondary); line-height: 1.55; overflow-wrap: anywhere; }
+.kokoro-action-dialog__field { display: grid; gap: 6px; color: var(--color-text-secondary); }
+
+.kokoro-action-dialog input {
+    width: 100%;
+    min-width: 0;
+    padding: 9px 12px;
+    border: 1px solid var(--color-border);
+    border-radius: 8px;
+    background: var(--color-bg-surface);
+    color: var(--color-text-primary);
+}
+
+.kokoro-action-dialog__actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 3px; }
+.kokoro-action-dialog__actions button {
+    padding: 8px 14px;
+    border: 1px solid var(--color-border);
+    border-radius: 8px;
+    color: var(--color-text-primary);
+    font-weight: 600;
+}
+.kokoro-action-dialog__actions button[data-tone="primary"] { color: var(--color-bg-primary); background: var(--color-accent); }
+.kokoro-action-dialog__actions button[data-tone="danger"] {
+    border-color: var(--color-error);
+    background: color-mix(in srgb, var(--color-error) 15%, transparent);
+}
+.kokoro-action-dialog__actions button:enabled:hover { border-color: var(--color-accent); }
+.kokoro-action-dialog__actions button[data-tone="danger"]:enabled:hover { background: color-mix(in srgb, var(--color-error) 28%, transparent); border-color: var(--color-error); }
+.kokoro-action-dialog__actions button:disabled { opacity: .45; cursor: not-allowed; }
+.kokoro-action-dialog :is(button, input):focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }

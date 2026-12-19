@@ -58,7 +58,7 @@ it("credits both bundled avatars and opens their respective terms only on reques
     vi.mocked(getEngineInfo).mockResolvedValue(engine("0.4.6"));
     await render();
     expect(hasText("Hiyori Momose © Live2D Inc.")).toBe(true);
-    expect(hasText("AvatarSample_A · Kokoro")).toBe(true);
+    expect(hasText("Tsumugi")).toBe(true);
     expect(hasText("settings.about.vrm_credits")).toBe(true);
     expect(openUrl).not.toHaveBeenCalled();
     for (const [key, url] of [

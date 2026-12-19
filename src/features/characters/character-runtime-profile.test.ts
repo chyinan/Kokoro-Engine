@@ -176,6 +176,24 @@ describe("character runtime profile", () => {
     expect(resolved.cueProfileSource).toBe("user");
   });
 
+  it("prefers the committed bundled Live2D over a previous character's custom model", () => {
+    const fallback = { ...frontendState(), live2dModelSource: "user" as const };
+    const resolved = resolveFrontendRuntimeProfile(
+      preparedRuntime({ live2d_model: { source: "library", model_id: BUILTIN_LIVE2D_MODEL_PATH } }),
+      fallback,
+    );
+    expect(resolved).toMatchObject({ live2dModel: BUILTIN_LIVE2D_MODEL_PATH, live2dModelSource: "builtin" });
+  });
+
+  it("keeps a separately imported Hiyori as a user model", () => {
+    const imported = "Hiyori/hiyori_pro_t11.model3.json";
+    const resolved = resolveFrontendRuntimeProfile(
+      preparedRuntime({ live2d_model: { source: "library", model_id: imported } }),
+      frontendState(),
+    );
+    expect(resolved).toMatchObject({ live2dModel: imported, live2dModelSource: "user" });
+  });
+
   it("migrates missing or invalid source markers without discarding legacy overrides", () => {
     expect(resolveFrontendAssetSource(undefined, "legacy/model.model3.json")).toBe("user");
     expect(resolveFrontendAssetSource("corrupt", "legacy/background.webp")).toBe("user");

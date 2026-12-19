@@ -1,3 +1,4 @@
+import { SettingsSwitch } from "@/ui/widgets/settings/SettingsSwitch";
 import { commands, events, type PetConfig } from "@/lib/generated/ipc";
 import { getKokoroErrorMessage } from "@/lib/kokoro-bridge";
 import { useIsPresent } from "framer-motion";
@@ -206,30 +207,10 @@ export default function PetTab({ isActive }: { isActive: boolean }) {
         }
     };
 
-    const labelStyle: React.CSSProperties = {
-        fontSize: "12px",
-        color: "var(--color-text-secondary)",
-        textTransform: "uppercase",
-        letterSpacing: "0.08em",
-        fontWeight: 600,
-        marginBottom: "6px",
-    };
-
-    const inputStyle: React.CSSProperties = {
-        width: "100%",
-        background: "var(--color-bg-surface-soft)",
-        border: "1px solid var(--color-border)",
-        borderRadius: "8px",
-        padding: "8px 12px",
-        color: "var(--color-text-primary)",
-        fontSize: "13px",
-        outline: "none",
-    };
-
     return (
-        <div style={{ display: "flex", flexDirection: "column", gap: "20px" }}>
+        <div className="settings-stack">
             {/* Enable toggle */}
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+            <div className="settings-section settings-line">
                 <div>
                     <div style={{ fontSize: "14px", fontWeight: 600, color: "var(--color-text-primary)" }}>
                         {t("settings.pet.title")}
@@ -238,35 +219,17 @@ export default function PetTab({ isActive }: { isActive: boolean }) {
                         {t("settings.pet.description")}
                     </div>
                 </div>
-                <button
-                    role="switch"
-                    aria-label={t("settings.pet.title")}
-                    aria-checked={config.enabled}
-                    disabled={windowBusy || shortcutBusy}
-                    onClick={() => handleWindowAction(config.enabled ? "hide" : "show")}
-                    style={{
-                        width: "44px", height: "24px", borderRadius: "12px", border: "none",
-                        background: config.enabled ? "var(--color-accent)" : "var(--color-border)",
-                        cursor: "pointer", position: "relative", transition: "background 0.2s",
-                    }}
-                >
-                    <div style={{
-                        position: "absolute", top: "3px",
-                        left: config.enabled ? "23px" : "3px",
-                        width: "18px", height: "18px", borderRadius: "50%",
-                        background: "#fff", transition: "left 0.2s",
-                    }} />
-                </button>
+                <SettingsSwitch checked={config.enabled} label={t("settings.pet.title")} onClick={() => handleWindowAction(config.enabled ? "hide" : "show")} disabled={windowBusy || shortcutBusy} />
             </div>
 
             {windowError && <p role="alert">{windowError}</p>}
 
             {/* Shortcut */}
-            <div>
-                <div style={labelStyle}>{t("settings.pet.shortcut_label")}</div>
+            <div className="settings-section">
+                <div className="settings-caption">{t("settings.pet.shortcut_label")}</div>
                 <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
-                    <div style={{
-                        flex: 1, ...inputStyle,
+                    <div className="settings-key" style={{
+                        flex: 1,
                         display: "flex", alignItems: "center",
                         color: recording ? "var(--color-accent)" : "var(--color-text-primary)",
                         fontFamily: "var(--font-mono)",
@@ -292,7 +255,7 @@ export default function PetTab({ isActive }: { isActive: boolean }) {
                         {recording ? t("settings.pet.recording") : t("settings.pet.record")}
                     </button>
                 </div>
-                <div style={{ fontSize: "11px", color: "var(--color-text-muted)", marginTop: "4px" }}>
+                <div role="status" className="settings-description mt-1">
                     {saved ? t("settings.pet.saved") : t("settings.pet.shortcut_hint")}
                 </div>
                 {shortcutError !== null && (
@@ -301,8 +264,8 @@ export default function PetTab({ isActive }: { isActive: boolean }) {
             </div>
 
             {/* Reset position */}
-            <div>
-                <div style={labelStyle}>{t("settings.pet.position_label")}</div>
+            <div className="settings-section">
+                <div className="settings-caption">{t("settings.pet.position_label")}</div>
                 <button
                     disabled={windowBusy || shortcutBusy}
                     onClick={() => handleWindowAction("reset")}

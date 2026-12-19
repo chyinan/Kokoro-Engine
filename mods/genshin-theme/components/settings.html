@@ -516,6 +516,7 @@
     </div>
 
     <!-- Scripts -->
+    <script src="action-dialog.js"></script>
     <script>
         (async () => {
             // State
@@ -649,8 +650,10 @@
                 const clearBtn = document.createElement('button');
                 clearBtn.className = 'gi-btn danger';
                 clearBtn.innerText = '清空所有图片';
-                clearBtn.onclick = () => {
-                    if (confirm('确定要清空所有背景图片吗？')) Kokoro.action('clear_bg_images');
+                clearBtn.onclick = async () => {
+                    if (await askThemeAction({
+                        title: '确定要清空所有背景图片吗？', action: '清空', origin: clearBtn, danger: true,
+                    }) !== null) Kokoro.action('clear_bg_images');
                 };
                 actionsRow.appendChild(clearBtn);
 
@@ -803,11 +806,15 @@
                         renameBtn.style.marginLeft = '8px';
                         renameBtn.style.flexShrink = '0';
                         renameBtn.textContent = '重命名';
-                        renameBtn.onclick = (e) => {
+                        renameBtn.onclick = async (e) => {
                             e.stopPropagation();
-                            const nextName = prompt('输入新的模型名称', m.name);
-                            if (nextName && nextName.trim() && nextName.trim() !== m.name) {
-                                Kokoro.action('rename_live2d_model', { path: m.path, newName: nextName.trim() });
+                            const nextName = await askThemeAction({
+                                title: '重命名模型', action: '重命名', origin: renameBtn,
+                                field: { label: '新的模型名称', initialValue: m.name },
+                            });
+                            if (nextName && nextName !== m.name
+                                && (state.availableModels || []).some(item => item.path === m.path && item.name === m.name)) {
+                                Kokoro.action('rename_live2d_model', { path: m.path, newName: nextName });
                             }
                         };
                         item.appendChild(renameBtn);
@@ -832,9 +839,12 @@
                         delBtn.style.marginLeft = '8px';
                         delBtn.style.flexShrink = '0';
                         delBtn.textContent = '删除';
-                        delBtn.onclick = (e) => {
+                        delBtn.onclick = async (e) => {
                             e.stopPropagation();
-                            if (confirm(`确定删除模型 "${m.name}" 吗？`)) {
+                            const accepted = await askThemeAction({
+                                title: `确定删除模型「${m.name}」吗？`, action: '删除', origin: delBtn, danger: true,
+                            });
+                            if (accepted !== null && (state.availableModels || []).some(item => item.path === m.path && item.name === m.name)) {
                                 Kokoro.action('delete_live2d_model', { modelName: m.name });
                             }
                         };
@@ -1215,9 +1225,13 @@
                 const savePresetBtn = document.createElement('button');
                 savePresetBtn.className = 'gi-btn';
                 savePresetBtn.textContent = '保存为预设';
-                savePresetBtn.onclick = () => {
-                    const name = prompt('预设名称');
-                    if (!name) return;
+                savePresetBtn.onclick = async () => {
+                    const originalConfig = JSON.stringify(config);
+                    const name = await askThemeAction({
+                        title: '保存为预设', action: '保存', origin: savePresetBtn,
+                        field: { label: '预设名称' },
+                    });
+                    if (!name || originalConfig !== JSON.stringify(state.llmConfig || {})) return;
                     const preset = {
                         id: crypto.randomUUID(),
                         name,
@@ -2779,8 +2793,11 @@
                             delBtn.className = 'gi-btn danger';
                             delBtn.style.cssText = 'padding:2px 8px;font-size:10px;white-space:nowrap;flex-shrink:0;min-width:36px';
                             delBtn.textContent = '删除';
-                            delBtn.onclick = () => {
-                                if (confirm('确定删除这条记忆？')) {
+                            delBtn.onclick = async () => {
+                                const accepted = await askThemeAction({
+                                    title: '确定删除这条记忆？', action: '删除', origin: delBtn, danger: true,
+                                });
+                                if (accepted !== null && delBtn.isConnected) {
                                     Kokoro.action('delete_memory', { id: mem.id });
                                     _memoryFetched = false;
                                     render();
@@ -4009,10 +4026,17 @@
                 const clearBtn = document.createElement('button');
                 clearBtn.className = 'gi-btn danger';
                 clearBtn.textContent = '清空';
-                clearBtn.onclick = () => {
-                    if (!confirm('确定要清空破限提示词吗？')) return;
-                    const el = document.getElementById(textareaId);
-                    if (el) { el.value = ''; el.dispatchEvent(new Event('input')); }
+                clearBtn.onclick = async () => {
+                    const field = document.getElementById(textareaId);
+                    if (!field) return;
+                    const original = field.value;
+                    const accepted = await askThemeAction({
+                        title: '确定要清空破限提示词吗？', action: '清空', origin: clearBtn, danger: true,
+                    });
+                    if (accepted !== null && field.isConnected && field.value === original) {
+                        field.value = '';
+                        field.dispatchEvent(new Event('input'));
+                    }
                 };
                 btnRow.appendChild(clearBtn);
 
@@ -4371,16 +4395,28 @@
                     confirmBtn.style.marginTop = '10px';
                     confirmBtn.textContent = status.phase === 'importing' ? '导入中...' : '确认导入';
                     confirmBtn.disabled = status.phase === 'importing' || (!_backupImportDb && !_backupImportConfigs);
-                    confirmBtn.onclick = () => {
-                        if (!confirm('确定导入该备份吗？这可能覆盖当前数据。')) return;
+                    const readImportPlan = () => {
                         const characterPlan = buildBackupCharacterPlan();
-                        Kokoro.action('confirm_import_backup', {
+                        return {
                             import_database: _backupImportDb,
                             import_configs: _backupImportConfigs,
                             conflict_strategy: _backupConflictStrategy,
                             character_merges: characterPlan.merges,
                             ignored_characters: characterPlan.ignored
+                        };
+                    };
+                    confirmBtn.onclick = async () => {
+                        const snapshot = JSON.stringify(p);
+                        const plan = readImportPlan();
+                        const accepted = await askThemeAction({
+                            title: '导入该备份？', description: '这可能覆盖当前数据。', action: '导入',
+                            origin: confirmBtn, danger: true,
                         });
+                        if (accepted === null || !confirmBtn.isConnected || state.backupStatus?.phase === 'importing'
+                            || snapshot !== JSON.stringify(state.backupStatus?.preview)
+                            || JSON.stringify(plan) !== JSON.stringify(readImportPlan())) return;
+                        confirmBtn.disabled = true;
+                        Kokoro.action('confirm_import_backup', plan);
                     };
                     importSec.appendChild(confirmBtn);
                 }

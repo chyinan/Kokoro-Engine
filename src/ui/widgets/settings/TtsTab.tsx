@@ -1,9 +1,9 @@
-import { useState, useEffect, useMemo, useRef } from "react";
+import { SettingsSwitch } from "@/ui/widgets/settings/SettingsSwitch";
+import { useState, useEffect, useId, useMemo, useRef } from "react";
 import SpeechAlignment from "./SpeechAlignment";
 import { useTranslation } from "react-i18next";
 import { clsx } from "clsx";
 import { RefreshCw } from "lucide-react";
-import { motion } from "framer-motion";
 import { inputClasses, labelClasses, sectionHeadingClasses } from "../../styles/settings-primitives";
 import { Select } from "@/components/ui/select";
 import { createEventSubscriptions } from "@/lib/event-subscriptions";
@@ -15,6 +15,7 @@ import {
 import type { ProviderConfigData } from "@/core/types/mod";
 import { getTtsVoiceOptions, isOpenAITtsModelVoiceSupported, isReferenceCloneProviderType, normalizeTtsVoice, stripTtsProviderVoiceId } from "./tts-voice";
 import { TtsProviderCard } from "./TtsProviderCard";
+import { SettingsSlider } from "./SettingsSlider";
 
 const providerTypeLabel = (providerType: string) =>
     providerType === "headtts" ? "HeadTTS" :
@@ -102,6 +103,8 @@ export default function TtsTab({
     const [customVoiceProviderId, setCustomVoiceProviderId] = useState<string | null>(null);
     const { startPreview, stopPreview, testError } = useTtsPreview();
     const { t } = useTranslation();
+    const speedSliderId = useId();
+    const pitchSliderId = useId();
     const activeProvider = ttsConfig?.providers.find(p => p.id === ttsProviderId);
     const isActiveReferenceCloneProvider = isReferenceCloneProviderType(activeProvider?.provider_type);
     const isActiveOpenAI = activeProvider?.provider_type === "openai";
@@ -185,32 +188,20 @@ export default function TtsTab({
     };
 
     return (
-        <div className="space-y-6">
+        <div className="settings-stack">
             {/* Auto-speak toggle */}
-            <div className="flex items-center justify-between p-3 rounded-lg bg-black/20 border border-[var(--color-border)]">
+            <div className="settings-section settings-line">
                 <div>
                     <span className={labelClasses.replace("mb-2", "mb-0")}>{t("settings.tts.auto_speak.label")}</span>
                     <p className="text-[10px] text-[var(--color-text-muted)] mt-0.5">
                         {t("settings.tts.auto_speak.desc")}
                     </p>
                 </div>
-                <button
-                    onClick={() => onTtsEnabledChange(!ttsEnabled)}
-                    className={clsx(
-                        "w-10 h-5 rounded-full transition-colors relative",
-                        ttsEnabled ? "bg-[var(--color-accent)]" : "bg-[var(--color-border)]"
-                    )}
-                >
-                    <motion.div
-                        animate={{ x: ttsEnabled ? 20 : 2 }}
-                        className="absolute top-0.5 w-4 h-4 rounded-full bg-white"
-                    />
-                </button>
+                <SettingsSwitch checked={ttsEnabled} label={t("settings.tts.auto_speak.label")} onClick={() => onTtsEnabledChange(!ttsEnabled)} />
             </div>
 
             {/* Section: Playback Settings */}
-            <SpeechAlignment />
-            <div className="space-y-4">
+            <div className="settings-section space-y-4">
                 <h3 className={clsx(sectionHeadingClasses, "mb-3")}>{t("settings.tts.active_settings.title")}</h3>
 
                 {/* Active Provider Selector */}
@@ -297,22 +288,23 @@ export default function TtsTab({
 
                 {/* Speed */}
                 <div>
-                    <label className={labelClasses}>
+                    <label htmlFor={speedSliderId} className={labelClasses}>
                         {isActiveRealtime
                             ? t("settings.tts.active_settings.realtime_speed")
                             : t("settings.tts.active_settings.speed")}
                     </label>
                     <div className="flex items-center gap-3">
-                        <input
-                            type="range"
-                            min={isActiveRealtime ? "0.25" : "0.5"}
-                            max={isActiveRealtime ? "1.5" : "2.0"}
-                            step="0.1"
+                        <SettingsSlider
+                            id={speedSliderId}
+                            min={isActiveRealtime ? 0.25 : 0.5}
+                            max={isActiveRealtime ? 1.5 : 2}
+                            step={0.1}
                             value={isActiveRealtime ? String(realtimeSpeed) : ttsSpeed}
                             onChange={e => onTtsSpeedChange(e.target.value)}
-                            className="flex-1 accent-[var(--color-accent)]"
+                            className="flex-1"
+                            formatValue={value => value + "×"}
                         />
-                        <span className="text-sm font-mono text-[var(--color-text-secondary)] w-10 text-right">
+                        <span className="settings-slider-value">
                             {isActiveRealtime ? realtimeSpeed : ttsSpeed}x
                         </span>
                     </div>
@@ -321,18 +313,19 @@ export default function TtsTab({
                 {/* Pitch — only show if selected provider supports it */}
                 {providers.find(p => p.id === ttsProviderId)?.capabilities.supports_pitch && (
                     <div>
-                        <label className={labelClasses}>{t("settings.tts.active_settings.pitch")}</label>
+                        <label htmlFor={pitchSliderId} className={labelClasses}>{t("settings.tts.active_settings.pitch")}</label>
                         <div className="flex items-center gap-3">
-                            <input
-                                type="range"
-                                min="0.5"
-                                max="2.0"
-                                step="0.1"
+                            <SettingsSlider
+                                id={pitchSliderId}
+                                min={0.5}
+                                max={2}
+                                step={0.1}
                                 value={ttsPitch}
                                 onChange={e => onTtsPitchChange(e.target.value)}
-                                className="flex-1 accent-[var(--color-accent)]"
+                                className="flex-1"
+                                formatValue={value => value + "×"}
                             />
-                            <span className="text-sm font-mono text-[var(--color-text-secondary)] w-10 text-right">
+                            <span className="settings-slider-value">
                                 {ttsPitch}x
                             </span>
                         </div>
@@ -374,10 +367,11 @@ export default function TtsTab({
                 </div>
             </div>
 
-            <div className="border-t border-[var(--color-border)] opacity-50" />
 
+
+            <SpeechAlignment />
             {/* Section: Manage Providers */}
-            <div className="space-y-4">
+            <div className="settings-section space-y-4">
                 <div className="flex justify-between items-center mb-2">
                     <h3 className={sectionHeadingClasses}>{t("settings.tts.manage_providers.title")}</h3>
                     <button

@@ -72,9 +72,10 @@ fn default_avatar_is_self_contained_read_only_and_uses_its_content_id() {
     let app = tmp.path().join("empty");
     let builtin = default_model_info();
     assert!(builtin.built_in);
+    assert_eq!(builtin.name, "Tsumugi");
     assert_eq!(model_id(DEFAULT_MODEL), DEFAULT_MODEL_ID);
     let (name, version) = format::inspect(DEFAULT_MODEL).unwrap();
-    assert_eq!(name.as_deref(), Some(builtin.name.as_str()));
+    assert_eq!(name.as_deref(), Some("AvatarSample_A · Kokoro"));
     assert_eq!(version, builtin.version);
     assert_eq!(list_models(&app).unwrap(), std::slice::from_ref(&builtin));
     assert!(matches!(
@@ -110,6 +111,9 @@ fn existing_profile_with_a_matching_copy_has_one_read_only_entry() {
         fs::read(old_copy.join(MODEL_FILE)).unwrap(),
         b"previous file"
     );
+    let preserved: Value =
+        serde_json::from_slice(&fs::read(old_copy.join(INFO_FILE)).unwrap()).unwrap();
+    assert_eq!(preserved, old_info);
 }
 
 #[test]

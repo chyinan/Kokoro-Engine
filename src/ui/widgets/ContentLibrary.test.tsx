@@ -13,6 +13,7 @@ import ContentLibrary, { type ContentLibraryDependencies } from "./ContentLibrar
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 vi.mock("react-i18next", () => ({
+  Trans: ({ i18nKey }: { i18nKey: string }) => i18nKey,
   useTranslation: () => ({
     t: (key: string, options?: { readonly defaultValue?: string }) => options?.defaultValue ?? key,
   }),
@@ -53,11 +54,16 @@ function deps(overrides: Partial<ContentLibraryDependencies> = {}): ContentLibra
   return {
     listRegistry: vi.fn(async () => ({ schema_version: 1, registry_version: 1, generated_at: null, entries: [character, mod] })),
     listInstalled: vi.fn(async () => []),
+    listMods: vi.fn(async () => []),
+    pickZip: vi.fn(async () => null),
+    importZip: vi.fn(async () => ({ id: "night-theme", name: "Night Theme", version: "1.0.0", description: "", engine_version: null, layout: null, theme: null, components: {}, scripts: [], permissions: [], capabilities: [], entry: null, ui_entry: null })),
+    loadMod: vi.fn(async () => undefined),
+    unloadMod: vi.fn(async () => undefined),
     installCharacter: vi.fn(async () => ({ id: "kokoro", version: "1.0.0", name: "Kokoro", trust: "official", package_dir: "" })),
     installMod: vi.fn(async () => undefined),
     installModFromUrl: vi.fn(async () => undefined),
     update: vi.fn(async () => undefined),
-    remove: vi.fn(async () => undefined),
+    removeMod: vi.fn(async () => undefined),
     ...overrides,
   };
 }
@@ -146,7 +152,7 @@ describe("ContentLibrary", () => {
     click(container, '[data-content-action="remove:kokoro"]');
     await act(async () => { await Promise.resolve(); });
     expect(removeCharacter).toHaveBeenCalledWith(character);
-    expect(dependencies.remove).not.toHaveBeenCalled();
+    expect(dependencies.removeMod).not.toHaveBeenCalled();
     act(() => root.unmount());
   });
 
@@ -361,14 +367,12 @@ describe("ContentLibrary", () => {
   });
 
   it("hydrates installed packages from authoritative state after restart", async () => {
-    const listInstalled = vi.fn(async () => [
-      { content_type: "mod" as const, id: "night-theme", version: "1.0.0" },
-    ]);
-    const { container, root } = renderLibrary({ dependencies: deps({ listInstalled }) });
+    const listMods = vi.fn(async () => [{ id: "night-theme", name: "Night Theme", version: "1.0.0", description: "", engine_version: null, layout: null, theme: null, components: {}, scripts: [], permissions: [], capabilities: [], entry: null, ui_entry: null }]);
+    const { container, root } = renderLibrary({ dependencies: deps({ listMods }) });
     await act(async () => { await Promise.resolve(); });
     click(container, '[data-content-tab="mod"]');
     expect(container.textContent).toContain("installed");
-    expect(listInstalled).toHaveBeenCalledTimes(1);
+    expect(listMods).toHaveBeenCalledTimes(1);
     act(() => root.unmount());
   });
 });

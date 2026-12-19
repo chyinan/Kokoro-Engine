@@ -3,6 +3,7 @@ import { AlertTriangle, CheckCircle2, ExternalLink, Github, Loader2, RefreshCw, 
 import { useTranslation } from "react-i18next";
 import { clsx } from "clsx";
 import { distribution } from "@/lib/distribution";
+import { DEFAULT_VRM_MODEL_NAME } from "@/lib/generated/ipc";
 import { getEngineInfo } from "../../../lib/kokoro-bridge";
 import { sectionHeadingClasses } from "../../styles/settings-primitives";
 import logoUrl from "../../../../src-tauri/icons/128x128@2x.png";
@@ -202,7 +203,7 @@ export default function AboutTab() {
     const versionLabel = currentVersion || t("settings.about.version_unknown");
 
     return (
-        <div className="space-y-5">
+        <div className="settings-stack">
             <div className="flex flex-col items-center py-3 text-center">
                 <div className="mb-4 flex h-24 w-24 items-center justify-center rounded-xl border border-[var(--color-border)] bg-[var(--color-bg-surface-soft)] p-2 shadow-sm">
                     <img
@@ -220,8 +221,8 @@ export default function AboutTab() {
                 </div>
             </div>
 
-            <div>
-                <div className={clsx(sectionHeadingClasses, "mb-3")}>{t("settings.about.links_title")}</div>
+            <div className="settings-section">
+                <h3 className={sectionHeadingClasses}>{t("settings.about.links_title")}</h3>
                 <div className="grid gap-3 sm:grid-cols-2">
                     <button
                         type="button"
@@ -259,10 +260,10 @@ export default function AboutTab() {
                 </div>
             </div>
 
-            <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-surface-soft)] p-4">
+            <div className="settings-section">
                 <div className="mb-2 flex items-center gap-2">
                     <Tag size={16} strokeWidth={1.5} className="text-[var(--color-accent)]" />
-                    <div className={sectionHeadingClasses}>{t("settings.about.updates_title")}</div>
+                    <h3 className={sectionHeadingClasses}>{t("settings.about.updates_title")}</h3>
                 </div>
                 {distribution.channel === "steam" ? (
                     <p className="text-xs leading-relaxed text-[var(--color-text-muted)]">
@@ -292,7 +293,7 @@ export default function AboutTab() {
                 </button>
             </div>
             <div className="space-y-1 text-xs leading-relaxed text-[var(--color-text-muted)]">
-                <p>AvatarSample_A · Kokoro</p>
+                <p>{DEFAULT_VRM_MODEL_NAME}</p>
                 <p>{t("settings.about.vrm_credits")}</p>
                 <button
                     type="button"

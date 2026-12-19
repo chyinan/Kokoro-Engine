@@ -71,6 +71,7 @@ describe("locale keys parity", () => {
   it("credits the original VRM and its adaptation in every locale", () => {
     for (const { settings: { about, model } } of [en, zh, zhTw, ja, ko, ru]) {
       expect(about.vrm_credits).toContain("VRoid Project");
+      expect(about.vrm_credits).toContain("AvatarSample_A");
       expect(about.vrm_credits).toContain("pixiv Inc.");
       expect(about.vrm_credits).toContain("Kokoro");
       expect(about.vrm_terms).toContain("VRoid");

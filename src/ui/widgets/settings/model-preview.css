@@ -354,27 +354,6 @@
     border-radius: 9px;
 }
 .model-fps input { width: 82px; }
-.model-gaze-toggle {
-    flex-shrink: 0;
-    border-radius: var(--radius-full);
-    width: 41px;
-    height: 23px;
-    padding: 3px;
-    background: #41455d;
-    transition: background-color .15s;
-}
-.model-gaze-toggle::after {
-    content: "";
-    display: block;
-    background: var(--color-text-primary);
-    width: 17px;
-    height: 17px;
-    border-radius: 50%;
-    transition: transform .15s;
-}
-.model-gaze-toggle[aria-checked="true"] { background: var(--color-accent); }
-.model-gaze-toggle[aria-checked="true"]::after { transform: translateX(18px); background: #0b1d2a; }
-
 @media (max-height: 725px) {
     .model-preview-grid { min-height: 360px; }
     .model-options { gap: 14px; }

@@ -49,7 +49,7 @@ export type ContentLibraryEvent =
   | { readonly type: "operation-succeeded"; readonly operation: ContentOperation; readonly contentType: ContentLibraryTab; readonly entryId: string; readonly version?: string }
   | { readonly type: "operation-failed"; readonly operation: ContentOperation; readonly contentType: ContentLibraryTab; readonly entryId: string; readonly error: unknown }
   | { readonly type: "url-warning-opened"; readonly url: string; readonly contentType: ContentLibraryTab }
-  | { readonly type: "installed-refreshed"; readonly packages: ReadonlyArray<InstalledContentPackage> }
+  | { readonly type: "installed-refreshed"; readonly scope?: ContentLibraryTab; readonly packages: ReadonlyArray<InstalledContentPackage> }
   | { readonly type: "url-warning-dismissed" }
   | { readonly type: "error-dismissed" };
 
@@ -103,7 +103,10 @@ export function reduceContentLibraryState(
       return { ...state, pending: null, installedVersions, error: null };
     }
     case "installed-refreshed": {
-      const installedVersions: Record<string, string> = {};
+      const prefix = event.scope ? event.scope + ":" : "";
+      const installedVersions: Record<string, string> = prefix
+        ? Object.fromEntries(Object.entries(state.installedVersions).filter(([key]) => !key.startsWith(prefix)))
+        : {};
       for (const packageEntry of event.packages) {
         if (isValidContentType(packageEntry.contentType)
           && isValidContentId(packageEntry.id)
@@ -271,6 +274,9 @@ export function getActionableContentError(error: unknown): ContentActionableErro
       ? error.message
       : String(error);
   const normalized = raw.toLowerCase();
+  if (normalized === "steam_mod_restricted") {
+    return { message: "steam_mod_restricted", messageKey: "settings.privacy.mods", action: "review" };
+  }
   if (normalized.includes("incompatible") || normalized.includes("engine version")) {
     return {
       message: "This package is not compatible with the current engine. Review the compatibility range and choose another version.",

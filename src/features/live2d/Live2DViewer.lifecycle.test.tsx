@@ -12,6 +12,7 @@ import { parseCharacterCueProfile } from "../characters/character-cue-profile";
 import { getLive2dModelProfile, onChatCue, type ChatViewSnapshot, type Live2dModelProfile } from "../../lib/kokoro-bridge";
 import { chatApplication } from "../../lib/chat/application";
 import { listen } from "@tauri-apps/api/event";
+import { HOME_AVATAR_POSITION } from "../avatar/avatar-position";
 
 vi.mock("../../lib/chat/application", () => ({ chatApplication: { getSnapshot: vi.fn() } }));
 vi.mock("./pixi-runtime", () => ({
@@ -37,7 +38,8 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) })
 function queueModel() {
   const handlers = new Map<string, (event: unknown) => void>();
   const model = {
-    width: 200, height: 400, scale: { set: vi.fn() },
+    x: 0, y: 0, width: 200, height: 400, scale: { set: vi.fn() },
+    getBounds: () => ({ x: model.x, y: model.y, width: model.width, height: model.height }),
     destroy: vi.fn(), hitTest: vi.fn(() => ["Head"]),
     on: (name: string, handler: (event: unknown) => void) => handlers.set(name, handler),
   };
@@ -157,6 +159,50 @@ describe("Live2DViewer subscription lifecycle", () => {
     expect(Live2DModel.from).toHaveBeenCalledOnce();
     expect(model.destroy).not.toHaveBeenCalled();
     expect(model.scale.set).toHaveBeenLastCalledWith(2.25);
+  });
+
+  it("shares the main two-axis position with VRM and never applies it to an opt-out viewer", async () => {
+    const first = queueModel();
+    const reopened = queueModel();
+    const pet = queueModel();
+    const props = { ...HOME_AVATAR_POSITION, modelUrl: "a" };
+    const x = props.horizontalOffsetStorageKey!;
+    const y = props.verticalOffsetStorageKey!;
+    localStorage.setItem(x, "25");
+    await act(async () => root.render(<Live2DViewer {...props} />));
+    const canvas = container.querySelector("canvas")!;
+    const stage = canvas.parentElement!;
+    vi.spyOn(canvas, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 800, 600));
+    const pointer = (type: string, button: number, clientX: number, clientY: number, target: EventTarget = canvas) =>
+      target.dispatchEvent(Object.assign(new MouseEvent(type, { bubbles: true, button, clientX, clientY }), { pointerId: 1 }));
+    expect(first.model).toMatchObject({ x: 325, y: 100 });
+    pointer("pointerdown", 0, 400, 250);
+    pointer("pointermove", 0, 455, 275);
+    pointer("pointerup", 0, 455, 275);
+    pointer("pointerdown", 2, 10, 10);
+    pointer("pointermove", 2, 455, 275);
+    pointer("pointerup", 2, 455, 275);
+    expect(first.model).toMatchObject({ x: 325, y: 100 });
+    pointer("pointerdown", 2, 400, 250);
+    pointer("pointermove", 2, 402, 250);
+    expect(stage.style.cursor).toBe("");
+    pointer("pointermove", 2, 400, 200);
+    expect(first.model).toMatchObject({ x: 325, y: 50 });
+    pointer("pointercancel", 2, 400, 200, window);
+    expect(first.model).toMatchObject({ x: 325, y: 100 });
+    expect(localStorage.getItem(y)).toBeNull();
+    pointer("pointerdown", 2, 400, 250);
+    pointer("pointermove", 2, 450, 275);
+    pointer("pointerup", 2, 450, 275, window);
+    expect(first.model).toMatchObject({ x: 375, y: 125 });
+    expect(localStorage.getItem(x)).toBe("75");
+    expect(localStorage.getItem(y)).toBe("25");
+    expect(stage.style.cursor).toBe("");
+    await act(async () => root.render(<Live2DViewer {...props} modelUrl="b" />));
+    expect(reopened.model).toMatchObject({ x: 375, y: 125 });
+    await act(async () => root.render(<Live2DViewer modelUrl="pet" />));
+    expect(pet.model).toMatchObject({ x: 300, y: 100 });
+    expect(localStorage.getItem(y)).toBe("25");
   });
 
   it("releases subscriptions whose registration finishes after unmount", async () => {

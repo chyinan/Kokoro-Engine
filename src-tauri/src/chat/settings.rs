@@ -1,4 +1,4 @@
-use crate::ai::context::{AIOrchestrator, DEFAULT_MAX_MESSAGE_CHARS};
+use crate::ai::context::{AIOrchestrator, DEFAULT_CONTEXT_STRATEGY, DEFAULT_MAX_MESSAGE_CHARS};
 use crate::config::{load_optional_json_config, save_json_config};
 use crate::error::KokoroError;
 use serde::{Deserialize, Serialize};
@@ -21,8 +21,10 @@ impl ContextSettings {
     }
 
     fn normalized(mut self) -> Self {
-        if self.strategy != "summary" {
-            self.strategy = "window".into();
+        // A saved legacy window value may be intentional; older builds also
+        // wrote it when the length limit changed. There is no provenance bit.
+        if !matches!(self.strategy.as_str(), "window" | DEFAULT_CONTEXT_STRATEGY) {
+            self.strategy = DEFAULT_CONTEXT_STRATEGY.into();
         }
         self.max_message_chars = self.max_message_chars.clamp(100, 50_000);
         self
@@ -64,7 +66,10 @@ pub(crate) async fn restore_preferences(state: &AIOrchestrator, directory: &Path
         "CONTEXT",
     ) {
         let settings = ContextSettings {
-            strategy: value["strategy"].as_str().unwrap_or("window").to_owned(),
+            strategy: value["strategy"]
+                .as_str()
+                .unwrap_or(DEFAULT_CONTEXT_STRATEGY)
+                .to_owned(),
             max_message_chars: value["max_message_chars"]
                 .as_u64()
                 .and_then(|max| usize::try_from(max).ok())
@@ -111,6 +116,40 @@ pub(crate) async fn save_proactive_enabled(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn context_default_and_compatibility_do_not_rewrite_preferences() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("context_settings.json");
+        let state = AIOrchestrator::new("sqlite::memory:").await.unwrap();
+        restore_preferences(&state, dir.path()).await;
+        assert_eq!(
+            state.get_context_settings().await,
+            (DEFAULT_CONTEXT_STRATEGY.into(), DEFAULT_MAX_MESSAGE_CHARS)
+        );
+        assert!(!path.exists());
+
+        for (stored, expected) in [
+            (r#"{"max_message_chars":8000}"#, DEFAULT_CONTEXT_STRATEGY),
+            (
+                r#"{"strategy":"unknown","max_message_chars":8000}"#,
+                DEFAULT_CONTEXT_STRATEGY,
+            ),
+            (
+                r#"{"strategy":"window","max_message_chars":8000}"#,
+                "window",
+            ),
+            (
+                r#"{"strategy":"summary","max_message_chars":8000}"#,
+                "summary",
+            ),
+        ] {
+            std::fs::write(&path, stored).unwrap();
+            restore_preferences(&state, dir.path()).await;
+            assert_eq!(state.get_context_settings().await, (expected.into(), 8000));
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), stored);
+        }
+    }
 
     #[tokio::test]
     async fn failed_writes_preserve_all_running_preferences() {

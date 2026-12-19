@@ -2,10 +2,10 @@
 
 import { describe, expect, it } from "vitest";
 
-import type { CommittedCharacterRuntime } from "../lib/kokoro-bridge";
-import { selectPetModelPath } from "./pet-runtime-selection";
+import { BUILTIN_LIVE2D_MODEL_PATH, type CommittedCharacterRuntime } from "../lib/kokoro-bridge";
+import { selectPetModelPath, selectPetModelSelection } from "./pet-runtime-selection";
 
-const fallback = "__builtin__/hiyori/hiyori_pro_t11.model3.json";
+const fallback = BUILTIN_LIVE2D_MODEL_PATH;
 
 function committed(reference: CommittedCharacterRuntime["runtime"]["live2d_model"]): CommittedCharacterRuntime {
   return {
@@ -50,5 +50,17 @@ describe("pet committed runtime model selection", () => {
   it("keeps the safe built-in model while committed runtime is unavailable", () => {
     expect(selectPetModelPath(null, fallback)).toBe(fallback);
     expect(selectPetModelPath(committed(null), fallback)).toBe(fallback);
+  });
+
+  it("uses a committed bundled choice before a cached user path when reopening the pet", () => {
+    const cached = "Hiyori/hiyori_pro_t11.model3.json";
+    expect(selectPetModelSelection(
+      committed({ source: "library", model_id: fallback }), fallback, cached,
+    )).toEqual({ modelPath: fallback, source: "builtin" });
+    expect(selectPetModelSelection(
+      committed({ source: "library", model_id: cached }), fallback, fallback,
+    )).toEqual({ modelPath: cached, source: "user" });
+    expect(selectPetModelSelection(committed(null), fallback, cached))
+      .toEqual({ modelPath: cached, source: "user" });
   });
 });

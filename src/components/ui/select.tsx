@@ -27,6 +27,82 @@ export interface SelectProps {
     emptyMessage?: string;
 }
 
+const SIDE_GAP = 8;
+const MENU_WIDTH = 320;
+const MENU_HEIGHT = 320;
+
+interface ViewportBounds {
+    left: number;
+    top: number;
+    width: number;
+    height: number;
+}
+
+function visualBounds(): ViewportBounds {
+    const { visualViewport, document: { documentElement } } = window;
+    return {
+        left: visualViewport?.offsetLeft ?? 0,
+        top: visualViewport?.offsetTop ?? 0,
+        width: visualViewport?.width || documentElement.clientWidth || window.innerWidth,
+        height: visualViewport?.height || documentElement.clientHeight || window.innerHeight,
+    };
+}
+
+function isAnchorVisible(anchor: HTMLElement, rect: DOMRect, bounds: ViewportBounds) {
+    let { left, top } = bounds;
+    let right = left + bounds.width;
+    let bottom = top + bounds.height;
+    for (let parent = anchor.parentElement; parent && parent !== document.body; parent = parent.parentElement) {
+        const { overflowX, overflowY } = window.getComputedStyle(parent);
+        if (overflowX === "visible" && overflowY === "visible") continue;
+        const clip = parent.getBoundingClientRect();
+        if (/^(auto|scroll|hidden|clip|overlay)$/.test(overflowX) && clip.width > 0) {
+            left = Math.max(left, clip.left);
+            right = Math.min(right, clip.right);
+        }
+        if (/^(auto|scroll|hidden|clip|overlay)$/.test(overflowY) && clip.height > 0) {
+            top = Math.max(top, clip.top);
+            bottom = Math.min(bottom, clip.bottom);
+        }
+    }
+    return rect.right > left && rect.left < right && rect.bottom > top && rect.top < bottom;
+}
+
+function positionMenu(
+    trigger: HTMLButtonElement, rect: DOMRect, menu: HTMLDivElement,
+    list: HTMLDivElement, viewport: ViewportBounds,
+) {
+    if (!rect.width || !rect.height) {
+        if (menu.dataset.placement) menu.style.visibility = "hidden";
+        return;
+    }
+    if (!isAnchorVisible(trigger, rect, viewport)) {
+        menu.style.visibility = "hidden";
+        return;
+    }
+    const widthLimit = Math.max(0, viewport.width - 2 * SIDE_GAP);
+    menu.style.minWidth = Math.min(rect.width, widthLimit) + "px";
+    menu.style.maxWidth = Math.min(Math.max(MENU_WIDTH, rect.width), widthLimit) + "px";
+
+    // The portal's intrinsic width can be far smaller than the 320 px cap.
+    // Subtract only its measured width so short menus stay directly above/below the trigger.
+    const menuWidth = menu.getBoundingClientRect().width;
+    const left = Math.max(viewport.left + SIDE_GAP, Math.min(rect.left, viewport.left + viewport.width - SIDE_GAP - menuWidth));
+    const chromeHeight = Math.max(0, menu.getBoundingClientRect().height - list.getBoundingClientRect().height);
+    const desiredHeight = Math.min(MENU_HEIGHT, chromeHeight + list.scrollHeight);
+    const above = rect.top - viewport.top - 2 * SIDE_GAP;
+    const below = viewport.top + viewport.height - rect.bottom - 2 * SIDE_GAP;
+    const up = below < desiredHeight && above > below;
+    const room = Math.max(0, Math.min(MENU_HEIGHT, up ? above : below));
+
+    list.style.maxHeight = Math.max(0, room - chromeHeight) + "px";
+    const menuHeight = menu.getBoundingClientRect().height;
+    menu.style.left = left + "px";
+    menu.style.top = (up ? rect.top - SIDE_GAP - menuHeight : rect.bottom + SIDE_GAP) + "px";
+    menu.style.visibility = "visible";
+    menu.dataset.placement = up ? "above" : "below";
+}
+
 const Select = React.forwardRef<HTMLDivElement, SelectProps>(
     (
         {
@@ -43,29 +119,53 @@ const Select = React.forwardRef<HTMLDivElement, SelectProps>(
         ref
     ) => {
         const [open, setOpen] = React.useState(false);
-        const [dropUp, setDropUp] = React.useState(false);
         const [searchQuery, setSearchQuery] = React.useState("");
-        const [coords, setCoords] = React.useState({ top: 0, left: 0, width: 0 });
+        const listId = React.useId();
+        const focusOnOpen = React.useRef<"first" | "last" | null>(null);
         const containerRef = React.useRef<HTMLDivElement>(null);
         const triggerRef = React.useRef<HTMLButtonElement>(null);
         const portalRef = React.useRef<HTMLDivElement>(null);
+        const optionListRef = React.useRef<HTMLDivElement>(null);
         const searchInputRef = React.useRef<HTMLInputElement>(null);
+
+        function optionButtons() {
+            return Array.from(portalRef.current?.querySelectorAll<HTMLButtonElement>('[role="option"]:not(:disabled)') ?? []);
+        }
+
+        function closeAndFocusTrigger() {
+            setOpen(false);
+            triggerRef.current?.focus({ preventScroll: true });
+        }
 
         React.useImperativeHandle(ref, () => containerRef.current!);
 
-        const updateCoords = React.useCallback(() => {
-            if (containerRef.current) {
-                const rect = containerRef.current.getBoundingClientRect();
-                const spaceBelow = window.innerHeight - rect.bottom;
-                const shouldDropUp = spaceBelow < 300;
-                setDropUp(shouldDropUp);
-                setCoords({
-                    top: shouldDropUp ? rect.top : rect.bottom,
-                    left: rect.left,
-                    width: rect.width,
-                });
+        React.useLayoutEffect(() => {
+            const trigger = triggerRef.current;
+            const menu = portalRef.current;
+            const list = optionListRef.current;
+            if (!open || !trigger || !menu || !list) return;
+
+            let frame = 0;
+            let lastFrame: number[] = [];
+            function tick() {
+                if (!trigger || !menu || !list) return;
+                const rect = trigger.getBoundingClientRect();
+                const viewport = visualBounds();
+                const geometry = [
+                    rect.left, rect.top, rect.width, rect.height, viewport.left,
+                    viewport.top, viewport.width, viewport.height, menu.offsetWidth, list.scrollHeight,
+                ];
+                if (geometry.some((value, index) => value !== lastFrame[index])) {
+                    lastFrame = geometry;
+                    positionMenu(trigger, rect, menu, list, viewport);
+                }
+                // During the settings modal's layout animation, the trigger can
+                // move without firing resize/scroll or changing its own dimensions.
+                frame = window.requestAnimationFrame(tick);
             }
-        }, []);
+            tick();
+            return () => window.cancelAnimationFrame(frame);
+        }, [open]);
 
         React.useEffect(() => {
             if (!open) {
@@ -73,7 +173,16 @@ const Select = React.forwardRef<HTMLDivElement, SelectProps>(
                 return;
             }
 
-            updateCoords();
+            if (focusOnOpen.current) {
+                const choices = optionButtons();
+                const option = choices.find(choice => choice.getAttribute("aria-selected") === "true")
+                    ?? (focusOnOpen.current === "first" ? choices[0] : choices[choices.length - 1]);
+                focusOnOpen.current = null;
+                if (option) {
+                    option.focus();
+                    return;
+                }
+            }
 
             if (!searchable) return;
 
@@ -82,7 +191,7 @@ const Select = React.forwardRef<HTMLDivElement, SelectProps>(
             }, 50);
 
             return () => window.clearTimeout(timer);
-        }, [open, searchable, updateCoords]);
+        }, [open, searchable]);
 
         React.useEffect(() => {
             if (!open) return;
@@ -94,47 +203,22 @@ const Select = React.forwardRef<HTMLDivElement, SelectProps>(
                 }
             };
 
-            const scrollHandler = () => {
-                updateCoords();
-            };
-
             document.addEventListener("mousedown", handler);
             document.addEventListener("focusin", handler);
-            window.addEventListener("scroll", scrollHandler, true);
-            window.addEventListener("resize", scrollHandler);
 
             return () => {
                 document.removeEventListener("mousedown", handler);
                 document.removeEventListener("focusin", handler);
-                window.removeEventListener("scroll", scrollHandler, true);
-                window.removeEventListener("resize", scrollHandler);
             };
-        }, [open, updateCoords]);
+        }, [open]);
 
         const handleToggle = () => {
             if (disabled) return;
-            // Compute coords synchronously *before* opening so the portal's first
-            // render already has the correct position.  Without this, `coords`
-            // starts at {0,0} and gets updated only after the effect runs on the
-            // next tick – causing the dropdown to briefly appear at the top-left
-            // and triggering the entry animation from there.  On macOS WebKit the
-            // GPU compositor renders that stale frame visibly; Windows/Linux
-            // WebView2 tends to swallow it.
-            if (!open && containerRef.current) {
-                // Some WebViews do not focus buttons on pointer activation.
-                triggerRef.current?.focus({ preventScroll: true });
-                const rect = containerRef.current.getBoundingClientRect();
-                const spaceBelow = window.innerHeight - rect.bottom;
-                const shouldDropUp = spaceBelow < 300;
-                setDropUp(shouldDropUp);
-                setCoords({
-                    top: shouldDropUp ? rect.top : rect.bottom,
-                    left: rect.left,
-                    width: rect.width,
-                });
-            }
-            setOpen(v => !v);
+            // Some WebViews do not focus buttons on pointer activation.
+            if (!open) triggerRef.current?.focus({ preventScroll: true });
+            setOpen(value => !value);
         };
+
 
         const isGrouped = (opts: SelectOption[] | SelectGroup[]): opts is SelectGroup[] => {
             return opts.length > 0 && 'options' in opts[0];
@@ -182,22 +266,13 @@ const Select = React.forwardRef<HTMLDivElement, SelectProps>(
             <div
                 id="select-portal-root"
                 ref={portalRef}
-                style={{
-                    position: "fixed",
-                    top: dropUp ? "auto" : `${coords.top + 8}px`,
-                    bottom: dropUp ? `${window.innerHeight - coords.top + 8}px` : "auto",
-                    left: `${coords.left}px`,
-                    minWidth: `${coords.width}px`,
-                    width: "max-content",
-                    maxWidth: "320px",
-                    maxHeight: "320px",
-                }}
+                style={{ position: "fixed", width: "max-content" }}
                 className={cn(
-                    "z-[9999] overflow-hidden sticky-dropdown",
+                    "invisible z-[9999] overflow-hidden sticky-dropdown",
                     "bg-[var(--color-bg-elevated)] border border-white/10",
                     "rounded-xl leading-normal",
                     "shadow-[0_12px_40px_rgba(0,0,0,0.5),0_0_0_1px_rgba(255,255,255,0.05)]",
-                    "animate-in fade-in zoom-in-95 duration-200"
+                    "animate-in fade-in duration-150 motion-reduce:animate-none"
                 )}
             >
                 {searchable && (
@@ -210,6 +285,7 @@ const Select = React.forwardRef<HTMLDivElement, SelectProps>(
                             <input
                                 ref={searchInputRef}
                                 type="text"
+                                aria-label={searchPlaceholder}
                                 value={searchQuery}
                                 onChange={(e) => setSearchQuery(e.target.value)}
                                 placeholder={searchPlaceholder}
@@ -222,6 +298,8 @@ const Select = React.forwardRef<HTMLDivElement, SelectProps>(
                             />
                             {searchQuery && (
                                 <button
+                                    type="button"
+                                    aria-label={searchPlaceholder}
                                     onClick={() => setSearchQuery("")}
                                     className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-[var(--color-text-muted)] hover:text-white transition-colors"
                                 >
@@ -232,7 +310,8 @@ const Select = React.forwardRef<HTMLDivElement, SelectProps>(
                     </div>
                 )}
 
-                <div className="max-h-[300px] overflow-y-auto py-1 scrollbar-thin">
+                <div ref={optionListRef} id={listId} role="listbox" aria-label={displayLabel || searchPlaceholder}
+                    className="overflow-y-auto py-1 scrollbar-thin">
                     {totalFilteredCount === 0 ? (
                         <div className="px-4 py-8 text-center">
                             <p className="text-xs text-[var(--color-text-muted)]">
@@ -248,17 +327,23 @@ const Select = React.forwardRef<HTMLDivElement, SelectProps>(
                                     </div>
                                 )}
                                 {group.options.map(opt => (
-                                    <div
+                                    <button
                                         key={opt.value}
+                                        type="button"
+                                        role="option"
+                                        aria-selected={opt.value === value}
+                                        tabIndex={-1}
+                                        disabled={opt.disabled}
                                         onClick={() => {
                                             if (!opt.disabled) {
+                                                closeAndFocusTrigger();
                                                 onChange(opt.value);
-                                                setOpen(false);
                                             }
                                         }}
                                         className={cn(
-                                            "mx-1 px-3 py-2 rounded-lg text-sm cursor-pointer",
+                                            "mx-1 w-[calc(100%-0.5rem)] px-3 py-2 rounded-lg text-left text-sm cursor-pointer",
                                             "flex items-center justify-between gap-2",
+                                            "focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--color-accent)]",
                                             "transition-all duration-150",
                                             opt.value === value
                                                 ? "bg-[var(--color-accent)]/10 text-[var(--color-accent)] font-medium"
@@ -277,7 +362,7 @@ const Select = React.forwardRef<HTMLDivElement, SelectProps>(
                                         {opt.value === value && (
                                             <Check size={14} className="shrink-0" />
                                         )}
-                                    </div>
+                                    </button>
                                 ))}
                             </React.Fragment>
                         ))
@@ -291,16 +376,40 @@ const Select = React.forwardRef<HTMLDivElement, SelectProps>(
                 ref={containerRef}
                 // React also bubbles keys from this select's portalled search field.
                 onKeyDown={e => {
-                    if (!open || e.key !== "Escape" || e.defaultPrevented || e.nativeEvent.isComposing || e.repeat) return;
-                    e.preventDefault();
-                    e.stopPropagation();
-                    setOpen(false);
-                    triggerRef.current?.focus({ preventScroll: true });
+                    if (disabled || e.defaultPrevented || e.nativeEvent.isComposing) return;
+                    if (!open) {
+                        if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+                            e.preventDefault();
+                            focusOnOpen.current = e.key === "ArrowDown" ? "first" : "last";
+                            handleToggle();
+                        }
+                        return;
+                    }
+                    if (e.key === "Escape" && !e.repeat) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        closeAndFocusTrigger();
+                    } else if (e.key === "Tab") {
+                        closeAndFocusTrigger();
+                    } else if (e.key === "ArrowUp" || e.key === "ArrowDown"
+                        || ((e.key === "Home" || e.key === "End") && e.target !== searchInputRef.current)) {
+                        e.preventDefault();
+                        const choices = optionButtons();
+                        const current = choices.findIndex(choice => choice === document.activeElement);
+                        const index = e.key === "Home" ? 0 : e.key === "End" ? choices.length - 1
+                            : e.key === "ArrowDown" ? Math.min(current + 1, choices.length - 1)
+                                : current < 0 ? choices.length - 1 : Math.max(current - 1, 0);
+                        choices[index]?.focus();
+                    }
                 }}
                 className={cn("relative w-full", className)}
             >
                 <button
                     type="button"
+                    data-select-trigger=""
+                    aria-haspopup="listbox"
+                    aria-expanded={open}
+                    aria-controls={open ? listId : undefined}
                     ref={triggerRef}
                     disabled={disabled}
                     onClick={handleToggle}

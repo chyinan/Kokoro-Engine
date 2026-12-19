@@ -1,5 +1,6 @@
+import { SettingsSwitch } from "@/ui/widgets/settings/SettingsSwitch";
 import { events } from "@/lib/generated/ipc";
-import { useState, useEffect, useCallback, useRef, useLayoutEffect } from "react";
+import { useState, useEffect, useCallback, useId, useRef, useLayoutEffect } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { clsx } from "clsx";
 import { useTranslation } from "react-i18next";
@@ -22,6 +23,7 @@ import {
     stripStructuredMemoryPrefix,
 } from "./memory/memory-display-content";
 import { getMemoryCharacterOptions } from "./memory/character-memory-selection";
+import { SettingsSlider } from "./settings/SettingsSlider";
 
 interface MemoryPanelProps {
     characterId: string;
@@ -40,6 +42,7 @@ const PAGE_SIZE = 50;
 
 export default function MemoryPanel({ characterId }: MemoryPanelProps) {
     const { t } = useTranslation();
+    const importanceSliderId = useId();
     const [view, setView] = useState<ViewMode>("list");
     const [memories, setMemories] = useState<MemoryRecord[]>([]);
     const [total, setTotal] = useState(0);
@@ -222,7 +225,7 @@ export default function MemoryPanel({ characterId }: MemoryPanelProps) {
                         {t("settings.memory.count", { count: total })}
                     </span>
                 </div>
-                <div className="rounded-lg border border-[var(--color-border)] bg-black/20 p-3">
+                <div className="settings-section">
                     <div className="flex items-center justify-between gap-4">
                         <div className="min-w-0 flex-1 space-y-1">
                             <div className="text-sm font-heading font-semibold text-[var(--color-text-primary)]">
@@ -232,24 +235,8 @@ export default function MemoryPanel({ characterId }: MemoryPanelProps) {
                                 {t("settings.memory.toggle.desc")}
                             </p>
                         </div>
-                        <button
-                            onClick={handleToggleMemory}
-                            disabled={togglingMemory}
-                            className={clsx(
-                                "relative h-6 w-11 shrink-0 rounded-full transition-colors disabled:opacity-60",
-                                memoryEnabled ? "bg-[var(--color-accent)]" : "bg-[var(--color-border)]"
-                            )}
-                            role="switch"
-                            aria-checked={memoryEnabled}
-                            aria-label={t("settings.memory.toggle.label")}
-                        >
-                            <span
-                                className={clsx(
-                                    "absolute left-0.5 top-0.5 h-5 w-5 rounded-full bg-white transition-transform",
-                                    memoryEnabled && "translate-x-5"
-                                )}
-                            />
-                        </button>
+                        <SettingsSwitch checked={memoryEnabled} label={t("settings.memory.toggle.label")} onClick={handleToggleMemory}
+                            disabled={togglingMemory} />
                     </div>
                     {toggleError && <p role="alert" className="mt-2 text-xs text-red-300">{toggleError}</p>}
                     {!memoryEnabled && (
@@ -279,7 +266,7 @@ export default function MemoryPanel({ characterId }: MemoryPanelProps) {
                     </div>
                 )}
 
-                <div className="flex bg-black/20 rounded-lg p-1 gap-1 border border-white/5">
+                <div className="grid grid-cols-2 sm:grid-cols-4 bg-black/20 rounded-lg p-1 gap-1 border border-white/5">
                     {[
                         { id: "list", label: t("settings.memory.tabs.list"), icon: List },
                         { id: "timeline", label: t("settings.memory.tabs.timeline"), icon: Calendar },
@@ -288,6 +275,8 @@ export default function MemoryPanel({ characterId }: MemoryPanelProps) {
                     ].map(tab => (
                         <button
                             key={tab.id}
+                            type="button"
+                            aria-pressed={view === tab.id}
                             onClick={() => setView(tab.id as ViewMode)}
                             className={clsx(
                                 "flex-1 flex items-center justify-center gap-2 py-1.5 rounded text-xs transition-colors",
@@ -311,6 +300,7 @@ export default function MemoryPanel({ characterId }: MemoryPanelProps) {
                         />
                         <input
                             type="text"
+                            aria-label={t("settings.memory.search.placeholder")}
                             value={searchQuery}
                             onChange={(e) => setSearchQuery(e.target.value)}
                             placeholder={t("settings.memory.search.placeholder")}
@@ -403,21 +393,21 @@ export default function MemoryPanel({ characterId }: MemoryPanelProps) {
                                                 autoFocus
                                             />
                                             <div className="flex items-center gap-3">
-                                                <label className="text-[10px] font-heading uppercase tracking-wider text-[var(--color-text-muted)]">
+                                                <label htmlFor={importanceSliderId} className="text-[10px] font-heading uppercase tracking-wider text-[var(--color-text-muted)]">
                                                     {t("settings.memory.edit.importance")}
                                                 </label>
-                                                <input
-                                                    type="range"
-                                                    min="0"
-                                                    max="1"
-                                                    step="0.1"
+                                                <SettingsSlider
+                                                    id={importanceSliderId}
+                                                    min={0}
+                                                    max={1}
+                                                    step={0.1}
                                                     value={draft.importance}
                                                     onChange={e => setDraft({ ...draft, importance: e.target.valueAsNumber })}
-                                                    className="flex-1 accent-[var(--color-accent)]"
+                                                    className="flex-1"
                                                 />
                                                 <span
                                                     className={clsx(
-                                                        "text-[10px] font-mono px-1.5 py-0.5 rounded border",
+                                                        "settings-slider-value",
                                                         getImportanceColor(draft.importance)
                                                     )}
                                                 >

@@ -6,6 +6,7 @@ import { BUILTIN_LIVE2D_MODEL_PATH, setActiveLive2dModel } from "@/lib/kokoro-br
 import { live2dUrl } from "@/lib/utils";
 import { distribution } from "@/lib/distribution";
 import type { AvatarDisplayMode, AvatarModel, BackgroundLight } from "@/features/avatar/AvatarStage";
+import { HOME_AVATAR_POSITION } from "@/features/avatar/avatar-position";
 import { mapLive2dModelUrl, type Live2dModelSource } from "@/features/live2d/live2d-model-url";
 import type { LayoutConfig } from "../layout/types";
 import { shouldEnableChatPanel } from "../layout/layout-interaction";
@@ -13,7 +14,6 @@ import { shouldEnableChatPanel } from "../layout/layout-interaction";
 const CHAT_PANEL_MIN_WIDTH = 350;
 const CHAT_PANEL_RESIZE_GUTTER = 160;
 const CHAT_PANEL_WIDTH_CSS_VAR = "--kokoro-chat-panel-width";
-const HOME_LIVE2D_HORIZONTAL_OFFSET_STORAGE_KEY = "kokoro_live2d_home_horizontal_offset";
 
 function clampChatPanelWidth(width: number): number {
   const roundedWidth = Math.round(width);
@@ -68,8 +68,7 @@ function createLayout(options: {
             gazeTracking: options.gazeTracking,
             maxFps: options.renderFps,
             onModelLoaded: options.onModelLoaded,
-            enableHorizontalDrag: true,
-            horizontalOffsetStorageKey: HOME_LIVE2D_HORIZONTAL_OFFSET_STORAGE_KEY,
+            ...HOME_AVATAR_POSITION,
           }
         },
         {

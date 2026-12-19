@@ -172,8 +172,8 @@ export default function BotTab({
     });
 
     return (
-        <div className="space-y-6">
-            <div className="space-y-3">
+        <div className="settings-stack">
+            <div className="settings-section space-y-3">
                 <div className="flex items-center gap-2">
                     <Bot size={16} strokeWidth={1.5} className="text-[var(--color-accent)]" />
                     <div className="text-sm font-heading font-semibold">{t("bot.title")}</div>
@@ -188,10 +188,8 @@ export default function BotTab({
                 </div>
             </div>
 
-            <div className="h-px bg-[var(--color-border)]" />
-
             {selected && platform && (
-                <div key={platform} className="space-y-6">
+                <div key={platform} className="settings-section space-y-5">
                     <PlatformHeader
                         icon={selected.icon}
                         title={selected.label}

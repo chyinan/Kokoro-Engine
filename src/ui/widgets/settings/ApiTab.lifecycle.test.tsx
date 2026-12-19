@@ -20,7 +20,7 @@ beforeEach(() => {
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
-  vi.spyOn(bridge, "getContextSettings").mockResolvedValue({ strategy: "window", max_message_chars: 2000 });
+  vi.spyOn(bridge, "getContextSettings").mockResolvedValue({ strategy: "summary", max_message_chars: 2000 });
   vi.spyOn(bridge, "saveLlmConfig").mockResolvedValue(undefined);
   vi.spyOn(bridge, "testLlmConnection").mockResolvedValue({ tested_targets: [] });
 });
@@ -51,6 +51,19 @@ const edit = (selector: string, value: string) => act(async () => {
   const field = container.querySelector<HTMLInputElement>(selector)!;
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, value);
   field.dispatchEvent(new Event("input", { bubbles: true }));
+});
+const openedDialog = () => document.querySelector<HTMLDialogElement>("dialog.kokoro-action-dialog[open]")!;
+const modalButton = (selector: string) => openedDialog().querySelector<HTMLButtonElement>(selector)!;
+const editDialog = (value: string) => act(async () => {
+  const input = openedDialog().querySelector("input")!;
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+});
+const presetAction = (title: string) => act(async () => {
+  const button = [...container.querySelectorAll<HTMLButtonElement>("button[title]")]
+    .find(node => node.title === title)!;
+  button.focus();
+  button.click();
 });
 
 it("ignores a pending server discovery after switching providers", async () => {
@@ -90,6 +103,97 @@ it("recovers an empty provider list and reuses a quick setup on the next visit",
   expect(draft.providers).toHaveLength(2);
   expect(draft.active_provider).toBe("deepseek");
   expect(draft.providers[0].model).toBe("personal-model");
+});
+
+it("keeps adding providers separate from saved presets and returns focus to the disclosure", async () => {
+  await render({ active_provider: "", providers: [] });
+  const [add, presets] = container.querySelectorAll<HTMLButtonElement>(".provider-actions button");
+  const panel = (button: HTMLButtonElement) => document.getElementById(button.getAttribute("aria-controls")!)!;
+  expect(panel(add).hidden).toBe(false);
+  expect(panel(presets).hidden).toBe(true);
+  expect(add.textContent).toBe("settings.workflow.add");
+  expect(presets.textContent).toBe("settings.workflow.saved");
+  expect(add.parentElement).toBe(presets.parentElement);
+  expect(panel(add).parentElement).toBe(add.parentElement!.parentElement);
+
+  await click("settings.workflow.saved");
+  expect(panel(presets).hidden).toBe(false);
+  expect(panel(add).hidden).toBe(false);
+  await click("DeepSeek");
+
+  expect(panel(add).hidden).toBe(true);
+  expect(panel(presets).hidden).toBe(false);
+  expect(document.activeElement).toBe(add);
+  expect(bridge.saveLlmConfig).not.toHaveBeenCalled();
+});
+
+it("cancels or rejects blank preset names without a write, then saves one named preset", async () => {
+  await render();
+  await click("settings.workflow.saved");
+  await presetAction("settings.api.preset.save");
+  const opener = container.querySelector('button[title="settings.api.preset.save"]');
+  expect(document.activeElement).toBe(openedDialog().querySelector("input"));
+  await editDialog("   ");
+  expect(modalButton('[type="submit"]').disabled).toBe(true);
+  expect(bridge.saveLlmConfig).not.toHaveBeenCalled();
+  await act(async () => openedDialog().dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })));
+  expect(openedDialog()).toBeNull();
+  expect(document.activeElement).toBe(opener);
+  expect(bridge.saveLlmConfig).not.toHaveBeenCalled();
+
+  await presetAction("settings.api.preset.save");
+  await editDialog("  Local example  ");
+  await act(async () => modalButton('[type="submit"]').click());
+  expect(openedDialog()).toBeNull();
+  expect(bridge.saveLlmConfig).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    providers: [local, other],
+    presets: [expect.objectContaining({ name: "Local example", providers: [local, other] })],
+  }));
+  expect(bridge.testLlmConnection).not.toHaveBeenCalled();
+});
+
+it("does not save a preset after the provider configuration has changed while naming it", async () => {
+  await render();
+  await click("settings.workflow.saved");
+  await presetAction("settings.api.preset.save");
+  await editDialog("Stale");
+  await render({ ...initial, providers: [{ ...local, model: "new external model" }, other] });
+  expect(openedDialog().querySelector("input")?.value).toBe("Stale");
+  await act(async () => modalButton('[type="submit"]').click());
+  expect(bridge.saveLlmConfig).not.toHaveBeenCalled();
+  expect(bridge.testLlmConnection).not.toHaveBeenCalled();
+});
+
+it("confirms provider removal safely and leaves the change in the draft", async () => {
+  const { onConfigChange } = await render();
+  await act(async () => container.querySelector<HTMLButtonElement>(".provider-remove")!.click());
+  expect(document.activeElement).toBe(modalButton('[type="button"]'));
+  await act(async () => modalButton('[type="button"]').click());
+  expect(onConfigChange.mock.lastCall?.[0]).toMatchObject({ providers: [local, other] });
+  await act(async () => container.querySelector<HTMLButtonElement>(".provider-remove")!.click());
+  await act(async () => modalButton('[type="submit"]').click());
+  expect(onConfigChange.mock.lastCall?.[0]).toMatchObject({ providers: [expect.objectContaining({ id: other.id })] });
+  expect(bridge.saveLlmConfig).not.toHaveBeenCalled();
+});
+
+it("uses the validated API save from the settings footer instead of presenting a second save button", async () => {
+  let saveDraft: (() => Promise<void>) | undefined;
+  const provider = createProvider("openai", []);
+  const config = { active_provider: provider.id, providers: [provider] };
+  await act(async () => root.render(<ApiTab initialConfig={config} visionEnabled={false}
+    onVisionEnabledChange={vi.fn()} registerDraftSave={save => {
+      saveDraft = save;
+      return () => { if (saveDraft === save) saveDraft = undefined; };
+    }} />));
+  expect([...container.querySelectorAll("button")].some(button => button.textContent === "settings.api.save_config")).toBe(false);
+  await edit('input[type="url"]', "not-a-valid-endpoint");
+  await act(async () => { await expect(saveDraft!()).rejects.toThrow("connectionHelp.address"); });
+  expect(bridge.saveLlmConfig).not.toHaveBeenCalled();
+  await edit('input[type="url"]', "https://api.example.test/v1");
+  await act(async () => saveDraft!());
+  expect(bridge.saveLlmConfig).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    providers: [expect.objectContaining({ base_url: "https://api.example.test/v1" })],
+  }));
 });
 
 it("explains auth failures without echoing errors and clears the hint on edit", async () => {
@@ -187,10 +291,38 @@ it("debounces context edits and keeps the latest edit when the panel closes", as
   vi.useFakeTimers();
   vi.spyOn(bridge, "setContextSettings").mockResolvedValue(undefined);
   await render();
-  await click("settings.api.context.strategy_summary");
+  await edit('input[max="20000"]', "6000");
   await edit('input[max="20000"]', "8000");
   expect(bridge.setContextSettings).not.toHaveBeenCalled();
   await act(async () => root.render(null));
   await vi.advanceTimersByTimeAsync(400);
   expect(bridge.setContextSettings).toHaveBeenCalledExactlyOnceWith({ strategy: "summary", max_message_chars: 8000 });
+});
+
+it("does not expose the strategy selector or write on open for summary", async () => {
+  const write = vi.spyOn(bridge, "setContextSettings").mockResolvedValue(undefined);
+  await render();
+  expect(container.textContent).not.toContain("settings.api.context.strategy_");
+  expect(container.textContent).not.toContain("settings.api.context.legacy_enable_summary");
+  expect(container.querySelector('input[max="20000"]')).not.toBeNull();
+  await act(async () => root.render(null));
+  expect(write).not.toHaveBeenCalled();
+});
+
+it("preserves a saved rolling window until explicitly switched", async () => {
+  vi.useFakeTimers();
+  const pending = deferred<bridge.ContextSettings>();
+  vi.mocked(bridge.getContextSettings).mockReturnValueOnce(pending.promise);
+  const write = vi.spyOn(bridge, "setContextSettings").mockResolvedValue(undefined);
+  await render();
+  expect(container.querySelector<HTMLInputElement>('input[max="20000"]')?.disabled).toBe(true);
+  await act(async () => pending.resolve({ strategy: "window", max_message_chars: 2000 }));
+  expect(write).not.toHaveBeenCalled();
+  await edit('input[max="20000"]', "3000");
+  await act(async () => vi.advanceTimersByTimeAsync(400));
+  expect(write).toHaveBeenCalledExactlyOnceWith({ strategy: "window", max_message_chars: 3000 });
+  await click("settings.api.context.legacy_enable_summary");
+  await act(async () => vi.advanceTimersByTimeAsync(400));
+  expect(write).toHaveBeenLastCalledWith({ strategy: "summary", max_message_chars: 3000 });
+  expect(container.textContent).not.toContain("settings.api.context.legacy_enable_summary");
 });

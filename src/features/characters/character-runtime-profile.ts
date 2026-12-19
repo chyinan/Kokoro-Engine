@@ -5,7 +5,7 @@ import type {
   PackageAssetReference,
   ResolvedTtsMode,
 } from "@/lib/kokoro-bridge";
-import { BUILTIN_LIVE2D_MODEL_PATH } from "@/lib/kokoro-bridge";
+import { BUILTIN_LIVE2D_MODEL_PATH, live2dLibraryModelSource } from "../live2d/live2d-model-url";
 
 export type PreparedCharacterRuntime = BackendCharacterRuntime;
 
@@ -89,13 +89,18 @@ export function resolveFrontendRuntimeProfile(
   fallback: Readonly<FrontendRuntimeState>,
 ): FrontendRuntimeState {
   const isTtsEnabled = runtime.tts.mode !== "text_only";
-  const live2d = resolveAsset(
+  const resolvedLive2d = resolveAsset(
     runtime.live2d_model,
     fallback.live2dModel,
     fallback.live2dModelSource,
     BUILTIN_LIVE2D_MODEL_PATH,
     "builtin",
   );
+  // The reserved built-in entry travels through the existing library wire
+  // reference, which also lets it supersede a stale imported-model cache.
+  const live2dSource = resolvedLive2d.source === "user" && resolvedLive2d.value !== null
+    ? live2dLibraryModelSource(resolvedLive2d.value)
+    : resolvedLive2d.source;
   const background = resolveAsset(
     runtime.background,
     fallback.background,
@@ -112,9 +117,9 @@ export function resolveFrontendRuntimeProfile(
   );
   return {
     activeCharacterId: runtime.character_id,
-    live2dModel: live2d.value,
+    live2dModel: resolvedLive2d.value,
     ...(runtime.vrm_model ? { vrmModel: runtime.vrm_model } : {}),
-    live2dModelSource: live2d.source,
+    live2dModelSource: live2dSource,
     background: background.value,
     backgroundSource: background.source,
     tts: {

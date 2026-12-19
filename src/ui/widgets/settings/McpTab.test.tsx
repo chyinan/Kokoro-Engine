@@ -80,6 +80,8 @@ describe("McpTab refresh", () => {
                 }
                 case "get_tool_settings":
                     return settings;
+                case "remove_mcp_server":
+                    return null;
                 case "refresh_mcp_tools":
                     server = { ...server, tool_count: 0 };
                     tools = [];
@@ -95,6 +97,25 @@ describe("McpTab refresh", () => {
         act(() => root.unmount());
         container.remove();
         invoke.mockReset();
+    });
+
+    it("removes only the expressly confirmed server, not on cancel or duplicate open", async () => {
+        await act(async () => root.render(<McpTab initialServers={[initialServer]} />));
+        const trigger = container.querySelector<HTMLButtonElement>('[title="settings.mcp.status.remove"]')!;
+        await act(async () => { trigger.focus(); trigger.click(); trigger.click(); });
+        const dialog = () => document.querySelector<HTMLDialogElement>("dialog[open]")!;
+        expect(document.querySelectorAll("dialog[open]")).toHaveLength(1);
+        expect(dialog().textContent).toContain(initialServer.name);
+        const cancel = dialog().querySelector<HTMLButtonElement>('button[type="button"]')!;
+        expect(document.activeElement).toBe(cancel);
+        await act(async () => cancel.click());
+        expect(document.activeElement).toBe(trigger);
+        expect(invoke.mock.calls.filter(([command]) => command === "remove_mcp_server")).toEqual([]);
+        await act(async () => trigger.click());
+        await act(async () => dialog().querySelector<HTMLButtonElement>('button[type="submit"]')!.click());
+        expect(invoke.mock.calls.filter(([command]) => command === "remove_mcp_server")).toEqual([
+            ["remove_mcp_server", { name: initialServer.name }, undefined],
+        ]);
     });
 
     async function refresh() {

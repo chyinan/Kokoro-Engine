@@ -6,12 +6,16 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { createOnboardingDraft, serializeOnboardingDraft } from "./features/onboarding/onboarding-flow";
 import { deferred } from "./lib/chat/__tests__/harness";
+import { emptyChatView } from "./lib/chat/application";
 import { requestMemoryModelDialog } from "./lib/memory-model-gate";
 import App from "./App";
 
 vi.mock("@tauri-apps/api/core", async original => ({ ...await original<typeof import("@tauri-apps/api/core")>(), invoke: vi.fn(), convertFileSrc: (s: string) => s }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}), emit: vi.fn(async () => {}) }));
-vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: "en" } }) }));
+vi.mock("react-i18next", () => {
+  const t = (key: string) => key;
+  return { useTranslation: () => ({ t, i18n: { language: "en", t } }) };
+});
 vi.mock("./ui/layout/LayoutRenderer", () => ({ LayoutRenderer: () => null }));
 vi.mock("./ui/widgets/SettingsPanel", () => ({ default: () => null, normalizeSettingsTabId: () => "general" }));
 vi.mock("./ui/widgets/WindowTitleBar", () => ({ default: () => null }));
@@ -74,6 +78,105 @@ it("shows provider settings even when another startup request fails and others a
     expect(vi.mocked(invoke).mock.calls.map(([name]) => name)).not.toContain("get_memory_embedding_model_status");
   } finally {
     act(() => root.unmount());
+  }
+});
+
+it("shows a dismissible in-app notice when a Telegram settings write has a stale revision", async () => {
+  const save = vi.fn().mockRejectedValue({ code: "BotConfigConflict", message: "Settings changed" });
+  vi.mocked(invoke).mockImplementation(async (command, args) => {
+    if (command === "save_telegram_config") return save(args);
+    if (command === "list_characters" || command === "list_character_templates") return [];
+    if (command === "get_committed_character_runtime" || command === "get_user_profile_settings") return null;
+    return new Promise(() => {});
+  });
+  const nativeAlert = vi.spyOn(window, "alert").mockImplementation(() => undefined);
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(<App />));
+    await act(async () => {
+      document.dispatchEvent(new CustomEvent("kokoro:mod-action", {
+        detail: { action: "save_telegram_config", data: { revision: 17, config: { enabled: false } } },
+      }));
+    });
+    expect(save).toHaveBeenCalledExactlyOnceWith({ expectedRevision: 17, config: { enabled: false } });
+    const dialog = document.querySelector<HTMLDialogElement>(".kokoro-action-dialog[open]");
+    expect(dialog?.textContent).toContain("bot.config_conflict.stale");
+    expect(dialog?.getAttribute("aria-describedby")).toBeTruthy();
+    await act(async () => document.activeElement?.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+    ));
+    expect(document.querySelector(".kokoro-action-dialog[open]")).toBeNull();
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(nativeAlert).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+    nativeAlert.mockRestore();
+  }
+});
+
+it("allows a startup character's local TTS offer to be dismissed before its runtime is ready", async () => {
+  const profile = { id: "test-character", name: "Test character", persona: "", user_nickname: "",
+    source_format: "manual", created_at: 1, updated_at: 1 };
+  const runtime = {
+    character_id: profile.id, character_name: profile.name, user_name: "", system_prompt: "",
+    response_language: "en", proactive_enabled: false, current_conversation_id: "test-conversation",
+    live2d_model: null, background: null, cue_profile: null,
+    tts: { mode: "local_preset_confirmation", provider_id: null, provider_type: "gpt_sovits",
+      local_preset: "gpt-sovits-loopback", endpoint: "http://127.0.0.1:9880", voice: null,
+      speed: 1, pitch: 1, requires_save_confirmation: true },
+  };
+  const prepared = { revision: 1, nonce: "test-nonce", character_updated_at: 1, previous_committed: null,
+    resolved_runtime: runtime, prompt: { character_name: profile.name, user_name: "", persona: "", example_dialogue: "" },
+    target_conversation_id: "test-conversation", greeting_action: "none",
+    recommendations: { vision: null, memory: null, mcp_servers: [], bot_platforms: [] } };
+  const fallback = { ...prepared, revision: 2, resolved_runtime: { ...runtime,
+    tts: { ...runtime.tts, mode: "text_only", local_preset: null, endpoint: null, requires_save_confirmation: false } } };
+  const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue({ ok: true } as Response);
+  const nativeAlert = vi.spyOn(window, "alert").mockImplementation(() => undefined);
+  const nativeConfirm = vi.spyOn(window, "confirm").mockImplementation(() => false);
+  vi.mocked(invoke).mockImplementation(async (command, args) => {
+    switch (command) {
+      case "list_characters": return [profile];
+      case "list_character_templates": return [];
+      case "get_committed_character_runtime":
+      case "get_user_profile_settings": return null;
+      case "get_chat_view": return emptyChatView;
+      case "prepare_character_activation":
+        return args && "allowLocalPreset" in args && args.allowLocalPreset === false ? fallback : prepared;
+      case "commit_character_activation": return { revision: 2, runtime: fallback.resolved_runtime,
+        target_conversation_id: "test-conversation" };
+      default: return new Promise(() => {});
+    }
+  });
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const dialog = () => document.querySelector<HTMLDialogElement>(".kokoro-action-dialog[open]");
+  try {
+    await act(async () => root.render(<App />));
+    expect(dialog()?.textContent).toContain("characterCatalog.ttsProbe.available");
+    expect(fetchMock).toHaveBeenCalledExactlyOnceWith("http://127.0.0.1:9880", { method: "GET" });
+    expect(vi.mocked(invoke).mock.calls.map(([name]) => name)).not.toContain("commit_character_activation");
+    await act(async () => dialog()?.querySelector("form")?.dispatchEvent(
+      new Event("submit", { bubbles: true, cancelable: true }),
+    ));
+    expect(dialog()?.textContent).toContain("characterCatalog.ttsProbe.confirm");
+    await act(async () => dialog()?.querySelector<HTMLButtonElement>('button[type="button"]')?.click());
+    expect(dialog()).toBeNull();
+    const commands = vi.mocked(invoke).mock.calls.map(([name]) => name);
+    expect(commands).not.toContain("save_tts_config");
+    expect(commands).toContain("commit_character_activation");
+    expect(nativeAlert).not.toHaveBeenCalled();
+    expect(nativeConfirm).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+    fetchMock.mockRestore();
+    nativeAlert.mockRestore();
+    nativeConfirm.mockRestore();
   }
 });
 

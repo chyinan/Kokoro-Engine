@@ -8,6 +8,7 @@ import {
 import logo from "../../../../src-tauri/icons/128x128.png";
 import { version } from "../../../../package.json";
 import { SETTINGS_GROUPS, getSettingsGroupForTab, relatedSettingsTabs, type SettingsTabId } from "./settings-groups";
+import { settingsApplyMode } from "./settings-workflow";
 import "./settings-dialog.css";
 
 const icons = {
@@ -58,12 +59,16 @@ export function SettingsDialog({
     saved, saveError, settingsWritePending, displayDirty, resetDisplay, children,
 }: SettingsDialogProps) {
     const { t } = useTranslation();
+    const dialog = useRef<HTMLDivElement>(null);
+    const pageHeading = useRef<HTMLHeadingElement>(null);
+    const focusNextPage = useRef(false);
     const search = useRef<HTMLInputElement>(null);
     const nav = useRef<HTMLElement>(null);
     const [query, setQuery] = useState("");
     const term = query.trim().toLowerCase();
     const group = getSettingsGroupForTab(activeTab);
     const peers = relatedSettingsTabs(activeTab);
+    const workflow = settingsApplyMode[activeTab];
     const label = (id: SettingsTabId) => t(`settings.tabs.${id}`);
     const heading = (id: SettingsTabId) => {
         const pages = relatedSettingsTabs(id);
@@ -77,15 +82,44 @@ export function SettingsDialog({
         return [label(id), heading(id), keywords[id], id, t(`settings.sidebar.${getSettingsGroupForTab(id)}`), ...controls]
             .join(" ").toLowerCase().includes(term);
     };
-    const navigate = (id: SettingsTabId) => {
+    const navigate = (id: SettingsTabId, focusHeading = false) => {
+        focusNextPage.current = focusHeading && id !== activeTab;
         setQuery("");
         onTabChange(id);
+        if (focusHeading && id === activeTab) pageHeading.current?.focus({ preventScroll: true });
     };
+
+    useEffect(() => {
+        if (!isOpen || !focusNextPage.current) return;
+        focusNextPage.current = false;
+        pageHeading.current?.focus({ preventScroll: true });
+    }, [activeTab, isOpen]);
+
+    useEffect(() => {
+        if (!isOpen) return;
+        const previous = document.activeElement;
+        pageHeading.current?.focus({ preventScroll: true });
+        return () => {
+            if (previous instanceof HTMLElement && previous.isConnected) previous.focus({ preventScroll: true });
+        };
+    }, [isOpen]);
 
     useEffect(() => {
         if (!isOpen) { setQuery(""); return; }
         const handleKey = (event: KeyboardEvent) => {
             if (event.defaultPrevented || event.isComposing || document.querySelector("dialog[open]")) return;
+            if (event.key === "Tab" && dialog.current) {
+                const focusable = Array.from(dialog.current.querySelectorAll<HTMLElement>(
+                    'button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), a[href], summary, [tabindex="0"]',
+                )).filter(element => element.tabIndex >= 0 && element.getClientRects().length > 0 && !element.closest('[inert]'));
+                const first = focusable[0];
+                const last = focusable[focusable.length - 1];
+                const current = document.activeElement;
+                if (first && last && (event.shiftKey ? current === first : current === last)) {
+                    event.preventDefault();
+                    (event.shiftKey ? last : first).focus();
+                }
+            }
             if ((event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "k") {
                 event.preventDefault();
                 search.current?.focus();
@@ -118,7 +152,7 @@ export function SettingsDialog({
             <button key={id} type="button" title={title} aria-current={selected ? "page" : undefined}
                 data-settings-group-tab={getSettingsGroupForTab(id)} data-settings-tab={id}
                 data-onboarding-id={id === "api" || id === "persona" ? `settings-tab-${id}` : undefined}
-                className="settings-nav-item" onClick={() => navigate(id)}>
+                className="settings-nav-item" onClick={event => navigate(id, event.detail === 0)}>
                 <Icon size={17} strokeWidth={1.7} /><span>{title}</span>
                 {id === "about" && !term && <small>v{version}</small>}
             </button>
@@ -133,7 +167,7 @@ export function SettingsDialog({
                     onMouseDown={event => { if (event.target === event.currentTarget) onCancel(); }}
                     initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
                     transition={{ duration: 0.16 }}>
-                    <motion.div className="settings-window" role="dialog" aria-modal="true"
+                    <motion.div ref={dialog} className="settings-window" role="dialog" aria-modal="true"
                         aria-label={t("settings.title")} initial={{ scale: 0.98, y: 10 }} animate={{ scale: 1, y: 0 }}
                         exit={{ scale: 0.98, y: 10 }} transition={{ duration: 0.18 }}>
                         <aside className="settings-rail">
@@ -147,7 +181,7 @@ export function SettingsDialog({
                                         if (event.nativeEvent.isComposing) return;
                                         const first = nav.current?.querySelector<HTMLButtonElement>("button");
                                         if (event.key === "Enter" && term && first) {
-                                            event.currentTarget.blur();
+                                            event.preventDefault();
                                             first.click();
                                         }
                                         if (event.key === "ArrowDown") {
@@ -170,7 +204,7 @@ export function SettingsDialog({
                         </aside>
                         <div className="settings-workspace">
                             <header className="settings-header">
-                                <h2>{heading(activeTab)}</h2>
+                                <h2 ref={pageHeading} tabIndex={-1}>{heading(activeTab)}</h2>
                                 {(activeTab === "model" || activeTab === "tts") && characterName && (
                                     <button type="button" className="settings-role" onClick={() => navigate("persona")}
                                         title={t("settings.sidebar.role")}>
@@ -190,12 +224,15 @@ export function SettingsDialog({
                                 <div className="settings-related">
                                     {peers.map(id => (
                                         <button type="button" key={id} aria-pressed={id === activeTab}
-                                            data-settings-subtab={id} onClick={() => navigate(id)}>{label(id)}</button>
+                                            data-settings-subtab={id} onClick={event => navigate(id, event.detail === 0)}>{label(id)}</button>
                                     ))}
                                 </div>
                             )}
                             {children}
                             <footer className="settings-footer">
+                                <span className="settings-mode" data-settings-apply-mode={workflow}>
+                                    {t(`settings.workflow.${workflow}`)}
+                                </span>
                                 {activeTab === "model" && <button type="button" onClick={resetDisplay}
                                     disabled={settingsWritePending} className="settings-reset" title={t("settings.sidebar.reset")}>
                                     <RotateCcw size={15} /><span>{t("settings.sidebar.reset")}</span>
@@ -203,12 +240,13 @@ export function SettingsDialog({
                                 {saveError
                                     ? <span role="alert" className="settings-error" title={saveError}>{saveError}</span>
                                     : activeTab === "model" && displayDirty && <small>{t("settings.sidebar.dirty")}</small>}
-                                <button type="button" data-onboarding-id="settings-cancel-button" onClick={onCancel}>
+                                <button type="button" data-onboarding-id="settings-cancel-button" onClick={onCancel}
+                                    title={t("settings.workflow.cancelAll")}>
                                     {t("common.actions.cancel")}
                                 </button>
                                 <button type="button" className="settings-save" onClick={onSave}
                                     disabled={settingsWritePending} data-onboarding-id="settings-save-button">
-                                    <Check size={17}/>{saved ? t("common.actions.saved") : t("common.actions.save")}
+                                    <Check size={17}/>{saved ? t("common.actions.saved") : t("settings.workflow.saveAll")}
                                 </button>
                             </footer>
                         </div>

@@ -2,10 +2,14 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { ShaderMaterial, Texture, BoxGeometry, DirectionalLight, Group, HemisphereLight, Mesh, Object3D, type OrthographicCamera, type Scene } from "three";
+import {
+  ShaderMaterial, Texture, Box3, BoxGeometry, DirectionalLight, Group, HemisphereLight,
+  Mesh, Object3D, OrthographicCamera, Vector3, type Scene,
+} from "three";
 import { GLTFLoader, type GLTF, type GLTFParser } from "three/addons/loaders/GLTFLoader.js";
 import { DEFAULT_VRM_MODEL_ID } from "@/lib/generated/ipc";
-import { compactPetTextures } from "./vrm-scene";
+import { compactPetTextures, frameVrm } from "./vrm-scene";
+import { CENTER_AVATAR, HOME_AVATAR_POSITION } from "../avatar/avatar-position";
 import { VRMUtils, type VRM } from "@pixiv/three-vrm";
 import { interactionService } from "@/core/services/interaction-service";
 import VrmViewer from "./VrmViewer";
@@ -228,7 +232,7 @@ it("bounds supersampling on high-DPI and ultrawide displays", () => {
   expect(vrmPixelRatio("high", 8000, 800, 3) * 8000).toBeLessThanOrEqual(4096);
 });
 
-it("fades toward a backdrop tint without resizing, replacing the model or altering its skin", async () => {
+it("fades toward the backdrop brightness without tinting, resizing or replacing the model", async () => {
   vi.spyOn(GLTFLoader.prototype, "parseAsync").mockResolvedValue(model().gltf);
   const view = <VrmViewer {...pet} modelId="user" />;
   await act(async () => root.render(view));
@@ -236,19 +240,23 @@ it("fades toward a backdrop tint without resizing, replacing the model or alteri
   const scene = gpu.draw.mock.calls[0][0];
   const fill = scene.children.find(child => child instanceof HemisphereLight)!;
   const original = fill.color.clone();
+  const ground = fill.groundColor.clone();
+  const originalIntensity = fill.intensity;
   const previousSizes = gpu.setSize.mock.calls.length;
   await act(async () => root.render(
     <VrmViewer {...pet} modelId="user" backgroundLight={{ red: 0.2, green: 0.5, blue: 1 }} />,
   ));
-  expect(fill.color).toEqual(original);
+  expect(fill.intensity).toBe(originalIntensity);
   frame(50);
-  expect(fill.color.r).toBeLessThan(fill.color.b);
-  const blueTint = fill.color.r;
+  expect(fill.intensity).toBeGreaterThan(originalIntensity);
+  const fadedIntensity = fill.intensity;
   frame(100);
-  expect(fill.color.r).toBeLessThan(blueTint);
+  expect(fill.intensity).toBeGreaterThan(fadedIntensity);
+  expect(fill.color).toEqual(original);
+  expect(fill.groundColor).toEqual(ground);
   await act(async () => root.render(view));
   for (let i = 1; i < 25; i++) frame(100 + 100 * i);
-  expect(fill.color.r).toBeCloseTo(original.r, 4);
+  expect(fill.intensity).toBeCloseTo(originalIntensity, 4);
   expect(gpu.setSize).toHaveBeenCalledTimes(previousSizes);
   expect(loaded).toHaveBeenCalledOnce();
 });
@@ -261,8 +269,8 @@ it("cancels VRM presses and drags on window blur and accepts the next long press
   const stage = host.firstElementChild as HTMLDivElement;
   vi.spyOn(stage, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 300, 400));
   stage.setPointerCapture = vi.fn();
-  const pointer = (type: string, button = 0) => stage.dispatchEvent(Object.assign(
-    new MouseEvent(type, { button, clientX: 150, clientY: 50 }), { pointerId: 1 },
+  const pointer = (type: string, button = 0, clientX = 150) => stage.dispatchEvent(Object.assign(
+    new MouseEvent(type, { button, clientX, clientY: 50 }), { pointerId: 1 },
   ));
 
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -282,7 +290,9 @@ it("cancels VRM presses and drags on window blur and accepts the next long press
 
     window.dispatchEvent(new Event("focus"));
     pointer("pointerdown", 2);
-    expect(stage.style.cursor).toBe("ew-resize");
+    expect(stage.style.cursor).toBe("");
+    pointer("pointermove", 2, 170);
+    expect(stage.style.cursor).toBe("grabbing");
     window.dispatchEvent(new Event("blur"));
     expect(stage.style.cursor).toBe("");
 
@@ -299,24 +309,28 @@ it("cancels VRM presses and drags on window blur and accepts the next long press
   }
 });
 
-it("frames the same avatar at three heights and keeps the main window drag offset", async () => {
+it("retains taps and moves the main VRM on both axes only on right-drag, saving and restoring placement", async () => {
   vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(600);
   vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(400);
-  const parse = vi.spyOn(GLTFLoader.prototype, "parseAsync").mockResolvedValue(model().gltf);
+  const parse = vi.spyOn(GLTFLoader.prototype, "parseAsync").mockImplementation(async () => model().gltf);
   const onHitAreaTap = vi.fn();
   const view = {
     modelId: "home", onHitAreaTap, onLoadError: failed,
-    horizontalOffsetStorageKey: "home-offset", enableHorizontalDrag: true,
+    ...HOME_AVATAR_POSITION,
   };
+  localStorage.setItem(view.horizontalOffsetStorageKey!, "12");
   await act(async () => root.render(<VrmViewer {...view} />));
   frame(100);
   const camera = gpu.draw.mock.calls[0][1];
   const fullHeight = camera.top;
+  const initialCenter = camera.position.clone();
+  expect(initialCenter.x).toBeLessThan(0);
+  expect(initialCenter.y).toBe(0);
   const stage = host.firstElementChild as HTMLDivElement;
   vi.spyOn(stage, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 600, 400));
   stage.setPointerCapture = vi.fn();
-  const pointer = (type: string, button: number, clientX: number, clientY = 200) => {
-    stage.dispatchEvent(Object.assign(new MouseEvent(type, { button, clientX, clientY }), { pointerId: 1 }));
+  const pointer = (type: string, button: number, clientX: number, clientY = 200, target: EventTarget = stage) => {
+    target.dispatchEvent(Object.assign(new MouseEvent(type, { button, clientX, clientY }), { pointerId: 1 }));
   };
   pointer("pointerdown", 0, 20);
   pointer("pointerup", 0, 20);
@@ -327,10 +341,31 @@ it("frames the same avatar at three heights and keeps the main window drag offse
   expect(interactionService.handleGesture).toHaveBeenCalledWith(
     { gesture: "tap", hitArea: "head", consecutiveTaps: 1 }, expect.anything(),
   );
+  pointer("pointerdown", 0, 300);
+  pointer("pointermove", 0, 360, 250);
+  pointer("pointerup", 0, 360, 250);
+  expect(camera.position).toEqual(initialCenter);
+  pointer("pointerdown", 2, 10);
+  pointer("pointermove", 2, 360, 250);
+  pointer("pointerup", 2, 360, 250);
+  expect(camera.position).toEqual(initialCenter);
   pointer("pointerdown", 2, 300);
-  pointer("pointermove", 2, 370);
-  pointer("pointerup", 2, 370);
-  expect(localStorage.getItem("home-offset")).toBe("70");
+  pointer("pointermove", 2, 301, 201);
+  pointer("pointerup", 2, 301, 201);
+  expect(localStorage.getItem(view.verticalOffsetStorageKey!)).toBeNull();
+  pointer("pointerdown", 2, 300);
+  pointer("pointermove", 2, 370, 160);
+  expect(camera.position.y).toBeLessThan(initialCenter.y);
+  pointer("pointercancel", 2, 370, 160, window);
+  expect(camera.position).toEqual(initialCenter);
+  expect(localStorage.getItem(view.verticalOffsetStorageKey!)).toBeNull();
+  pointer("pointerdown", 2, 300);
+  pointer("pointermove", 2, 370, 245);
+  pointer("pointerup", 2, 370, 245, window);
+  expect(localStorage.getItem(view.horizontalOffsetStorageKey!)).toBe("82");
+  expect(localStorage.getItem(view.verticalOffsetStorageKey!)).toBe("45");
+  expect(camera.position.y).toBeGreaterThan(initialCenter.y);
+  expect(camera.top).toBe(fullHeight);
   await act(async () => root.render(<VrmViewer {...view} displayMode="upper-thigh" />));
   const thighHeight = camera.top;
   await act(async () => root.render(<VrmViewer {...view} displayMode="upper" />));
@@ -338,6 +373,36 @@ it("frames the same avatar at three heights and keeps the main window drag offse
   expect(camera.top).toBeLessThan(thighHeight);
   expect(thighHeight).toBeLessThan(fullHeight);
   expect(parse).toHaveBeenCalledOnce();
+  await act(async () => root.render(null));
+  await act(async () => root.render(<VrmViewer {...view} />));
+  frame(200);
+  const reopened = gpu.draw.mock.calls[gpu.draw.mock.calls.length - 1][1];
+  expect(reopened.position.y).toBeGreaterThan(initialCenter.y);
+  expect(reopened.position.x).toBeLessThan(initialCenter.x);
+  expect(localStorage.getItem(view.horizontalOffsetStorageKey!)).toBe("82");
+  expect(localStorage.getItem(view.verticalOffsetStorageKey!)).toBe("45");
+});
+
+it.each([[1200, 800], [500, 1000], [1600, 550]])("projects VRM placement in logical pixels at %ix%i", (width, height) => {
+  const box = new Box3(new Vector3(-0.5, 0, -0.1), new Vector3(0.5, 2, 0.1));
+  const bounds = { box, size: box.getSize(new Vector3()), waist: 0.8, thigh: 0.6, head: new Vector3(0, 1.6, 0) };
+  const camera = new OrthographicCamera();
+  for (const mode of ["full", "upper-thigh", "upper"] as const) {
+    const project = () => bounds.head.clone().project(camera);
+    const full = frameVrm(camera, bounds, width, height, mode, 1, CENTER_AVATAR);
+    const initial = project();
+    const rotation = camera.quaternion.clone();
+    expect(frameVrm(camera, bounds, width, height, mode, 1, { x: 40, y: 60 })).toMatchObject({
+      width: full.width, height: full.height, offset: { x: 40, y: 60 },
+    });
+    const moved = project();
+    expect((moved.x - initial.x) * width / 2).toBeCloseTo(40);
+    expect((initial.y - moved.y) * height / 2).toBeCloseTo(60);
+    expect(camera.quaternion.equals(rotation)).toBe(true);
+    const max = frameVrm(camera, bounds, width, height, mode, 1, { x: 0, y: 1e6 }).offset.y;
+    expect(max).toBeLessThanOrEqual(height * 0.4);
+    expect(frameVrm(camera, bounds, width, height, mode, 1, { x: 0, y: -1e6 }).offset.y).toBe(-max);
+  }
 });
 
 it("keeps the same model while resizing the transparent pet, scaling and capping frames", async () => {

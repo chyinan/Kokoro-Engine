@@ -1,4 +1,6 @@
-import { useState, useEffect, useCallback, useRef } from "react";
+import { SettingsSwitch } from "@/ui/widgets/settings/SettingsSwitch";
+import { useActionDialog } from "@/ui/widgets/ActionDialog";
+import { useState, useEffect, useId, useLayoutEffect, useCallback, useRef } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { clsx } from "clsx";
 import {
@@ -30,9 +32,6 @@ import {
     getToolRiskTagsLabel,
     getToolSourceBadgeClass,
     getToolSourceLabel,
-    getToolSwitchEnabledClass,
-    getToolSwitchThumbClass,
-    getToolSwitchThumbX,
     getToolToggleTitle,
 } from "./mcpToolDisplay";
 import { parseMcpJson } from "@/lib/mcp-server-config";
@@ -59,6 +58,8 @@ interface McpTabProps {
 
 export default function McpTab({ initialServers, visionEnabled, isActive = false }: McpTabProps) {
     const { t } = useTranslation();
+    const maxRoundsId = useId();
+    const { ask, dialog } = useActionDialog();
     const hasInitialServers = initialServers !== undefined;
     const [servers, setServers] = useState<McpServerStatus[]>(initialServers ?? []);
     const [serverStatusUnavailable, setServerStatusUnavailable] = useState(false);
@@ -70,6 +71,10 @@ export default function McpTab({ initialServers, visionEnabled, isActive = false
     const [parseError, setParseError] = useState<string | null>(null);
     const [adding, setAdding] = useState(false);
     const [removingName, setRemovingName] = useState<string | null>(null);
+    const removalInFlight = useRef(false);
+    const latestServers = useRef(servers);
+    useLayoutEffect(() => { latestServers.current = servers; }, [servers]);
+    const [removeError, setRemoveError] = useState(false);
     const [successMsg, setSuccessMsg] = useState<string | null>(null);
     const [tools, setTools] = useState<ActionInfo[]>([]);
     const [toolListUnavailable, setToolListUnavailable] = useState(false);
@@ -191,13 +196,26 @@ export default function McpTab({ initialServers, visionEnabled, isActive = false
 
     // ── Remove server ────────────────────────────────────
     const handleRemove = async (name: string) => {
-        setRemovingName(name);
+        if (removalInFlight.current || !latestServers.current.some(server => server.name === name)) return;
+        removalInFlight.current = true;
         try {
+            const result = await ask({
+                title: t("settings.mcp.status.remove"),
+                description: name,
+                confirmLabel: t("settings.mcp.status.remove"),
+                cancelLabel: t("common.actions.cancel"),
+                danger: true,
+            });
+            if (result === null || !latestServers.current.some(server => server.name === name)) return;
+            setRemoveError(false);
+            setRemovingName(name);
             await removeMcpServer(name);
             await reloadAll();
         } catch (e) {
             console.error("[McpTab] Remove failed:", e);
+            setRemoveError(true);
         } finally {
+            removalInFlight.current = false;
             setRemovingName(null);
         }
     };
@@ -288,7 +306,8 @@ export default function McpTab({ initialServers, visionEnabled, isActive = false
     }
 
     return (
-        <div className="space-y-5">
+        <div className="settings-stack">
+            {dialog}
             {/* Header row */}
             <div className="flex items-center justify-between">
                 <div className="flex items-center gap-3">
@@ -341,10 +360,12 @@ export default function McpTab({ initialServers, visionEnabled, isActive = false
                 </p>
             )}
 
+            {removeError && <p role="alert">{t("settings.workflow.actionFailed")}</p>}
+
             {/* Success message */}
             <AnimatePresence>
                 {successMsg && (
-                    <motion.div
+                    <motion.div role="status"
                         initial={{ opacity: 0, y: -5 }}
                         animate={{ opacity: 1, y: 0 }}
                         exit={{ opacity: 0 }}
@@ -454,7 +475,7 @@ export default function McpTab({ initialServers, visionEnabled, isActive = false
                                 <motion.button
                                     whileTap={{ scale: 0.9 }}
                                     onClick={() => handleRemove(srv.name)}
-                                    disabled={removingName === srv.name}
+                                    disabled={removingName !== null}
                                     className={clsx(
                                         "p-2 rounded-md transition-colors flex-shrink-0",
                                         "text-[var(--color-text-muted)] hover:text-red-400",
@@ -560,7 +581,7 @@ export default function McpTab({ initialServers, visionEnabled, isActive = false
                 )}
             </AnimatePresence>
 
-            <div className="rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface-2)]/80 p-4 space-y-4">
+            <div className="settings-section space-y-4">
                 <div className="flex items-center justify-between gap-4 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface-1)]/80 px-3 py-3">
                     <div className="min-w-0">
                         <div className="text-sm font-heading font-semibold text-[var(--color-text-primary)]">
@@ -571,8 +592,9 @@ export default function McpTab({ initialServers, visionEnabled, isActive = false
                         </div>
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
-                        <span className="text-xs text-[var(--color-text-secondary)]">{t("settings.mcp.native_loop.max_rounds")}</span>
+                        <label htmlFor={maxRoundsId} className="text-xs text-[var(--color-text-secondary)]">{t("settings.mcp.native_loop.max_rounds")}</label>
                         <input
+                            id={maxRoundsId}
                             type="number"
                             min={1}
                             max={20}
@@ -656,21 +678,7 @@ export default function McpTab({ initialServers, visionEnabled, isActive = false
                                                     </span>
                                                 </div>
                                             </div>
-                                            <button
-                                                onClick={() => { void handleToolToggle(tool.id, !enabled); }}
-                                                aria-checked={enabled}
-                                                aria-label={tool.id}
-                                                title={getToolToggleTitle(enabled, t)}
-                                                className={clsx(
-                                                    "w-10 h-5 rounded-full transition-colors relative shrink-0",
-                                                    getToolSwitchEnabledClass(enabled)
-                                                )}
-                                            >
-                                                <motion.div
-                                                    animate={{ x: getToolSwitchThumbX(enabled) }}
-                                                    className={getToolSwitchThumbClass()}
-                                                />
-                                            </button>
+                                            <SettingsSwitch checked={enabled} label={tool.id} onClick={() => { void handleToolToggle(tool.id, !enabled); }} title={getToolToggleTitle(enabled, t)} />
                                         </div>
                                     </div>
                                 );

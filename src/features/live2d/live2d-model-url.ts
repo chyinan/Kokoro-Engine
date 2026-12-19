@@ -5,6 +5,11 @@ import type { AvatarModelSource } from "../avatar/AvatarStage";
 export const BUILTIN_LIVE2D_MODEL_PATH = "__builtin__/hiyori/hiyori_pro_t11.model3.json";
 export type Live2dModelSource = AvatarModelSource;
 
+/** Imported models are addressed by their exact library ID, not by basename. */
+export function live2dLibraryModelSource(path: string): "user" | "builtin" {
+  return path === BUILTIN_LIVE2D_MODEL_PATH ? "builtin" : "user";
+}
+
 function isAbsoluteFilesystemPath(path: string): boolean {
   return /^[A-Za-z]:[\\/]/.test(path) || path.startsWith("\\\\") || path.startsWith("/");
 }

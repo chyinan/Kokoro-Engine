@@ -7,6 +7,7 @@ import { live2dUrl } from "@/lib/utils";
 import { BUILTIN_LIVE2D_MODEL_PATH } from "../live2d/live2d-model-url";
 import type { Live2DViewerProps } from "../live2d/Live2DViewer";
 import Live2DViewerLoader from "../live2d/Live2DViewerLoader";
+import type { AvatarPositionOptions } from "./avatar-position";
 
 export type AvatarDisplayMode = "full" | "upper" | "upper-thigh";
 export type AvatarModelSource = "user" | "package" | "builtin" | "none";
@@ -20,7 +21,7 @@ export type AvatarModel = {
   source?: AvatarModelSource;
 } | { kind: "vrm"; id: string; backgroundLight?: BackgroundLight | null };
 
-export interface AvatarViewProps {
+export interface AvatarViewProps extends AvatarPositionOptions {
   onHitAreaTap?: (hitArea: string) => void;
   className?: string;
   backgroundAlpha?: number;
@@ -33,8 +34,6 @@ export interface AvatarViewProps {
   maxFps?: number;
   idle?: boolean;
   onModelLoaded?: (bounds: { width: number; height: number }) => void;
-  enableHorizontalDrag?: boolean;
-  horizontalOffsetStorageKey?: string;
 }
 
 const builtinModel = {

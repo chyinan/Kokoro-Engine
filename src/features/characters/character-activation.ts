@@ -37,7 +37,7 @@ export type CharacterActivationDependencies = {
   readonly writeRuntimeCache: (runtime: Readonly<CommittedCharacterRuntime>) => void;
   readonly dispatchRuntimeChanged: (runtime: Readonly<CommittedCharacterRuntime>) => void;
   readonly probeLocalTtsPreset: (endpoint: string) => Promise<boolean>;
-  readonly presentLocalTtsPresetProbe: (probe: Readonly<LocalTtsPresetProbe>) => void;
+  readonly presentLocalTtsPresetProbe: (probe: Readonly<LocalTtsPresetProbe>) => Promise<void> | void;
   readonly confirmLocalTtsPresetSave: (
     probe: Readonly<LocalTtsPresetProbe>,
   ) => Promise<boolean>;
@@ -86,10 +86,20 @@ async function handleLocalPreset(
     available = false;
   }
   const probe = { endpoint, available };
-  dependencies.presentLocalTtsPresetProbe(probe);
+  // The app dialog no longer blocks the whole webview. The activation queue
+  // owns in-app requests, but another window can commit while we await input.
+  const requireCurrentActivation = async () => {
+    const committed = await dependencies.getCommittedCharacterRuntime();
+    if (committed && committed.revision >= token.revision) {
+      throw new Error("stale activation token; prepare activation again");
+    }
+  };
+  await dependencies.presentLocalTtsPresetProbe(probe);
+  await requireCurrentActivation();
   const isConfirmed = probe.available
     ? await dependencies.confirmLocalTtsPresetSave(probe)
     : false;
+  if (probe.available) await requireCurrentActivation();
   if (isConfirmed) {
     await dependencies.saveConfirmedLocalTtsPreset(token);
     const resolved = await dependencies.prepareCharacterActivation(

@@ -74,6 +74,41 @@ const click = (label: string) => act(async () => {
 });
 const exportLabel = "settings.model.export.button";
 
+it("keeps main-scene positioning out of the settings preview and display rows", async () => {
+  await render(false);
+  const rows = Array.from(container.querySelectorAll(".model-options .model-setting"));
+  const fps = rows.find(row => row.textContent?.includes("settings.model.render_fps.label"));
+  expect(fps?.nextElementSibling?.textContent).toContain("settings.model.gaze_tracking.label");
+  expect(container.textContent).not.toContain("settings.model.position.");
+});
+
+it("does not rename on cancel, blank or unchanged values, and trims an accepted local model name", async () => {
+  const rename = vi.spyOn(bridge, "renameLive2dModel").mockResolvedValue(a);
+  await render();
+  const trigger = () => container.querySelector<HTMLButtonElement>('button[title="common.actions.rename"]')!;
+  const dialog = () => document.querySelector<HTMLDialogElement>("dialog[open]")!;
+  const input = () => dialog().querySelector<HTMLInputElement>('input[type="text"]')!;
+  const submit = () => dialog().querySelector<HTMLButtonElement>('button[type="submit"]')!;
+  const setName = (name: string) => act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input(), name);
+    input().dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => trigger().click());
+  expect(input().value).toBe("Anna");
+  expect(document.activeElement).toBe(input());
+  await setName("   ");
+  expect(submit().disabled).toBe(true);
+  await act(async () => input().dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+  expect(rename).not.toHaveBeenCalled();
+  await act(async () => trigger().click());
+  await act(async () => submit().click());
+  expect(rename).not.toHaveBeenCalled();
+  await act(async () => trigger().click());
+  await setName("  New Anna  ");
+  await act(async () => submit().click());
+  expect(rename).toHaveBeenCalledExactlyOnceWith(a, "New Anna");
+});
+
 it("does not reopen the export picker until the pending one is cancelled", async () => {
   const choice = deferred<string | null>();
   vi.mocked(pickExportPath).mockReturnValueOnce(choice.promise);

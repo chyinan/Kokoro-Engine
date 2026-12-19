@@ -167,7 +167,7 @@ export function LlmProviderEditor({ activeProvider, onChange: updateActiveProvid
 
   return (
     <>
-      {isCodexRuntime && <CodexRuntimeStatus />}
+      {isCodexRuntime && <div className="settings-wide"><CodexRuntimeStatus /></div>}
       {/* Provider ID */}
       <div>
         <label className={labelClasses}>
@@ -212,7 +212,7 @@ export function LlmProviderEditor({ activeProvider, onChange: updateActiveProvid
       )}
 
       {/* Base URL */}
-      {!isCodexRuntime && <div>
+      {!isCodexRuntime && <div className="settings-wide">
         <label className={labelClasses}>
           {isOllama
             ? t("settings.api.ollama_url")
@@ -238,7 +238,7 @@ export function LlmProviderEditor({ activeProvider, onChange: updateActiveProvid
       </div>}
 
       {/* Model */}
-      <div>
+      <div className="settings-wide">
         <div className="flex justify-between items-center mb-2">
           <label className={labelClasses.replace("mb-2", "mb-0")}>
             {isCodexRuntime

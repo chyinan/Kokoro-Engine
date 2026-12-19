@@ -1,4 +1,6 @@
+import { SettingsSwitch } from "./SettingsSwitch";
 import { useState, useEffect, useId, useLayoutEffect, useRef } from "react";
+import { useActionDialog } from "@/ui/widgets/ActionDialog";
 import { clsx } from "clsx";
 import { useTranslation } from "react-i18next";
 import { EyeOff, Eye, FolderOpen, RefreshCw, Trash2, Check, Download, Pencil, Globe2, ChevronLeft } from "lucide-react";
@@ -7,7 +9,7 @@ import { open, save } from "@tauri-apps/plugin-dialog";
 import { labelClasses } from "../../styles/settings-primitives";
 import { Select } from "@/components/ui/select";
 import { distribution } from "@/lib/distribution";
-import { DEFAULT_VRM_MODEL_ID } from "@/lib/generated/ipc";
+import { DEFAULT_VRM_MODEL_ID, DEFAULT_VRM_MODEL_NAME } from "@/lib/generated/ipc";
 import { ModelCard, ModelPreview, type PreviewModel } from "./ModelPreview";
 import VrmModelPicker, { type VrmMutation } from "./VrmModelPicker";
 import {
@@ -138,7 +140,7 @@ export default function ModelTab(props: ModelTabProps) {
     const vrm: PreviewModel = {
         format: "vrm",
         builtin: vrmBuiltin,
-        name: vrmBuiltin ? "AvatarSample A" : vrmName || (vrmModel ? t("settings.model.preview.custom") : "VRM"),
+        name: vrmBuiltin ? DEFAULT_VRM_MODEL_NAME : vrmName || (vrmModel ? t("settings.model.preview.custom") : "VRM"),
         notice: vrmNotice,
         empty: !vrmModel && !import.meta.env.KOKORO_HAS_DEFAULT_VRM,
     };
@@ -274,9 +276,9 @@ function ModelDisplayControls({
                     {t("settings.model.gaze_tracking.label")}
                     <p>{t("settings.model.gaze_tracking.desc")}</p>
                 </div>
-                <button type="button" onClick={() => onGazeTrackingChange?.(!gazeTracking)}
-                    className="model-gaze-toggle" role="switch" aria-checked={gazeTracking}
-                    aria-label={t("settings.model.gaze_tracking.label")} />
+                <SettingsSwitch onClick={() => onGazeTrackingChange?.(!gazeTracking)}
+                    className="model-gaze-toggle" checked={gazeTracking}
+                    label={t("settings.model.gaze_tracking.label")} />
             </div>
         </section>
     );
@@ -286,6 +288,7 @@ function Live2DModelEditor({ customModelPath, onCustomModelPathChange, onSelecte
     onSelectedName: (name?: string) => void;
 }) {
     const { t } = useTranslation();
+    const { ask, dialog } = useActionDialog();
     const interactionGestureLabel = (value: string) => t(`settings.model.mapping.gestures.${value === "*" ? "any" : value}`);
     const interactionAreaLabel = (value: string) => {
         const key = value === "*" ? "any" : value;
@@ -299,6 +302,9 @@ function Live2DModelEditor({ customModelPath, onCustomModelPathChange, onSelecte
         { name: string; error?: string } | null
     >(null);
     const [models, setModels] = useState<Live2dModelInfo[]>([]);
+    const latestModels = useRef(models);
+    const renameInFlight = useRef(false);
+    useLayoutEffect(() => { latestModels.current = models; }, [models]);
     const [isLoadingModels, setIsLoadingModels] = useState(false);
     const listRevision = useRef(0);
     const selectedPath = useRef(customModelPath);
@@ -385,7 +391,11 @@ function Live2DModelEditor({ customModelPath, onCustomModelPathChange, onSelecte
         setIsLoadingModels(true);
         try {
             const list = await listLive2dModels();
-            if (revision === listRevision.current) setModels(list);
+            if (revision === listRevision.current) {
+                // The reserved entry is rendered by the built-in row, never
+                // as an exportable import. A same-name model retains its ID.
+                setModels(list.filter(model => model.path !== BUILTIN_LIVE2D_MODEL_PATH));
+            }
         } catch (e) {
             console.error("Failed to list Live2D models:", e);
         } finally {
@@ -432,20 +442,32 @@ function Live2DModelEditor({ customModelPath, onCustomModelPathChange, onSelecte
     };
 
     const handleRenameModel = async (model: Live2dModelInfo) => {
-        const nextName = window.prompt(t("settings.model.rename.prompt"), model.name);
-        if (!nextName || nextName.trim() === model.name) return;
+        if (renameInFlight.current) return;
+        renameInFlight.current = true;
+        const { name, path } = model;
         try {
-            const nextPath = await renameLive2dModel(model.path, nextName);
-            if (selectedPath.current === model.path) {
+            const nextName = await ask({
+                title: t("common.actions.rename"),
+                text: { label: t("settings.model.rename.prompt"), initialValue: name },
+                confirmLabel: t("common.actions.rename"),
+                cancelLabel: t("common.actions.cancel"),
+            });
+            if (!nextName || nextName === name || !latestModels.current.some(item => item.path === path && item.name === name)) return;
+            const nextPath = await renameLive2dModel(path, nextName);
+            if (selectedPath.current === path) {
                 onCustomModelPathChange(nextPath);
             }
             await fetchModels();
         } catch (e) {
             console.error("Failed to rename model:", e);
+        } finally {
+            renameInFlight.current = false;
         }
     };
 
-    const selectedImportedModel = models.find((model) => model.path === customModelPath) ?? null;
+    const selectedImportedModel = effectiveModelPath === BUILTIN_LIVE2D_MODEL_PATH
+        ? null
+        : models.find(model => model.path === effectiveModelPath) ?? null;
 
     useLayoutEffect(() => {
         onSelectedName(selectedImportedModel?.name);
@@ -603,6 +625,7 @@ function Live2DModelEditor({ customModelPath, onCustomModelPathChange, onSelecte
 
     return (
         <div className="space-y-5">
+            {dialog}
             {/* Model List Section */}
             {distribution.allowCustomLive2d && <div>
                 <div className="flex items-center justify-between mb-2">
@@ -640,7 +663,8 @@ function Live2DModelEditor({ customModelPath, onCustomModelPathChange, onSelecte
                         <motion.button
                             whileHover={{ scale: 1.01 }}
                             whileTap={{ scale: 0.99 }}
-                            onClick={() => onCustomModelPathChange(null)}
+                            aria-pressed={isSelected(null)}
+                            onClick={() => onCustomModelPathChange(BUILTIN_LIVE2D_MODEL_PATH)}
                             className="flex items-center gap-3 flex-1 min-w-0 text-left"
                         >
                             {/* Selection indicator */}
@@ -681,7 +705,7 @@ function Live2DModelEditor({ customModelPath, onCustomModelPathChange, onSelecte
                     <AnimatePresence>
                         {models.map((model) => (
                             <motion.div
-                                key={model.name}
+                                key={model.path}
                                 initial={{ opacity: 0, y: -10 }}
                                 animate={{ opacity: 1, y: 0 }}
                                 exit={{ opacity: 0, x: -20 }}
@@ -695,6 +719,7 @@ function Live2DModelEditor({ customModelPath, onCustomModelPathChange, onSelecte
                                 <motion.button
                                     whileHover={{ scale: 1.01 }}
                                     whileTap={{ scale: 0.99 }}
+                                    aria-pressed={isSelected(model.path)}
                                     onClick={() => onCustomModelPathChange(model.path)}
                                     className="flex items-center gap-3 flex-1 min-w-0 text-left"
                                 >

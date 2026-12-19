@@ -19,6 +19,8 @@ static LIBRARY_WRITE: Mutex<()> = Mutex::new(());
 // This avatar ships in the executable. Its ID matches any previously imported
 // copy, so existing profiles and backups keep pointing at the same model.
 pub(crate) const DEFAULT_MODEL_ID: &str = env!("KOKORO_DEFAULT_VRM_ID");
+// Display name only. The upstream metadata and the embedded bytes stay intact.
+pub(crate) const DEFAULT_MODEL_NAME: &str = "Tsumugi";
 #[cfg(not(omit_default_vrm))]
 static DEFAULT_MODEL: &[u8] = include_bytes!("../resources/vrm/AvatarSample_A_Kokoro.vrm");
 #[cfg(omit_default_vrm)]
@@ -37,7 +39,7 @@ pub struct VrmModelInfo {
 fn default_model_info() -> VrmModelInfo {
     VrmModelInfo {
         id: DEFAULT_MODEL_ID.to_owned(),
-        name: "AvatarSample_A · Kokoro".to_owned(),
+        name: DEFAULT_MODEL_NAME.to_owned(),
         version: "0.0".to_owned(),
         built_in: true,
     }

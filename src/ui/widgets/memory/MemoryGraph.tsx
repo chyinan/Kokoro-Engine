@@ -23,6 +23,8 @@ interface Link {
     strength: number;
 }
 
+type Point = Pick<Node, "x" | "y">;
+
 const MIN_CANVAS_WIDTH = 320;
 const MIN_CANVAS_HEIGHT = 320;
 
@@ -118,7 +120,8 @@ function extractKeywords(text: string): string[] {
 export function MemoryGraph({ memories, onSelectKeyword }: MemoryGraphProps) {
     const canvasRef = useRef<HTMLCanvasElement>(null);
     const containerRef = useRef<HTMLDivElement>(null);
-    const renderedNodesRef = useRef<Node[]>([]);
+    const pointerRef = useRef<Point | null>(null);
+    const hitTestRef = useRef<(() => string | null) | null>(null);
     const hoveredNodeIdRef = useRef<string | null>(null);
     const drawRef = useRef<(() => void) | null>(null);
     const [canvasSize, setCanvasSize] = useState({ width: 600, height: 400 });
@@ -241,19 +244,46 @@ export function MemoryGraph({ memories, onSelectKeyword }: MemoryGraphProps) {
             };
         });
 
-        renderedNodesRef.current = simulationNodes;
         const byId = new Map(simulationNodes.map(node => [node.id, node]));
+        const neighbors = new Map<string, Set<string>>();
+        for (const { source, target } of links) {
+            if (!neighbors.has(source)) neighbors.set(source, new Set());
+            if (!neighbors.has(target)) neighbors.set(target, new Set());
+            neighbors.get(source)!.add(target);
+            neighbors.get(target)!.add(source);
+        }
+        pointerRef.current = null;
         hoveredNodeIdRef.current = null;
         canvas.style.cursor = "default";
+        const hitTest = () => {
+            const pointer = pointerRef.current;
+            if (!pointer) return null;
+            const distance = (node: Node) => (node.x - pointer.x) ** 2 + (node.y - pointer.y) ** 2;
+            const previous = byId.get(hoveredNodeIdRef.current ?? "");
+            // Hold a small margin while nodes pass one another, then use the nearest actual node.
+            if (previous && distance(previous) < (previous.radius + 7) ** 2) return previous.id;
+            let closest: Node | undefined;
+            let best = Infinity;
+            for (const node of simulationNodes) {
+                const squared = distance(node);
+                if (squared < best && squared < (node.radius + 5) ** 2) {
+                    closest = node;
+                    best = squared;
+                }
+            }
+            return closest?.id ?? null;
+        };
+        hitTestRef.current = hitTest;
         const draw = () => {
             // Render
             ctx.clearRect(0, 0, width, height);
             const hoveredNodeId = hoveredNodeIdRef.current;
+            const related = hoveredNodeId ? neighbors.get(hoveredNodeId) : undefined;
 
             // Draw links
             ctx.strokeStyle = "rgba(100, 116, 139, 0.2)";
             ctx.lineWidth = 1;
-            links.forEach(link => {
+            const drawLink = (link: Link) => {
                 const s = byId.get(link.source);
                 const t = byId.get(link.target);
                 if (s && t) {
@@ -262,18 +292,28 @@ export function MemoryGraph({ memories, onSelectKeyword }: MemoryGraphProps) {
                     ctx.lineTo(t.x, t.y);
                     ctx.stroke();
                 }
-            });
+            };
+            links.forEach(drawLink);
+            if (related) {
+                ctx.strokeStyle = "rgba(96, 165, 250, 0.72)";
+                ctx.lineWidth = 1.5;
+                links.forEach(link => {
+                    if (link.source === hoveredNodeId || link.target === hoveredNodeId) drawLink(link);
+                });
+            }
 
             // Draw nodes
             simulationNodes.forEach(node => {
+                const active = hoveredNodeId === node.id;
+                const neighbor = related?.has(node.id);
                 ctx.beginPath();
                 ctx.arc(node.x, node.y, node.radius, 0, Math.PI * 2);
-                ctx.fillStyle = hoveredNodeId === node.id ? "#3b82f6" : "rgba(59, 130, 246, 0.6)"; // Blue-500
+                ctx.fillStyle = active ? "#3b82f6" : neighbor ? "rgba(59, 130, 246, 0.87)" : "rgba(59, 130, 246, 0.6)";
                 ctx.fill();
 
                 // Text
-                ctx.fillStyle = "#cbd5e1"; // Slate-300
-                ctx.font = hoveredNodeId === node.id ? "bold 12px Inter" : "10px Inter";
+                ctx.fillStyle = neighbor ? "#e2eeff" : "#cbd5e1";
+                ctx.font = active ? "bold 12px Inter" : "10px Inter";
                 ctx.textAlign = "center";
                 ctx.fillText(node.id, node.x, node.y + node.radius + 12);
             });
@@ -370,6 +410,11 @@ export function MemoryGraph({ memories, onSelectKeyword }: MemoryGraphProps) {
                 }
             });
 
+            const hovered = hitTest();
+            if (hovered !== hoveredNodeIdRef.current) {
+                hoveredNodeIdRef.current = hovered;
+                canvas.style.cursor = hovered ? "pointer" : "default";
+            }
             draw();
             // Wait for sustained subpixel movement, not just a turning point.
             quietFrames = moving ? 0 : quietFrames + 1;
@@ -383,6 +428,7 @@ export function MemoryGraph({ memories, onSelectKeyword }: MemoryGraphProps) {
         return () => {
             if (animationId !== undefined) cancelAnimationFrame(animationId);
             drawRef.current = null;
+            hitTestRef.current = null;
         };
     }, [nodes, links, canvasSize]);
 
@@ -398,17 +444,11 @@ export function MemoryGraph({ memories, onSelectKeyword }: MemoryGraphProps) {
         const canvas = canvasRef.current;
         if (!canvas) return;
         const rect = canvas.getBoundingClientRect();
-        const x = e.clientX - rect.left;
-        const y = e.clientY - rect.top;
-
-        const renderedNodes = renderedNodesRef.current.length > 0 ? renderedNodesRef.current : nodes;
-        const found = renderedNodes.find(n => {
-            const dx = n.x - x;
-            const dy = n.y - y;
-            return dx * dx + dy * dy < (n.radius + 5) * (n.radius + 5);
-        });
-
-        setHover(found?.id ?? null);
+        pointerRef.current = {
+            x: (e.clientX - rect.left) * (rect.width ? canvas.width / rect.width : 1),
+            y: (e.clientY - rect.top) * (rect.height ? canvas.height / rect.height : 1),
+        };
+        setHover(hitTestRef.current?.() ?? null);
     };
 
     const handleClick = () => {
@@ -423,7 +463,7 @@ export function MemoryGraph({ memories, onSelectKeyword }: MemoryGraphProps) {
                 height={canvasSize.height}
                 className="w-full h-full"
                 onMouseMove={handleMouseMove}
-                onMouseLeave={() => setHover(null)}
+                onMouseLeave={() => { pointerRef.current = null; setHover(null); }}
                 onClick={handleClick}
             />
             {nodes.length === 0 && (

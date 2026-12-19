@@ -1,3 +1,4 @@
+import { SettingsSwitch } from "@/ui/widgets/settings/SettingsSwitch";
 // pattern: Imperative Shell
 
 import { useState } from "react";
@@ -104,25 +105,7 @@ export function ToggleRow({
                 {Icon && <Icon size={14} className="text-[var(--color-text-muted)]" />}
                 <div className="text-sm text-[var(--color-text-secondary)]">{label}</div>
             </div>
-            <motion.button
-                whileTap={{ scale: 0.95 }}
-                onClick={() => onChange(!enabled)}
-                className={clsx(
-                    "w-12 h-6 rounded-full relative transition-colors duration-200",
-                    enabled
-                        ? "bg-[var(--color-accent)]"
-                        : "bg-[var(--color-bg-surface)] border border-[var(--color-border)]"
-                )}
-            >
-                <motion.div
-                    animate={{ x: enabled ? 24 : 2 }}
-                    transition={{ type: "spring", stiffness: 500, damping: 30 }}
-                    className={clsx(
-                        "w-5 h-5 rounded-full absolute top-0.5",
-                        enabled ? "bg-black" : "bg-[var(--color-text-muted)]"
-                    )}
-                />
-            </motion.button>
+            <SettingsSwitch checked={enabled} label={label} onClick={() => onChange(!enabled)} />
         </div>
     );
 }

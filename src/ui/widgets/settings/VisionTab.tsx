@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { SettingsSwitchRow } from "@/ui/widgets/settings/SettingsSwitch";
+import { useEffect, useId, useState } from "react";
 import { motion } from "framer-motion";
 import { clsx } from "clsx";
 import { Camera, Eye, Loader2, MonitorSmartphone, Video, type LucideIcon } from "lucide-react";
@@ -20,52 +21,19 @@ interface VisionToggleProps {
     icon: LucideIcon;
     label: string;
     description: string;
-    ariaLabel: string;
+    id: string;
     checked: boolean;
     onChange: (checked: boolean) => void;
-    heading?: boolean;
 }
 
-function VisionToggle({ icon: Icon, label, description, ariaLabel, checked, onChange, heading }: VisionToggleProps) {
-    return (
-        <div className={clsx("flex items-center justify-between", !heading && "gap-4 px-3 py-3")}>
-            <div className={clsx("flex gap-3", heading ? "items-center" : "items-start")}>
-                <Icon
-                    size={heading ? 16 : 15}
-                    strokeWidth={1.5}
-                    className={heading ? "text-[var(--color-accent)]" : "mt-0.5 text-[var(--color-text-muted)]"}
-                />
-                <div>
-                    <div className={clsx("text-sm text-[var(--color-text-primary)]", heading && "font-heading font-semibold")}>
-                        {label}
-                    </div>
-                    <div className={clsx("text-xs text-[var(--color-text-muted)]", !heading && "leading-relaxed")}>
-                        {description}
-                    </div>
-                </div>
-            </div>
-            <motion.button
-                whileTap={{ scale: 0.95 }}
-                aria-label={ariaLabel}
-                aria-pressed={checked}
-                onClick={() => onChange(!checked)}
-                className={clsx(
-                    "w-12 h-6 rounded-full relative transition-colors duration-200",
-                    !heading && "shrink-0",
-                    checked ? "bg-[var(--color-accent)]" : "bg-[var(--color-bg-surface)] border border-[var(--color-border)]"
-                )}
-            >
-                <motion.div
-                    animate={{ x: checked ? 24 : 2 }}
-                    transition={{ type: "spring", stiffness: 500, damping: 30 }}
-                    className={clsx(
-                        "w-5 h-5 rounded-full absolute top-0.5",
-                        checked ? "bg-black" : "bg-[var(--color-text-muted)]"
-                    )}
-                />
-            </motion.button>
-        </div>
-    );
+function VisionToggle({ icon: Icon, label, description, id, checked, onChange }: VisionToggleProps) {
+    return <SettingsSwitchRow id={id} label={label} description={description}
+        icon={<Icon size={16} strokeWidth={1.5} />}
+        checked={checked} onClick={() => onChange(!checked)} />;
+}
+
+function VisionToggleCard(props: VisionToggleProps) {
+    return <div className="settings-section"><VisionToggle {...props} /></div>;
 }
 
 export default function VisionTab({
@@ -75,6 +43,7 @@ export default function VisionTab({
     onConfigChange,
 }: VisionTabProps = {}) {
     const { t } = useTranslation();
+    const behaviorHeadingId = useId();
     const [config, setConfig] = useState<VisionConfig | null>(initialConfig ?? committedConfig);
     const [baseline, setBaseline] = useState<VisionConfig | null>(committedConfig ?? initialConfig);
     const [capturing, setCapturing] = useState(false);
@@ -148,13 +117,12 @@ export default function VisionTab({
     };
 
     return (
-        <div className="space-y-5">
-            <VisionToggle
-                heading
+        <div className="settings-stack">
+            <VisionToggleCard
                 icon={Eye}
                 label={t("settings.vision.enable.label")}
                 description={t("settings.vision.enable.desc")}
-                ariaLabel="vlm-enable-toggle"
+                id="vlm-enable-toggle"
                 checked={config.vlm_enabled}
                 onChange={vlm_enabled => update({ vlm_enabled })}
             />
@@ -163,30 +131,24 @@ export default function VisionTab({
             <motion.div
                 initial={{ opacity: 0, height: 0 }}
                 animate={{ opacity: 1, height: "auto" }}
-                className="space-y-4 pl-7"
+                className="settings-stack"
             >
                 <VisionProviderSettings config={config} update={update} />
                 <VisionCaptureSettings config={config} update={update} />
 
                 {/* Background observation behavior */}
-                <div className="overflow-hidden rounded-xl border border-[var(--color-border)] bg-[var(--color-bg-surface)]/60">
-                    <div className="border-b border-[var(--color-border)]/70 px-3 py-2">
-                        <div className="text-xs font-heading font-semibold uppercase tracking-wider text-[var(--color-text-muted)]">
-                            {t("settings.vision.behavior.title")}
-                        </div>
-                        {t("settings.vision.behavior.desc") && (
-                            <div className="mt-0.5 text-[11px] leading-relaxed text-[var(--color-text-muted)]">
-                                {t("settings.vision.behavior.desc")}
-                            </div>
-                        )}
-                    </div>
+                <section className="settings-section vision-behavior-section" aria-labelledby={behaviorHeadingId}>
+                    <h3 id={behaviorHeadingId}>{t("settings.vision.behavior.title")}</h3>
+                    {t("settings.vision.behavior.desc") && (
+                        <p className="settings-description">{t("settings.vision.behavior.desc")}</p>
+                    )}
 
-                    <div className="divide-y divide-[var(--color-border)]/70">
+                    <div className="vision-behavior-options">
                         <VisionToggle
                             icon={MonitorSmartphone}
                             label={t("settings.vision.auto.label")}
                             description={t("settings.vision.auto.desc")}
-                            ariaLabel="auto-vision-enable-toggle"
+                            id="auto-vision-enable-toggle"
                             checked={config.auto_vision_enabled}
                             onChange={auto_vision_enabled => update({ auto_vision_enabled })}
                         />
@@ -194,15 +156,16 @@ export default function VisionTab({
                             icon={Eye}
                             label={t("settings.vision.proactive.label")}
                             description={t("settings.vision.proactive.desc")}
-                            ariaLabel="proactive-vision-enable-toggle"
+                            id="proactive-vision-enable-toggle"
                             checked={config.proactive_vision_enabled}
                             onChange={proactive_vision_enabled => update({ proactive_vision_enabled })}
                         />
                     </div>
-                </div>
+                </section>
 
                 {/* Test Capture Button */}
-                <div className="space-y-2">
+                <section className="settings-section space-y-2">
+                    <h3>{t("settings.workflow.capturePreview")}</h3>
                     <motion.button
                         whileTap={{ scale: 0.97 }}
                         onClick={handleTestCapture}
@@ -229,13 +192,13 @@ export default function VisionTab({
                         </p>
                     )}
                     {captureResult && (
-                        <div className="rounded-lg bg-[var(--color-bg-surface)] border border-[var(--color-border)] p-3">
+                        <div role="status" className="rounded-lg bg-[var(--color-bg-surface)] border border-[var(--color-border)] p-3">
                             <p className="text-xs text-[var(--color-text-muted)] leading-relaxed">
                                 👁️ {captureResult}
                             </p>
                         </div>
                     )}
-                </div>
+                </section>
 
                 {/* Privacy note */}
                 <div className="rounded-lg bg-[var(--color-bg-surface)] border border-[var(--color-border)] p-3">
@@ -246,13 +209,12 @@ export default function VisionTab({
             </motion.div>
 
             {/* Camera section */}
-            <div className="pt-2 border-t border-[var(--color-border)] space-y-4">
-                <VisionToggle
-                    heading
+            <div className="settings-stack">
+                <VisionToggleCard
                     icon={Video}
                     label={t("settings.vision.camera.enable.label")}
                     description={t("settings.vision.camera.enable.desc")}
-                    ariaLabel="camera-enable-toggle"
+                    id="camera-enable-toggle"
                     checked={config.camera_enabled}
                     onChange={camera_enabled => update({ camera_enabled })}
                 />

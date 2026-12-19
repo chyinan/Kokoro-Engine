@@ -1,4 +1,5 @@
-import { useState, useEffect, useRef } from "react";
+import { SettingsSwitch } from "@/ui/widgets/settings/SettingsSwitch";
+import { useState, useEffect, useId, useRef } from "react";
 import { clsx } from "clsx";
 import { useTranslation, Trans } from "react-i18next";
 import {
@@ -16,6 +17,7 @@ import { motion, AnimatePresence } from "framer-motion";
 import { labelClasses, sectionHeadingClasses } from "../../styles/settings-primitives";
 import type { BackgroundControls } from "../SettingsPanel";
 import type { BackgroundConfig } from "../../hooks/useBackgroundSlideshow";
+import { SettingsSlider } from "./SettingsSlider";
 
 export interface BackgroundTabProps {
     bgConfig: BackgroundConfig;
@@ -29,6 +31,8 @@ export default function BackgroundTab({
     backgroundControls: bg,
 }: BackgroundTabProps) {
     const { t } = useTranslation();
+    const intervalSliderId = useId();
+    const blurSliderId = useId();
     const fileInputRef = useRef<HTMLInputElement>(null);
     const folderInputRef = useRef<HTMLInputElement>(null);
 
@@ -102,7 +106,7 @@ export default function BackgroundTab({
     };
 
     return (
-        <div className="space-y-6">
+        <div className="settings-stack">
             {/* Hidden file inputs */}
             <input
                 ref={fileInputRef}
@@ -129,7 +133,7 @@ export default function BackgroundTab({
             />
 
             {/* ── Section 1: Image Asset Library (Direct storage, immediate effect) ── */}
-            <div className="p-4 bg-black/25 rounded-xl border border-[var(--color-border)] space-y-4">
+            <div className="settings-section space-y-4">
                 <div className="flex items-center justify-between">
                     <div className="flex items-center gap-2">
                         <Database size={15} className="text-[var(--color-accent)]" />
@@ -147,7 +151,7 @@ export default function BackgroundTab({
                 </p>
 
                 {/* Import buttons and clear action */}
-                <div className="flex flex-wrap items-center gap-2 pt-1">
+                <div className="settings-actions pt-1">
                     <motion.button
                         whileHover={{ scale: 1.02 }}
                         whileTap={{ scale: 0.98 }}
@@ -269,7 +273,7 @@ export default function BackgroundTab({
             </div>
 
             {/* ── Section 2: Display & Slideshow Preferences (Governed by global draft / Cancel) ── */}
-            <div className="space-y-4 pt-1">
+            <div className="settings-section space-y-4">
                 <div className="flex items-center gap-2">
                     <h3 className={sectionHeadingClasses}>
                         {t("settings.background.preferences.title")}
@@ -279,21 +283,7 @@ export default function BackgroundTab({
                 {/* Enable toggle */}
                 <div className="flex items-center justify-between">
                     <label className={labelClasses}>{t("settings.background.enable")}</label>
-                    <button
-                        onClick={() => onBgConfigChange({ enabled: !bgConfig.enabled })}
-                        className={clsx(
-                            "w-10 h-6 rounded-full transition-colors relative",
-                            bgConfig.enabled
-                                ? "bg-[var(--color-accent)]"
-                                : "bg-[var(--color-border)]"
-                        )}
-                    >
-                        <motion.div
-                            animate={{ x: bgConfig.enabled ? 18 : 2 }}
-                            transition={{ type: "spring", stiffness: 500, damping: 30 }}
-                            className="absolute top-1 w-4 h-4 rounded-full bg-white"
-                        />
-                    </button>
+                    <SettingsSwitch checked={bgConfig.enabled} label={t("settings.background.enable")} onClick={() => onBgConfigChange({ enabled: !bgConfig.enabled })} />
                 </div>
 
                 {/* Background Mode */}
@@ -348,22 +338,22 @@ export default function BackgroundTab({
 
                         {/* Interval */}
                         <div>
-                            <div className="flex justify-between mb-2">
-                                <label className={labelClasses}>
+                            <div className="flex items-center justify-between gap-2">
+                                <label htmlFor={intervalSliderId} className={clsx(labelClasses, "mb-0")}>
                                     {t("settings.background.slideshow.interval")}
                                 </label>
-                                <span className="text-xs text-[var(--color-text-secondary)]">
+                                <span className="settings-slider-value">
                                     {bgConfig.interval}s
                                 </span>
                             </div>
-                            <input
-                                type="range"
-                                min="5"
-                                max="300"
-                                step="5"
+                            <SettingsSlider
+                                id={intervalSliderId}
+                                min={5}
+                                max={300}
+                                step={5}
                                 value={bgConfig.interval}
-                                onChange={(e) => onBgConfigChange({ interval: Number(e.target.value) })}
-                                className="w-full accent-[var(--color-accent)]"
+                                onChange={(e) => onBgConfigChange({ interval: e.target.valueAsNumber })}
+                                formatValue={value => value + " s"}
                             />
                         </div>
                     </div>
@@ -392,40 +382,26 @@ export default function BackgroundTab({
                 <div>
                     <div className="flex items-center justify-between mb-2">
                         <label className={labelClasses}>{t("settings.background.blur.label")}</label>
-                        <button
-                            onClick={() => onBgConfigChange({ blur: !bgConfig.blur })}
-                            className={clsx(
-                                "w-10 h-6 rounded-full transition-colors relative",
-                                bgConfig.blur
-                                    ? "bg-[var(--color-accent)]"
-                                    : "bg-[var(--color-border)]"
-                            )}
-                        >
-                            <motion.div
-                                animate={{ x: bgConfig.blur ? 18 : 2 }}
-                                transition={{ type: "spring", stiffness: 500, damping: 30 }}
-                                className="absolute top-1 w-4 h-4 rounded-full bg-white"
-                            />
-                        </button>
+                        <SettingsSwitch checked={bgConfig.blur} label={t("settings.background.blur.label")} onClick={() => onBgConfigChange({ blur: !bgConfig.blur })} />
                     </div>
                     {bgConfig.blur && (
                         <div className="mt-3">
-                            <div className="flex justify-between mb-2">
-                                <label className="text-[10px] text-[var(--color-text-muted)] uppercase tracking-wider">
+                            <div className="flex items-center justify-between gap-2">
+                                <label htmlFor={blurSliderId} className="text-[10px] text-[var(--color-text-muted)] uppercase tracking-wider">
                                     {t("settings.background.blur.intensity")}
                                 </label>
-                                <span className="text-xs text-[var(--color-text-secondary)]">
+                                <span className="settings-slider-value">
                                     {bgConfig.blurAmount}px
                                 </span>
                             </div>
-                            <input
-                                type="range"
-                                min="2"
-                                max="30"
-                                step="1"
+                            <SettingsSlider
+                                id={blurSliderId}
+                                min={2}
+                                max={30}
+                                step={1}
                                 value={bgConfig.blurAmount}
-                                onChange={(e) => onBgConfigChange({ blurAmount: Number(e.target.value) })}
-                                className="w-full accent-[var(--color-accent)]"
+                                onChange={(e) => onBgConfigChange({ blurAmount: e.target.valueAsNumber })}
+                                formatValue={value => value + " px"}
                             />
                         </div>
                     )}

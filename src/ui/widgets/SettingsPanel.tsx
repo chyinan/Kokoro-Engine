@@ -7,7 +7,6 @@ import PrivacyTab from "./settings/PrivacyTab";
 import { useState, useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
 import { clsx } from "clsx";
 import { distribution } from "@/lib/distribution";
-import { ModList } from "../mods/ModList";
 import ContentLibrary from "./ContentLibrary";
 import CharacterManager, { type CharacterManagerRef, type CharacterSaveResult } from "./CharacterManager";
 import type { CharacterRuntimeOverrides } from "../../features/characters/character-runtime-overrides";
@@ -322,19 +321,6 @@ export default function SettingsPanel(props: SettingsPanelProps) {
         }
     }, [isOpen, bg.config, knownImageCount]);
 
-    const [modCatalogRevision, setModCatalogRevision] = useState(0);
-    const [modVersions, setModVersions] = useState<ReadonlyMap<string, string>>();
-    const refreshModCatalog = (id: string, version?: string) => {
-        // Keep local imports visible while rescanning the changed package.
-        setModVersions(current => {
-            if (!current) return current;
-            const next = new Map(current);
-            if (version) next.set(id, version);
-            else next.delete(id);
-            return next;
-        });
-        setModCatalogRevision(current => current + 1);
-    };
     const [mountedTabs, setMountedTabs] = useState<Set<SettingsTabId>>(() => new Set([activeTab]));
 
     // Persist active tab selection
@@ -769,21 +755,7 @@ export default function SettingsPanel(props: SettingsPanelProps) {
                     />
                 ))}
                 {renderTab("imagegen", () => providers.imageGenProps && <ImageGenSettings {...providers.imageGenProps} />)}
-                {renderTab("mods", () => (
-                    <div className="flex min-h-[812px] flex-col gap-3">
-                        <div className="h-[400px] shrink-0">
-                            <ContentLibrary
-                                onCharacterCatalogChanged={onCharacterCatalogChanged}
-                                modVersions={modVersions}
-                                onModCatalogChanged={refreshModCatalog}
-                            />
-                        </div>
-                        <div className="h-[400px] shrink-0">
-                            {distribution.channel === "steam" && <p className="text-sm text-[var(--color-text-muted)]">{t("settings.privacy.mods")}</p>}
-                            <ModList modCatalogRevision={modCatalogRevision} onModsRefreshed={setModVersions} />
-                        </div>
-                    </div>
-                ))}
+                {renderTab("mods", active => <ContentLibrary isActive={active} onCharacterCatalogChanged={onCharacterCatalogChanged} />)}
                 {renderTab("bg", () => (
                     <>
                     <AppLanguageSelect />

@@ -21,6 +21,7 @@ import { Settings } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { LayoutRenderer } from "./ui/layout/LayoutRenderer";
 import { ThemeProvider } from "./ui/theme/ThemeContext";
+import { useActionDialog } from "./ui/widgets/ActionDialog";
 import { defaultTheme } from "./ui/theme/default";
 import { registry } from "./ui/registry/ComponentRegistry";
 import { registerCoreComponents } from "./core/init";
@@ -225,6 +226,8 @@ const ONBOARDING_LANGUAGE_NAMES: Record<OnboardingLanguageCode, string> = {
 
 function App({ revealApp }: { revealApp?: () => void }) {
   const { i18n, t } = useTranslation();
+  const { ask: askTts, dialog: ttsDialog } = useActionDialog();
+  const { ask: askBot, dialog: botDialog } = useActionDialog();
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [activeSettingsTab, setActiveSettingsTab] = useState<SettingsTabId>(() => {
     const saved = readStringSetting(APP_SETTING_KEYS.settingsActiveTab, "");
@@ -451,17 +454,23 @@ function App({ revealApp }: { revealApp?: () => void }) {
           return false;
         }
       },
-      presentLocalTtsPresetProbe: ({ endpoint, available }) => {
-        window.alert(t(
-          available
+      presentLocalTtsPresetProbe: async ({ endpoint, available }) => {
+        await askTts({
+          title: i18n.t("settings.tabs.tts"),
+          description: i18n.t(available
             ? "characterCatalog.ttsProbe.available"
-            : "characterCatalog.ttsProbe.unavailable",
-          { endpoint },
-        ));
+            : "characterCatalog.ttsProbe.unavailable", { endpoint }),
+          confirmLabel: i18n.t("common.actions.done"),
+        });
       },
       confirmLocalTtsPresetSave: async ({ endpoint, available }) => {
         if (!available) return false;
-        return window.confirm(t("characterCatalog.ttsProbe.confirm", { endpoint }));
+        return await askTts({
+          title: i18n.t("settings.tabs.tts"),
+          description: i18n.t("characterCatalog.ttsProbe.confirm", { endpoint }),
+          confirmLabel: i18n.t("common.actions.save"),
+          cancelLabel: i18n.t("common.actions.cancel"),
+        }) !== null;
       },
       saveConfirmedLocalTtsPreset: async (token: Readonly<CharacterActivationToken>) => {
         const resolved = token.resolved_runtime.tts;
@@ -1035,7 +1044,11 @@ function App({ revealApp }: { revealApp?: () => void }) {
         .catch(error => {
           console.error("[App] Failed to save Telegram configuration", error);
           if (isKokoroErrorCode(error, "BotConfigConflict")) {
-            window.alert(t("bot.config_conflict.stale"));
+            void askBot({
+              title: t("settings.tabs.bot"),
+              description: t("bot.config_conflict.stale"),
+              confirmLabel: t("common.actions.done"),
+            });
           }
         });
     }
@@ -1607,12 +1620,15 @@ function App({ revealApp }: { revealApp?: () => void }) {
   const renderedBackgroundUrl = mapBackgroundAssetUrl(activeBackgroundUrl, convertFileSrc);
 
   if (!runtimeReady) {
-    // Keep the static startup screen visible until the first usable layout.
-    return null;
+    // A fallback character may need confirmation before startup completes.
+    // Keep the splash mounted behind the top-layer dialog, not over it.
+    return <ThemeProvider initialTheme={defaultTheme}>{ttsDialog}{botDialog}</ThemeProvider>;
   }
 
   return (
     <ThemeProvider initialTheme={defaultTheme}>
+      {ttsDialog}
+      {botDialog}
       {/* Background image rendered inside LayoutRenderer, behind Live2D */}
       <LayoutRenderer
         config={layout}

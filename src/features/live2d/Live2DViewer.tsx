@@ -17,6 +17,10 @@ import { Live2DController } from "./Live2DController";
 import { APP_SETTING_KEYS, readJsonSetting } from "../../lib/app-settings";
 import type { AppliedCharacterCueProfile } from "../characters/character-cue-profile";
 import type { AvatarModelSource, AvatarViewProps } from "../avatar/AvatarStage";
+import {
+    CENTER_AVATAR, clampAvatarY, loadAvatarOffset, saveAvatarOffset, type AvatarOffset,
+} from "../avatar/avatar-position";
+import { bindAvatarPositionDrag } from "../avatar/avatar-position-drag";
 import { useAvatarPerformance } from "../avatar/useAvatarPerformance";
 import { drawableHitTest, estimateRegionByY, REGION_DESCRIPTIONS } from "./DrawableHitTest";
 import { interactionService, type GestureEvent } from "../../core/services/interaction-service";
@@ -39,22 +43,6 @@ export interface Live2DViewerHandle {
 
 export type { AvatarDisplayMode as Live2DDisplayMode } from "../avatar/AvatarStage";
 
-const RIGHT_DRAG_HOLD_MS = 250;
-const RIGHT_DRAG_MOVE_THRESHOLD_PX = 3;
-
-function readStoredHorizontalOffset(storageKey?: string): number {
-    if (!storageKey || typeof window === "undefined") return 0;
-
-    const value = Number(window.localStorage.getItem(storageKey));
-    return Number.isFinite(value) ? value : 0;
-}
-
-function saveStoredHorizontalOffset(storageKey: string | undefined, offset: number) {
-    if (!storageKey || typeof window === "undefined") return;
-
-    window.localStorage.setItem(storageKey, String(Math.round(offset)));
-}
-
 export interface Live2DViewerProps extends AvatarViewProps {
     /** URL to the .model3.json file */
     modelUrl: string;
@@ -70,7 +58,7 @@ export interface Live2DViewerProps extends AvatarViewProps {
 // ── Component ──────────────────────────────────────
 
 const Live2DViewer = forwardRef<Live2DViewerHandle, Live2DViewerProps>(
-    ({ modelUrl, modelPath = null, modelSource = "none", controller, onHitAreaTap, className, backgroundAlpha = 0, displayMode = "full", gazeTracking = true, fixedSize, scaleMultiplier = 1, maxFps = 60, onModelLoaded, enableHorizontalDrag = false, horizontalOffsetStorageKey }, ref) => {
+    ({ modelUrl, modelPath = null, modelSource = "none", controller, onHitAreaTap, className, backgroundAlpha = 0, displayMode = "full", gazeTracking = true, fixedSize, scaleMultiplier = 1, maxFps = 60, onModelLoaded, enableHorizontalDrag, horizontalOffsetStorageKey, enableVerticalDrag, verticalOffsetStorageKey }, ref) => {
         const containerRef = useRef<HTMLDivElement>(null);
         const appRef = useRef<Application | null>(null);
         const modelRef = useRef<Live2DModel | null>(null);
@@ -78,9 +66,8 @@ const Live2DViewer = forwardRef<Live2DViewerHandle, Live2DViewerProps>(
         const fitModelRef = useRef<(() => void) | null>(null);
         const displayModeRef = useRef(displayMode);
         const scaleMultiplierRef = useRef(scaleMultiplier);
-        const horizontalDragEnabledRef = useRef(enableHorizontalDrag);
-        const horizontalOffsetStorageKeyRef = useRef(horizontalOffsetStorageKey);
-        const horizontalOffsetRef = useRef(readStoredHorizontalOffset(horizontalOffsetStorageKey));
+        const positionOptions = useRef({ enableHorizontalDrag, horizontalOffsetStorageKey, enableVerticalDrag, verticalOffsetStorageKey });
+        const requestedPosition = useRef(loadAvatarOffset(positionOptions.current));
 
         // Package model paths are absolute and are intentionally served
         // through asset://; the library profile IPC only accepts library
@@ -172,13 +159,10 @@ const Live2DViewer = forwardRef<Live2DViewerHandle, Live2DViewerProps>(
         }, [gazeTracking]);
 
         useEffect(() => {
-            horizontalDragEnabledRef.current = enableHorizontalDrag;
-            horizontalOffsetStorageKeyRef.current = horizontalOffsetStorageKey;
-            horizontalOffsetRef.current = enableHorizontalDrag
-                ? readStoredHorizontalOffset(horizontalOffsetStorageKey)
-                : 0;
+            positionOptions.current = { enableHorizontalDrag, horizontalOffsetStorageKey, enableVerticalDrag, verticalOffsetStorageKey };
+            requestedPosition.current = loadAvatarOffset(positionOptions.current);
             fitModelRef.current?.();
-        }, [enableHorizontalDrag, horizontalOffsetStorageKey]);
+        }, [enableHorizontalDrag, horizontalOffsetStorageKey, enableVerticalDrag, verticalOffsetStorageKey]);
 
         useEffect(() => {
             displayModeRef.current = displayMode;
@@ -232,7 +216,7 @@ const Live2DViewer = forwardRef<Live2DViewerHandle, Live2DViewerProps>(
             };
             let tick: ((delta: number) => void) | null = null;
             let syncTickerState: (() => void) | null = null;
-            let removeHorizontalDragListeners: (() => void) | null = null;
+            const placement = new AbortController();
 
             // Clear PIXI texture cache to avoid stale error results from previous loads
             clearTextureCache();
@@ -269,10 +253,11 @@ const Live2DViewer = forwardRef<Live2DViewerHandle, Live2DViewerProps>(
                     // Capture original dimensions for consistent scaling
                     const originalWidth = model.width;
                     const originalHeight = model.height;
-                    let fittedBaseX = 0;
+                    let fittedBase = CENTER_AVATAR;
+                    let visible = CENTER_AVATAR;
 
                     const clampHorizontalOffset = (baseX: number, offset: number) => {
-                        if (!horizontalDragEnabledRef.current) return 0;
+                        if (!positionOptions.current.enableHorizontalDrag) return 0;
                         if (app.screen.width <= 0 || model.width <= 0) return offset;
 
                         const minVisibleWidth = Math.min(
@@ -285,16 +270,20 @@ const Live2DViewer = forwardRef<Live2DViewerHandle, Live2DViewerProps>(
                         return Math.min(Math.max(offset, minOffset), maxOffset);
                     };
 
-                    const setHorizontalOffset = (offset: number) => {
-                        const nextOffset = clampHorizontalOffset(fittedBaseX, offset);
-                        horizontalOffsetRef.current = nextOffset;
-                        model.x = fittedBaseX + nextOffset;
-                        return nextOffset;
+                    const preview = (offset: AvatarOffset) => {
+                        requestedPosition.current = offset;
+                        visible = {
+                            x: clampHorizontalOffset(fittedBase.x, offset.x),
+                            y: positionOptions.current.enableVerticalDrag
+                                ? clampAvatarY(offset.y, app.screen.height, fittedBase.y, model.height) : 0,
+                        };
+                        model.x = fittedBase.x + visible.x;
+                        model.y = fittedBase.y + visible.y;
                     };
 
-                    const setModelBaseX = (baseX: number) => {
-                        fittedBaseX = baseX;
-                        setHorizontalOffset(horizontalOffsetRef.current);
+                    const setModelBase = (y: number) => {
+                        fittedBase = { x: (app.screen.width - model.width) / 2, y };
+                        preview(requestedPosition.current);
                     };
 
                     // Scale model to fit container based on display mode
@@ -317,8 +306,7 @@ const Live2DViewer = forwardRef<Live2DViewerHandle, Live2DViewerProps>(
                             scale = Math.min(fitScaleX, fitScaleY) * scaleMultiplierRef.current;
                             model.scale.set(scale);
                             // Center both axes
-                            setModelBaseX((app.screen.width - model.width) / 2);
-                            model.y = (app.screen.height - model.height) / 2;
+                            setModelBase((app.screen.height - model.height) / 2);
                             return;
                         }
 
@@ -326,20 +314,17 @@ const Live2DViewer = forwardRef<Live2DViewerHandle, Live2DViewerProps>(
                             case "upper":
                                 scale = Math.min(scaleX, scaleY) * 1.5 * scaleMultiplierRef.current;
                                 model.scale.set(scale);
-                                setModelBaseX((app.screen.width - model.width) / 2);
-                                model.y = app.screen.height * 0.05;
+                                setModelBase(app.screen.height * 0.05);
                                 break;
                             case "upper-thigh":
                                 scale = Math.min(scaleX, scaleY) * 1.25 * scaleMultiplierRef.current;
                                 model.scale.set(scale);
-                                setModelBaseX((app.screen.width - model.width) / 2);
-                                model.y = app.screen.height * 0.03;
+                                setModelBase(app.screen.height * 0.03);
                                 break;
                             default:
                                 scale = Math.min(scaleX, scaleY) * scaleMultiplierRef.current;
                                 model.scale.set(scale);
-                                setModelBaseX((app.screen.width - model.width) / 2);
-                                model.y = (app.screen.height - model.height) / 2;
+                                setModelBase((app.screen.height - model.height) / 2);
                                 break;
                         }
                     };
@@ -474,124 +459,18 @@ const Live2DViewer = forwardRef<Live2DViewerHandle, Live2DViewerProps>(
                         );
                     };
 
-                    let rightDragPointerId: number | null = null;
-                    let rightDragTimer: ReturnType<typeof setTimeout> | null = null;
-                    let rightDragActive = false;
-                    let rightDragStartClientX = 0;
-                    let rightDragLatestClientX = 0;
-                    let rightDragStartOffset = 0;
-
-                    const clearRightDragTimer = () => {
-                        if (rightDragTimer) {
-                            clearTimeout(rightDragTimer);
-                            rightDragTimer = null;
-                        }
+                    const save = () => {
+                        requestedPosition.current = visible;
+                        saveAvatarOffset(positionOptions.current, visible);
                     };
-                    const applyRightDrag = (clientX: number) => {
-                        setHorizontalOffset(rightDragStartOffset + clientX - rightDragStartClientX);
-                    };
-                    const activateRightDrag = (clientX: number) => {
-                        if (rightDragActive) return;
-
-                        clearRightDragTimer();
-                        rightDragStartClientX = clientX;
-                        rightDragStartOffset = horizontalOffsetRef.current;
-                        rightDragActive = true;
-                        container.style.cursor = "ew-resize";
-                    };
-                    const endRightDrag = (event: PointerEvent) => {
-                        if (rightDragPointerId !== event.pointerId) return;
-
-                        event.preventDefault();
-                        event.stopPropagation();
-                        clearRightDragTimer();
-
-                        if (rightDragActive) {
-                            applyRightDrag(event.clientX);
-                            saveStoredHorizontalOffset(
-                                horizontalOffsetStorageKeyRef.current,
-                                horizontalOffsetRef.current
-                            );
-                        }
-
-                        try {
-                            if (container.hasPointerCapture(event.pointerId)) {
-                                container.releasePointerCapture(event.pointerId);
-                            }
-                        } catch {
-                            // Pointer capture can already be released by the browser.
-                        }
-
-                        rightDragPointerId = null;
-                        rightDragActive = false;
-                        container.style.cursor = "";
-                    };
-                    const handleRightDragPointerDown = (event: PointerEvent) => {
-                        if (!horizontalDragEnabledRef.current || event.button !== 2 || rightDragPointerId !== null) return;
-                        if (!isPointOnModel(event.clientX, event.clientY)) return;
-
-                        event.preventDefault();
-                        event.stopPropagation();
-
-                        rightDragPointerId = event.pointerId;
-                        rightDragStartClientX = event.clientX;
-                        rightDragLatestClientX = event.clientX;
-                        rightDragStartOffset = horizontalOffsetRef.current;
-
-                        try {
-                            container.setPointerCapture(event.pointerId);
-                        } catch {
-                            // Pointer capture is best-effort; document-level pointer events still bubble here.
-                        }
-
-                        rightDragTimer = setTimeout(() => {
-                            rightDragTimer = null;
-                            if (rightDragPointerId !== event.pointerId) return;
-
-                            activateRightDrag(rightDragLatestClientX);
-                        }, RIGHT_DRAG_HOLD_MS);
-                    };
-                    const handleRightDragPointerMove = (event: PointerEvent) => {
-                        if (rightDragPointerId !== event.pointerId) return;
-
-                        event.preventDefault();
-                        event.stopPropagation();
-                        rightDragLatestClientX = event.clientX;
-
-                        if (!rightDragActive) {
-                            const dx = event.clientX - rightDragStartClientX;
-                            if (Math.abs(dx) < RIGHT_DRAG_MOVE_THRESHOLD_PX) return;
-
-                            activateRightDrag(event.clientX);
-                            return;
-                        }
-
-                        if (rightDragActive) {
-                            applyRightDrag(event.clientX);
-                        }
-                    };
-                    const handleRightDragContextMenu = (event: MouseEvent) => {
-                        if (!horizontalDragEnabledRef.current) return;
-                        if (rightDragPointerId === null && !isPointOnModel(event.clientX, event.clientY)) return;
-
-                        event.preventDefault();
-                        event.stopPropagation();
-                    };
-
-                    container.addEventListener("pointerdown", handleRightDragPointerDown, true);
-                    container.addEventListener("pointermove", handleRightDragPointerMove, true);
-                    container.addEventListener("pointerup", endRightDrag, true);
-                    container.addEventListener("pointercancel", endRightDrag, true);
-                    container.addEventListener("contextmenu", handleRightDragContextMenu, true);
-                    removeHorizontalDragListeners = () => {
-                        clearRightDragTimer();
-                        container.style.cursor = "";
-                        container.removeEventListener("pointerdown", handleRightDragPointerDown, true);
-                        container.removeEventListener("pointermove", handleRightDragPointerMove, true);
-                        container.removeEventListener("pointerup", endRightDrag, true);
-                        container.removeEventListener("pointercancel", endRightDrag, true);
-                        container.removeEventListener("contextmenu", handleRightDragContextMenu, true);
-                    };
+                    bindAvatarPositionDrag({
+                        container,
+                        options: () => positionOptions.current,
+                        hit: event => isPointOnModel(event.clientX, event.clientY),
+                        getRequested: () => requestedPosition.current,
+                        getVisible: () => visible,
+                        preview, save,
+                    }, placement.signal);
 
                     app.stage.addChild(model);
 
@@ -626,6 +505,7 @@ const Live2DViewer = forwardRef<Live2DViewerHandle, Live2DViewerProps>(
             return () => {
                 cancelled = true;
                 clearLongPress();
+                placement.abort();
                 const model = modelRef.current;
                 if (model) {
                     getActiveController()?.detachModel(model);
@@ -633,7 +513,6 @@ const Live2DViewer = forwardRef<Live2DViewerHandle, Live2DViewerProps>(
                     modelRef.current = null;
                 }
                 fitModelRef.current = null;
-                removeHorizontalDragListeners?.();
 
                 app.stage.off("pointermove", handlePointerMove);
                 if (syncTickerState) {

@@ -72,9 +72,17 @@ afterEach(() => {
 
 const aki = { id: "a".repeat(64), name: "Aki", version: "1.0" };
 const yuki = { id: "b".repeat(64), name: "Yuki", version: "0.x" };
-const builtin = { id: DEFAULT_VRM_MODEL_ID, name: "AvatarSample_A · Kokoro", version: "0.0", built_in: true };
+const builtin = { id: DEFAULT_VRM_MODEL_ID, name: "Tsumugi", version: "0.0", built_in: true };
 const button = (key: string) => [...host.querySelectorAll("button")].find(el => el.textContent?.trim() === key)!;
 const click = (key: string) => act(async () => button(key).click());
+const answerDelete = (accepted = true) => act(async () => {
+  const dialog = document.querySelector("dialog[open]");
+  expect(dialog).not.toBeNull();
+  const key = accepted ? "common.actions.delete" : "common.actions.cancel";
+  const control = [...dialog!.querySelectorAll("button")].find(button => button.textContent?.trim() === key);
+  expect(control).toBeDefined();
+  control!.click();
+});
 const save = () => host.querySelector<HTMLButtonElement>('[data-onboarding-id="settings-save-button"]')!;
 const modelRow = (id: string) => host.querySelector<HTMLButtonElement>(`[data-vrm-model-id="${id}"]`)!;
 
@@ -93,6 +101,12 @@ it("retains the Steam privacy page and excludes community-only entries even duri
   expect(host.querySelector(".settings-nav [role=status]")).toBeTruthy();
 });
 
+it("marks Steam privacy settings as drafts rather than immediately applied", async () => {
+  await render("privacy");
+  expect(host.querySelector(".settings-footer .settings-mode")?.textContent).toBe("settings.workflow.draft");
+  expect(host.querySelector('[data-settings-panel="privacy"]')?.textContent).toContain("settings.privacy.apply");
+});
+
 it("can save the built-in VRM immediately and keeps it first and read-only after importing the same file", async () => {
   const listing = deferred<Array<typeof builtin | typeof aki>>();
   vi.mocked(listVrmModels).mockReturnValueOnce(listing.promise);
@@ -101,11 +115,15 @@ it("can save the built-in VRM immediately and keeps it first and read-only after
   expect(saveRuntime).not.toHaveBeenCalled();
   await click("VRM");
   expect(modelRow(builtin.id).getAttribute("aria-pressed")).toBe("true");
+  expect(modelRow(builtin.id).querySelector('[title="Tsumugi"]')).not.toBeNull();
+  expect(modelRow(builtin.id).textContent).toContain("settings.model.list.builtin");
   expect(save().disabled).toBe(false);
   await act(async () => save().click());
   expect(saveRuntime).toHaveBeenCalledExactlyOnceWith({ vrmModel: builtin.id });
-  await act(async () => listing.resolve([builtin, aki]));
+  await act(async () => listing.resolve([{ ...builtin, name: "AvatarSample_A · Kokoro" }, aki]));
   expect(modelRow(builtin.id).textContent).toContain(builtin.name);
+  expect(modelRow(builtin.id).textContent).not.toContain("AvatarSample_A · Kokoro");
+  expect(modelRow(aki.id).querySelector('[title="Aki"]')).not.toBeNull();
   expect(modelRow(builtin.id).textContent).toContain("settings.model.list.builtin");
   vi.mocked(importVrmModel).mockResolvedValueOnce(yuki).mockResolvedValueOnce(builtin);
   await click("settings.model.vrm.import");
@@ -121,7 +139,6 @@ it("can save the built-in VRM immediately and keeps it first and read-only after
 
 it("keeps a custom selection across a temporary format switch and reverts to the built-in when removing an unsaved model", async () => {
   vi.mocked(listVrmModels).mockResolvedValue([builtin, aki]);
-  vi.spyOn(window, "confirm").mockReturnValue(true);
   await render("model");
   await click("VRM");
   await act(async () => modelRow(aki.id).click());
@@ -129,6 +146,7 @@ it("keeps a custom selection across a temporary format switch and reverts to the
   await click("VRM");
   expect(modelRow(aki.id).getAttribute("aria-pressed")).toBe("true");
   await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="settings.model.vrm.delete"]')!.click());
+  await answerDelete();
   expect(deleteVrmModel).toHaveBeenCalledExactlyOnceWith(aki.id);
   expect(modelRow(builtin.id).getAttribute("aria-pressed")).toBe("true");
   await act(async () => save().click());
@@ -224,19 +242,20 @@ it("expires a pending VRM import when switching characters, including a switch b
 
 it("confirms VRM deletion, preserves an in-use file and removes only the unbound copy", async () => {
   vi.mocked(listVrmModels).mockResolvedValue([aki, yuki]);
-  const confirm = vi.spyOn(window, "confirm").mockReturnValue(true).mockReturnValueOnce(false);
   vi.mocked(deleteVrmModel).mockRejectedValueOnce({ code: "Validation", message: "vrm_model_in_use" });
   await render("model", aki.id);
   const remove = (index: number) => act(async () =>
     host.querySelectorAll<HTMLButtonElement>('[aria-label="settings.model.vrm.delete"]')[index].click());
   await remove(0);
+  await answerDelete(false);
   expect(deleteVrmModel).not.toHaveBeenCalled();
   await remove(0);
+  await answerDelete();
   expect(host.querySelector('[role="alert"]')?.textContent).toContain("settings.model.vrm.inUse");
   const card = (name: string) => [...host.querySelectorAll("button")].find(el => el.textContent?.startsWith(name))!;
   await act(async () => card(yuki.name).click());
   await remove(1);
-  expect(confirm).toHaveBeenCalledTimes(3);
+  await answerDelete();
   expect(deleteVrmModel).toHaveBeenLastCalledWith(yuki.id);
   expect(host.textContent).toContain(aki.name);
   expect(card(aki.name).getAttribute("aria-pressed")).toBe("true");
@@ -291,13 +310,13 @@ it("leaves updates to Steam and displays the bundled model credits", async () =>
 
 it("does not restore a deleted VRM after a format switch during deletion", async () => {
   const deleting = deferred<void>();
-  vi.spyOn(window, "confirm").mockReturnValue(true);
   vi.mocked(listVrmModels).mockResolvedValueOnce([builtin, aki]).mockResolvedValue([builtin]);
   vi.mocked(deleteVrmModel).mockReturnValueOnce(deleting.promise);
   await render("model");
   await click("VRM");
   await act(async () => modelRow(aki.id).click());
   await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="settings.model.vrm.delete"]')!.click());
+  await answerDelete();
   expect(deleteVrmModel).toHaveBeenCalledExactlyOnceWith(aki.id);
   expect(save().disabled).toBe(true);
   expect(button("Live2D").disabled).toBe(true);
@@ -314,7 +333,6 @@ it("does not restore a deleted VRM after a format switch during deletion", async
 
 it("does not delete the VRM being saved while its runtime write is pending", async () => {
   const writing = deferred<void>();
-  vi.spyOn(window, "confirm").mockReturnValue(true);
   vi.mocked(listVrmModels).mockResolvedValue([builtin, aki]);
   saveRuntime.mockReturnValueOnce(writing.promise);
   await render("model");
@@ -333,18 +351,19 @@ it("does not delete the VRM being saved while its runtime write is pending", asy
 });
 
 it("restores format selection and allows retry after a failed VRM deletion", async () => {
-  vi.spyOn(window, "confirm").mockReturnValue(true);
   vi.mocked(listVrmModels).mockResolvedValue([builtin, aki]);
   vi.mocked(deleteVrmModel).mockRejectedValueOnce(new Error("Delete failed"));
   await render("model", builtin.id);
   await act(async () => modelRow(aki.id).click());
   const remove = host.querySelector<HTMLButtonElement>('[aria-label="settings.model.vrm.delete"]')!;
   await act(async () => remove.click());
+  await answerDelete();
   expect(host.querySelector('[role="alert"]')?.textContent).toContain("Delete failed");
   expect(button("Live2D").disabled).toBe(false);
   expect(save().disabled).toBe(false);
   expect(modelRow(aki.id).getAttribute("aria-pressed")).toBe("true");
   await act(async () => remove.click());
+  await answerDelete();
   expect(deleteVrmModel).toHaveBeenCalledTimes(2);
   expect(modelRow(builtin.id).getAttribute("aria-pressed")).toBe("true");
   await act(async () => save().click());

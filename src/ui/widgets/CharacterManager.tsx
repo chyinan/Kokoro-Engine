@@ -1,3 +1,4 @@
+import { SettingsSwitchRow } from "@/ui/widgets/settings/SettingsSwitch";
 // pattern: Imperative Shell
 /**
  * CharacterManager — Persona tab replacement
@@ -645,7 +646,7 @@ const CharacterManager = forwardRef<CharacterManagerRef, CharacterManagerProps>(
 
     return (
         <div className="settings-profile">
-            <section className="min-w-0 space-y-4">
+            <section className="settings-section min-w-0 space-y-4">
                 {/* ── User Profile ── */}
                 <div>
                     <label className={labelClasses}>
@@ -658,12 +659,14 @@ const CharacterManager = forwardRef<CharacterManagerRef, CharacterManagerProps>(
                     <div className="space-y-2">
                         <input
                             type="text"
+                            aria-label={t("settings.persona.user_profile.name_placeholder")}
                             value={userProfile.name}
                             onChange={e => handleUserProfileChange("name", e.target.value)}
                             placeholder={t("settings.persona.user_profile.name_placeholder")}
                             className={inputClasses}
                         />
                         <textarea
+                            aria-label={t("settings.persona.user_profile.persona_placeholder")}
                             value={userProfile.persona}
                             onChange={e => handleUserProfileChange("persona", e.target.value)}
                             placeholder={t("settings.persona.user_profile.persona_placeholder")}
@@ -682,7 +685,7 @@ const CharacterManager = forwardRef<CharacterManagerRef, CharacterManagerProps>(
                 />
 
             </section>
-            <section className="min-w-0 space-y-4">
+            <section className="settings-section min-w-0 space-y-4">
                 {/* ── Header row: label + action buttons ── */}
                 <div className="flex items-center justify-between">
                     <label className={labelClasses.replace("mb-2", "mb-0")}>{t("settings.persona.list.label")}</label>
@@ -944,34 +947,10 @@ function ProactiveMessages({
 
     return (
         <div>
-            <div className="flex items-start justify-between gap-3">
-                <div className="min-w-0">
-                    <label className={labelClasses}>
-                        <MessageCircle size={12} strokeWidth={2} className="inline-block mr-1.5 -mt-0.5" />
-                        {t("settings.persona.proactive.label")}
-                    </label>
-                    <p className="text-[10px] text-[var(--color-text-muted)] -mt-1">
-                        {t("settings.persona.proactive.desc")}
-                    </p>
-                </div>
-                <button
-                    type="button"
-                    aria-pressed={proactiveEnabled}
-                    disabled={saving}
-                    onClick={toggle}
-                    className={clsx(
-                        "relative inline-flex h-6 w-11 items-center rounded-full transition-colors shrink-0",
-                        proactiveEnabled ? "bg-[var(--color-accent)]" : "bg-[var(--color-border)]"
-                    )}
-                >
-                    <span
-                        className={clsx(
-                            "inline-block h-4 w-4 rounded-full bg-white transition-transform",
-                            proactiveEnabled ? "translate-x-6" : "translate-x-1"
-                        )}
-                    />
-                </button>
-            </div>
+            <SettingsSwitchRow checked={proactiveEnabled} label={t("settings.persona.proactive.label")}
+                description={t("settings.persona.proactive.desc")} icon={<MessageCircle size={14} />}
+                onClick={toggle} pressed disabled={saving} />
+            <p className="settings-description">{t("settings.workflow.instant")}</p>
         </div>
     );
 }

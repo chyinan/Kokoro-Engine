@@ -1,4 +1,5 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useId, useLayoutEffect, useRef } from 'react';
+import { useActionDialog } from '@/ui/widgets/ActionDialog';
 import { motion } from 'framer-motion';
 import { clsx } from 'clsx';
 import { Shield, Download, Upload, Trash2, Save, Check, Loader2 } from 'lucide-react';
@@ -22,14 +23,19 @@ export const JailbreakTab: React.FC<JailbreakTabProps> = ({
     onSaveSuccess,
 }) => {
     const { t } = useTranslation();
+    const editorId = useId();
+    const { ask, dialog } = useActionDialog();
     const [internalPrompt, setInternalPrompt] = useState('');
     const [internalLoading, setInternalLoading] = useState(value === undefined);
     const loading = loadingProp !== undefined ? loadingProp : internalLoading;
     const [saving, setSaving] = useState(false);
     const [saved, setSaved] = useState(false);
+    const [actionFailed, setActionFailed] = useState(false);
 
     const isControlled = value !== undefined;
     const prompt = isControlled ? value : internalPrompt;
+    const latestPrompt = useRef(prompt);
+    useLayoutEffect(() => { latestPrompt.current = prompt; }, [prompt]);
 
     useEffect(() => {
         if (!isControlled) {
@@ -43,6 +49,7 @@ export const JailbreakTab: React.FC<JailbreakTabProps> = ({
             setInternalPrompt(loaded);
         } catch (error) {
             console.error('Failed to load jailbreak prompt:', error);
+            setActionFailed(true);
         } finally {
             setInternalLoading(false);
         }
@@ -54,6 +61,7 @@ export const JailbreakTab: React.FC<JailbreakTabProps> = ({
     };
 
     const handleSave = async () => {
+        setActionFailed(false);
         setSaving(true);
         setSaved(false);
         try {
@@ -63,12 +71,14 @@ export const JailbreakTab: React.FC<JailbreakTabProps> = ({
             setTimeout(() => setSaved(false), 2000);
         } catch (error) {
             console.error('Failed to save jailbreak prompt:', error);
+            setActionFailed(true);
         } finally {
             setSaving(false);
         }
     };
 
     const handleExport = async () => {
+        setActionFailed(false);
         try {
             const filePath = await save({
                 defaultPath: 'jailbreak_prompt.txt',
@@ -80,10 +90,12 @@ export const JailbreakTab: React.FC<JailbreakTabProps> = ({
             }
         } catch (error) {
             console.error('Failed to export prompt:', error);
+            setActionFailed(true);
         }
     };
 
     const handleImport = async () => {
+        setActionFailed(false);
         try {
             const selected = await open({
                 multiple: false,
@@ -96,11 +108,19 @@ export const JailbreakTab: React.FC<JailbreakTabProps> = ({
             }
         } catch (error) {
             console.error('Failed to import prompt:', error);
+            setActionFailed(true);
         }
     };
 
-    const handleClear = () => {
-        if (confirm(t('settings.jailbreak.clearConfirm'))) {
+    const handleClear = async () => {
+        if (!prompt) return;
+        const result = await ask({
+            title: t('settings.jailbreak.clearConfirm'),
+            confirmLabel: t('settings.jailbreak.clear'),
+            cancelLabel: t('common.actions.cancel'),
+            danger: true,
+        });
+        if (result !== null && latestPrompt.current === prompt) {
             handlePromptChange('');
         }
     };
@@ -114,7 +134,9 @@ export const JailbreakTab: React.FC<JailbreakTabProps> = ({
     }
 
     return (
-        <div className="space-y-6 pb-6">
+        <div className="settings-stack">
+            {dialog}
+            <div className="settings-section space-y-4">
             {/* Header */}
             <div className="flex items-start gap-3">
                 <Shield size={20} className="text-[var(--color-accent)] mt-1 flex-shrink-0" />
@@ -130,16 +152,17 @@ export const JailbreakTab: React.FC<JailbreakTabProps> = ({
 
             {/* Prompt Editor */}
             <div className="space-y-2">
-                <label className={labelClasses}>
+                <label htmlFor={editorId} className={labelClasses}>
                     {t('settings.jailbreak.promptLabel')}
                 </label>
                 <textarea
+                    id={editorId}
+                    rows={8}
                     value={prompt}
                     onChange={(e) => handlePromptChange(e.target.value)}
-                    placeholder={t('settings.jailbreak.promptPlaceholder')}
                     className={clsx(
                         inputClasses,
-                        'min-h-[300px] !font-mono text-xs resize-y placeholder:!font-mono'
+                        'jailbreak-prompt-editor !font-mono text-xs'
                     )}
                 />
                 <div className="flex items-center justify-between text-xs">
@@ -150,7 +173,7 @@ export const JailbreakTab: React.FC<JailbreakTabProps> = ({
             </div>
 
             {/* Action Buttons */}
-            <div className="flex items-center gap-2 flex-wrap">
+            <div className="settings-actions">
                 <motion.button
                     onClick={handleSave}
                     disabled={saving}
@@ -209,6 +232,8 @@ export const JailbreakTab: React.FC<JailbreakTabProps> = ({
                 </motion.button>
             </div>
 
+            {actionFailed && <p role="alert">{t("settings.workflow.actionFailed")}</p>}
+            </div>
             {/* Example Section */}
             <div className="mt-6 p-4 rounded-lg bg-[var(--color-bg-tertiary)] border border-[var(--color-border)]">
                 <h4 className="text-xs font-heading font-semibold text-[var(--color-text-primary)] mb-2 uppercase tracking-wider">

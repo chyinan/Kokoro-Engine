@@ -1,11 +1,13 @@
+import { SettingsSwitch, SettingsSwitchRow } from "@/ui/widgets/settings/SettingsSwitch";
 import { motion } from "framer-motion";
 import { clsx } from "clsx";
 import { useTranslation } from "react-i18next";
-import { useEffect, useState } from "react";
-import { Mic, Languages, Send, HandMetal, Server, Wand2, Radio, Download } from "lucide-react";
+import { useEffect, useId, useState } from "react";
+import { Mic, Languages, Send, HandMetal, Server, Wand2, Radio, Download, FolderOpen, ChevronDown, Settings2 } from "lucide-react";
 import type { SttConfig, SttProviderConfig, SenseVoiceLocalModelStatus, SenseVoiceLocalDownloadProgress } from "../../../lib/kokoro-bridge";
 import { getKokoroErrorMessage, getSenseVoiceLocalStatus, downloadSenseVoiceLocalModel, onSenseVoiceLocalProgress } from "../../../lib/kokoro-bridge";
 import { Select } from "@/components/ui/select";
+import "./stt-settings.css";
 
 interface SttTabProps {
     sttConfig: SttConfig;
@@ -41,6 +43,7 @@ function SenseVoiceLocalPanel({ config, onUpdate }: {
     onUpdate: (update: Partial<SttProviderConfig>) => void;
 }) {
     const { t } = useTranslation();
+    const pathId = useId();
     const [modelStatus, setModelStatus] = useState<SenseVoiceLocalModelStatus | null>(null);
     const [progress, setProgress] = useState<SenseVoiceLocalDownloadProgress | null>(null);
     const [installation, setInstallation] = useState(() => pendingInstall);
@@ -89,7 +92,6 @@ function SenseVoiceLocalPanel({ config, onUpdate }: {
         : null;
 
     const inputClass = "w-full px-3 py-1.5 rounded-md text-sm bg-[var(--color-bg-elevated)] border border-[var(--color-border)] focus:border-[var(--color-accent)] outline-none text-[var(--color-text-primary)]";
-    const labelClass = "text-xs text-[var(--color-text-secondary)]";
 
     return (
         <div className="space-y-4">
@@ -104,11 +106,11 @@ function SenseVoiceLocalPanel({ config, onUpdate }: {
                     </div>
                     {modelStatus && (
                         modelStatus.installed ? (
-                            <span className="text-xs text-emerald-400">
+                            <span role="status" className="text-xs text-emerald-400">
                                 {t("settings.stt.sensevoice_local.installed")}
                             </span>
                         ) : (
-                            <span className="text-xs text-[var(--color-text-muted)]">
+                            <span role="status" className="text-xs text-[var(--color-text-muted)]">
                                 {t("settings.stt.sensevoice_local.not_installed")}
                             </span>
                         )
@@ -157,84 +159,87 @@ function SenseVoiceLocalPanel({ config, onUpdate }: {
 
                     {error && <p role="alert" className="text-xs text-red-400 break-words">{error}</p>}
 
-                    {/* Install dir */}
-                    {modelStatus?.installed && (
-                        <div className="space-y-1">
-                            <div className={labelClass}>{t("settings.stt.sensevoice_local.install_dir")}</div>
-                            <div className="text-xs text-[var(--color-text-muted)] font-mono break-all bg-[var(--color-bg-elevated)] px-2 py-1 rounded">
-                                {modelStatus.install_dir}
+                </div>
+            </div>
+
+            <details className="settings-fold stt-advanced" data-stt-advanced>
+                <summary>
+                    <Settings2 size={14} aria-hidden="true" />
+                    {t("settings.stt.sensevoice_local.advanced")}
+                    <ChevronDown size={14} aria-hidden="true" />
+                </summary>
+                <div className="stt-advanced-body">
+                    <p className="settings-description">{t("settings.stt.sensevoice_local.advanced_hint")}</p>
+                    <div className="stt-advanced-controls">
+                        <div className="settings-line settings-row stt-thread-row">
+                            <div>
+                                <label htmlFor={pathId + "-threads"} className="settings-caption block">
+                                    {t("settings.stt.sensevoice_local.cpu_threads")}
+                                </label>
+                                <p id={pathId + "-threads-help"} className="settings-description">
+                                    {t("settings.stt.sensevoice_local.cpu_threads_hint")}
+                                </p>
+                            </div>
+                            <input
+                                id={pathId + "-threads"} type="number" min={1} max={32}
+                                value={config.num_threads ?? 2}
+                                onChange={event => onUpdate({ num_threads: parseInt(event.target.value) || 2 })}
+                                aria-describedby={pathId + "-threads-help"}
+                                className={clsx(
+                                    inputClass,
+                                    "stt-thread-input appearance-none [appearance:textfield] [-moz-appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+                                )}
+                            />
+                        </div>
+                        <SettingsSwitchRow
+                            label={t("settings.stt.sensevoice_local.format_text")}
+                            description={t("settings.stt.sensevoice_local.format_text_hint")}
+                            checked={config.use_itn ?? true}
+                            onClick={() => onUpdate({ use_itn: !(config.use_itn ?? true) })}
+                        />
+                    </div>
+                    <details className="settings-fold stt-custom-paths" data-stt-custom-paths>
+                        <summary>
+                            <FolderOpen size={14} aria-hidden="true" />
+                            {t("settings.stt.sensevoice_local.custom_paths")}
+                            <ChevronDown size={14} aria-hidden="true" />
+                        </summary>
+                        <div className="grid min-w-0 gap-3">
+                            <p id={pathId + "-help"} className="settings-description">
+                                {t("settings.stt.sensevoice_local.custom_paths_hint")}
+                            </p>
+                            {modelStatus?.installed && (
+                                <div>
+                                    <span className="settings-caption block">{t("settings.stt.sensevoice_local.install_dir")}</span>
+                                    <code className="settings-description block break-all">{modelStatus.install_dir}</code>
+                                </div>
+                            )}
+                            <div>
+                                <label htmlFor={pathId + "-model"} className="settings-caption block">{t("settings.stt.fields.model_path")}</label>
+                                <input
+                                    id={pathId + "-model"} type="text"
+                                    value={config.model_path || ""}
+                                    onChange={event => onUpdate({ model_path: event.target.value || undefined })}
+                                    placeholder={modelStatus?.model_path ?? ""}
+                                    aria-describedby={pathId + "-help"}
+                                    className={inputClass}
+                                />
+                            </div>
+                            <div>
+                                <label htmlFor={pathId + "-tokens"} className="settings-caption block">{t("settings.stt.fields.tokens_path")}</label>
+                                <input
+                                    id={pathId + "-tokens"} type="text"
+                                    value={config.tokens_path || ""}
+                                    onChange={event => onUpdate({ tokens_path: event.target.value || undefined })}
+                                    placeholder={modelStatus?.tokens_path ?? ""}
+                                    aria-describedby={pathId + "-help"}
+                                    className={inputClass}
+                                />
                             </div>
                         </div>
-                    )}
+                    </details>
                 </div>
-            </div>
-
-            {/* Advanced config fields */}
-            <div className="grid grid-cols-1 gap-3">
-                {/* model_path */}
-                <div className="space-y-1">
-                    <div className={labelClass}>{t("settings.stt.fields.model_path")}</div>
-                    <input
-                        type="text"
-                        value={config.model_path || ""}
-                        onChange={(e) => onUpdate({ model_path: e.target.value || undefined })}
-                        placeholder={modelStatus?.model_path ?? ""}
-                        className={inputClass}
-                    />
-                </div>
-
-                {/* tokens_path */}
-                <div className="space-y-1">
-                    <div className={labelClass}>{t("settings.stt.fields.tokens_path")}</div>
-                    <input
-                        type="text"
-                        value={config.tokens_path || ""}
-                        onChange={(e) => onUpdate({ tokens_path: e.target.value || undefined })}
-                        placeholder={modelStatus?.tokens_path ?? ""}
-                        className={inputClass}
-                    />
-                </div>
-
-                {/* num_threads */}
-                <div className="space-y-1">
-                    <div className={labelClass}>{t("settings.stt.fields.num_threads")}</div>
-                    <input
-                        type="number"
-                        min={1}
-                        max={32}
-                        value={config.num_threads ?? 2}
-                        onChange={(e) => onUpdate({ num_threads: parseInt(e.target.value) || 2 })}
-                        className={clsx(
-                            inputClass,
-                            "appearance-none [appearance:textfield] [-moz-appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
-                        )}
-                    />
-                </div>
-
-                {/* use_itn toggle */}
-                <div className="flex items-center justify-between">
-                    <div className={labelClass}>{t("settings.stt.fields.use_itn")}</div>
-                    <motion.button
-                        whileTap={{ scale: 0.95 }}
-                        onClick={() => onUpdate({ use_itn: !(config.use_itn ?? true) })}
-                        className={clsx(
-                            "w-10 h-5 rounded-full relative transition-colors duration-200",
-                            (config.use_itn ?? true)
-                                ? "bg-[var(--color-accent)]"
-                                : "bg-[var(--color-bg-surface)] border border-[var(--color-border)]"
-                        )}
-                    >
-                        <motion.div
-                            animate={{ x: (config.use_itn ?? true) ? 20 : 2 }}
-                            transition={{ type: "spring", stiffness: 500, damping: 30 }}
-                            className={clsx(
-                                "w-4 h-4 rounded-full absolute top-0.5",
-                                (config.use_itn ?? true) ? "bg-black" : "bg-[var(--color-text-muted)]"
-                            )}
-                        />
-                    </motion.button>
-                </div>
-            </div>
+            </details>
         </div>
     );
 }
@@ -246,6 +251,7 @@ export default function SttTab({
     onVoiceInterruptChange,
 }: SttTabProps) {
     const { t } = useTranslation();
+    const wakeFieldId = useId();
     const activeProvider = sttConfig?.providers?.find(p => p.id === sttConfig.active_provider)
         ?? sttConfig?.providers?.[0];
 
@@ -302,9 +308,9 @@ export default function SttTab({
     };
 
     return (
-        <div className="space-y-6">
+        <div className="settings-stack">
             {/* Enable STT toggle (mapped to active provider's enable state) */}
-            <div className="flex items-center justify-between">
+            <div className="settings-section settings-line">
                 <div className="flex items-center gap-3">
                     <Mic size={16} strokeWidth={1.5} className="text-[var(--color-accent)]" />
                     <div>
@@ -316,35 +322,17 @@ export default function SttTab({
                         </div>
                     </div>
                 </div>
-                <motion.button
-                    whileTap={{ scale: 0.95 }}
-                    onClick={toggleEnabled}
-                    className={clsx(
-                        "w-12 h-6 rounded-full relative transition-colors duration-200",
-                        isEnabled
-                            ? "bg-[var(--color-accent)]"
-                            : "bg-[var(--color-bg-surface)] border border-[var(--color-border)]"
-                    )}
-                >
-                    <motion.div
-                        animate={{ x: isEnabled ? 24 : 2 }}
-                        transition={{ type: "spring", stiffness: 500, damping: 30 }}
-                        className={clsx(
-                            "w-5 h-5 rounded-full absolute top-0.5",
-                            isEnabled ? "bg-black" : "bg-[var(--color-text-muted)]"
-                        )}
-                    />
-                </motion.button>
+                <SettingsSwitch checked={isEnabled} label={t("settings.stt.voice_input.title")} onClick={toggleEnabled} />
             </div>
 
             {isEnabled && (
                 <motion.div
                     initial={{ opacity: 0, height: 0 }}
                     animate={{ opacity: 1, height: "auto" }}
-                    className="space-y-6 pl-0"
+                    className="settings-stack"
                 >
                     {/* Provider Selection */}
-                    <div className="space-y-3 p-4 rounded-xl bg-[var(--color-bg-surface-soft)] border border-[var(--color-border)]">
+                    <div className="settings-section space-y-3">
                         <div className="flex items-center gap-2 mb-2">
                             <Server size={14} strokeWidth={1.5} className="text-[var(--color-text-secondary)]" />
                             <label className="text-sm font-semibold text-[var(--color-text-primary)]">
@@ -430,43 +418,18 @@ export default function SttTab({
                         )}
                     </div>
 
-                    <div className="space-y-5 px-1">
-                        {/* Auto-send toggle */}
-                        <div className="flex items-center justify-between">
-                            <div className="flex items-center gap-2">
-                                <Send size={14} strokeWidth={1.5} className="text-[var(--color-text-muted)]" />
-                                <div>
-                                    <div className="text-sm text-[var(--color-text-primary)]">
-                                        {t("settings.stt.auto_send.title")}
-                                    </div>
-                                    <div className="text-xs text-[var(--color-text-muted)]">
-                                        {t("settings.stt.auto_send.desc")}
-                                    </div>
-                                </div>
-                            </div>
-                            <motion.button
-                                whileTap={{ scale: 0.95 }}
-                                onClick={() => updateConfig({ auto_send: !sttConfig.auto_send })}
-                                className={clsx(
-                                    "w-12 h-6 rounded-full relative transition-colors duration-200",
-                                    sttConfig.auto_send
-                                        ? "bg-[var(--color-accent)]"
-                                        : "bg-[var(--color-bg-surface)] border border-[var(--color-border)]"
-                                )}
-                            >
-                                <motion.div
-                                    animate={{ x: sttConfig.auto_send ? 24 : 2 }}
-                                    transition={{ type: "spring", stiffness: 500, damping: 30 }}
-                                    className={clsx(
-                                        "w-5 h-5 rounded-full absolute top-0.5",
-                                        sttConfig.auto_send ? "bg-black" : "bg-[var(--color-text-muted)]"
-                                    )}
-                                />
-                            </motion.button>
-                        </div>
+                    <section className="settings-section">
+                        <h3>{t("settings.workflow.speechBehavior")}</h3>
+                        <SettingsSwitchRow
+                            icon={<Send size={14} strokeWidth={1.5} />}
+                            label={t("settings.stt.auto_send.title")}
+                            description={t("settings.stt.auto_send.desc")}
+                            checked={sttConfig.auto_send}
+                            onClick={() => updateConfig({ auto_send: !sttConfig.auto_send })}
+                        />
 
                         {/* Language hint */}
-                        <div className="space-y-2">
+                        <div className="settings-row space-y-2">
                             <div className="flex items-center gap-2">
                                 <Languages size={14} strokeWidth={1.5} className="text-[var(--color-text-muted)]" />
                                 <label className="text-sm text-[var(--color-text-primary)]">
@@ -486,119 +449,45 @@ export default function SttTab({
                             </p>
                         </div>
 
-                        {/* Voice Interrupt toggle */}
-                        <div className="flex items-center justify-between">
-                            <div className="flex items-center gap-2">
-                                <HandMetal size={14} strokeWidth={1.5} className="text-[var(--color-text-muted)]" />
-                                <div>
-                                    <div className="text-sm text-[var(--color-text-primary)]">
-                                        {t("settings.stt.voice_interrupt.title")}
-                                    </div>
-                                    <div className="text-xs text-[var(--color-text-muted)]">
-                                        {t("settings.stt.voice_interrupt.desc")}
-                                    </div>
-                                </div>
-                            </div>
-                            <motion.button
-                                whileTap={{ scale: 0.95 }}
-                                onClick={() => onVoiceInterruptChange(!voiceInterrupt)}
-                                className={clsx(
-                                    "w-12 h-6 rounded-full relative transition-colors duration-200",
-                                    voiceInterrupt
-                                        ? "bg-[var(--color-accent)]"
-                                        : "bg-[var(--color-bg-surface)] border border-[var(--color-border)]"
-                                )}
-                            >
-                                <motion.div
-                                    animate={{ x: voiceInterrupt ? 24 : 2 }}
-                                    transition={{ type: "spring", stiffness: 500, damping: 30 }}
-                                    className={clsx(
-                                        "w-5 h-5 rounded-full absolute top-0.5",
-                                        voiceInterrupt ? "bg-black" : "bg-[var(--color-text-muted)]"
-                                    )}
-                                />
-                            </motion.button>
-                        </div>
+                        <SettingsSwitchRow
+                            icon={<HandMetal size={14} strokeWidth={1.5} />}
+                            label={t("settings.stt.voice_interrupt.title")}
+                            description={t("settings.stt.voice_interrupt.desc")}
+                            checked={voiceInterrupt}
+                            onClick={() => onVoiceInterruptChange(!voiceInterrupt)}
+                        />
 
-                        {/* Continuous listening toggle */}
-                        <div className="flex items-center justify-between">
-                            <div className="flex items-center gap-2">
-                                <Radio size={14} strokeWidth={1.5} className="text-[var(--color-text-muted)]" />
-                                <div>
-                                    <div className="text-sm text-[var(--color-text-primary)]">
-                                        {t("settings.stt.continuous_listening.title")}
-                                    </div>
-                                    <div className="text-xs text-[var(--color-text-muted)]">
-                                        {t("settings.stt.continuous_listening.desc")}
-                                    </div>
-                                </div>
-                            </div>
-                            <motion.button
-                                whileTap={{ scale: 0.95 }}
-                                onClick={() => updateConfig({ continuous_listening: !sttConfig.continuous_listening })}
-                                className={clsx(
-                                    "w-12 h-6 rounded-full relative transition-colors duration-200",
-                                    sttConfig.continuous_listening
-                                        ? "bg-[var(--color-accent)]"
-                                        : "bg-[var(--color-bg-surface)] border border-[var(--color-border)]"
-                                )}
-                            >
-                                <motion.div
-                                    animate={{ x: sttConfig.continuous_listening ? 24 : 2 }}
-                                    transition={{ type: "spring", stiffness: 500, damping: 30 }}
-                                    className={clsx(
-                                        "w-5 h-5 rounded-full absolute top-0.5",
-                                        sttConfig.continuous_listening ? "bg-black" : "bg-[var(--color-text-muted)]"
-                                    )}
-                                />
-                            </motion.button>
-                        </div>
+                        <SettingsSwitchRow
+                            icon={<Radio size={14} strokeWidth={1.5} />}
+                            label={t("settings.stt.continuous_listening.title")}
+                            description={t("settings.stt.continuous_listening.desc")}
+                            checked={sttConfig.continuous_listening}
+                            onClick={() => updateConfig({ continuous_listening: !sttConfig.continuous_listening })}
+                        />
 
-                        {/* Wake word toggle + input */}
-                        <div className="space-y-2">
-                            <div className="flex items-center justify-between">
-                                <div className="flex items-center gap-2">
-                                    <Wand2 size={14} strokeWidth={1.5} className="text-[var(--color-text-muted)]" />
-                                    <div>
-                                        <div className="text-sm text-[var(--color-text-primary)]">
-                                            {t("settings.stt.wake_word.title")}
-                                        </div>
-                                        <div className="text-xs text-[var(--color-text-muted)]">
-                                            {t("settings.stt.wake_word.desc")}
-                                        </div>
-                                    </div>
-                                </div>
-                                <motion.button
-                                    whileTap={{ scale: 0.95 }}
-                                    onClick={() => updateConfig({ wake_word_enabled: !sttConfig.wake_word_enabled })}
-                                    className={clsx(
-                                        "w-12 h-6 rounded-full relative transition-colors duration-200",
-                                        sttConfig.wake_word_enabled
-                                            ? "bg-[var(--color-accent)]"
-                                            : "bg-[var(--color-bg-surface)] border border-[var(--color-border)]"
-                                    )}
-                                >
-                                    <motion.div
-                                        animate={{ x: sttConfig.wake_word_enabled ? 24 : 2 }}
-                                        transition={{ type: "spring", stiffness: 500, damping: 30 }}
-                                        className={clsx(
-                                            "w-5 h-5 rounded-full absolute top-0.5",
-                                            sttConfig.wake_word_enabled ? "bg-black" : "bg-[var(--color-text-muted)]"
-                                        )}
+                        <SettingsSwitchRow
+                            icon={<Wand2 size={14} strokeWidth={1.5} />}
+                            label={t("settings.stt.wake_word.title")}
+                            description={t("settings.stt.wake_word.desc")}
+                            checked={sttConfig.wake_word_enabled}
+                            onClick={() => updateConfig({ wake_word_enabled: !sttConfig.wake_word_enabled })}
+                            controlsId={sttConfig.wake_word_enabled ? wakeFieldId : undefined}
+                            detail={sttConfig.wake_word_enabled ? (
+                                <div id={wakeFieldId} className="stt-wake-field">
+                                    <label htmlFor={wakeFieldId + "-input"} className="settings-caption block">
+                                        {t("settings.stt.wake_word.phrase")}
+                                    </label>
+                                    <input
+                                        id={wakeFieldId + "-input"} type="text"
+                                        value={sttConfig.wake_word || ""}
+                                        onChange={event => updateConfig({ wake_word: event.target.value || undefined })}
+                                        placeholder={t("settings.stt.wake_word.placeholder")}
+                                        className="w-full px-3"
                                     />
-                                </motion.button>
-                            </div>
-                            {sttConfig.wake_word_enabled && (
-                                <input
-                                    type="text"
-                                    value={sttConfig.wake_word || ""}
-                                    onChange={(e) => updateConfig({ wake_word: e.target.value || undefined })}
-                                    placeholder={t("settings.stt.wake_word.placeholder")}
-                                    className="w-full px-3 py-1.5 rounded-md text-sm bg-[var(--color-bg-elevated)] border border-[var(--color-border)] focus:border-[var(--color-accent)] outline-none text-[var(--color-text-primary)]"
-                                />
-                            )}
-                        </div>
-                    </div>
+                                </div>
+                            ) : null}
+                        />
+                    </section>
 
                     {/* Info note */}
                     <div className="rounded-lg bg-[var(--color-bg-surface)] border border-[var(--color-border)] p-3">

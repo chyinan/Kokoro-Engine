@@ -17,8 +17,8 @@ export const inputClasses = clsx(
 
 // ── Section label ──────────────────────────────────────
 export const labelClasses =
-    "block text-xs font-heading font-semibold tracking-wider uppercase text-[var(--color-text-secondary)] mb-2";
+    "settings-caption block text-sm font-medium text-[var(--color-text-primary)] mb-2";
 
 // ── Section heading (ACTIVE SETTINGS, MANAGE PROVIDERS) ─
 export const sectionHeadingClasses =
-    "text-xs font-heading font-bold text-[var(--color-text-muted)] uppercase tracking-wider";
+    "settings-heading text-base font-heading font-semibold text-[var(--color-text-primary)]";

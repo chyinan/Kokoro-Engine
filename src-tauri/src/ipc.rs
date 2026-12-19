@@ -14,6 +14,7 @@ pub(crate) mod wire;
 pub(crate) fn builder() -> Builder<Wry> {
     Builder::new()
         .constant("DEFAULT_VRM_MODEL_ID", crate::vrm::DEFAULT_MODEL_ID)
+        .constant("DEFAULT_VRM_MODEL_NAME", crate::vrm::DEFAULT_MODEL_NAME)
         .commands(collect_commands![
             commands::system::get_engine_info,
             commands::system::check_latest_release,

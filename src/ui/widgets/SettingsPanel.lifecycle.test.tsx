@@ -182,7 +182,8 @@ describe("SettingsPanel persona lifecycle and isolation", () => {
   describe("manual run of automatic backups", () => {
     const stored = { enabled: true, backup_dir: "/old", interval_days: 1, auto_cleanup: true, keep_days: 30 };
     const run = () => botButton("settings.backup.auto_run_now");
-    const tabSave = () => run().previousElementSibling as HTMLButtonElement;
+    const tabSave = () => container.querySelector<HTMLButtonElement>(".backup-action--quiet")!;
+    const cleanup = () => container.querySelector<HTMLButtonElement>('[role="switch"][aria-label="settings.backup.auto_cleanup"]')!;
     const pick = () => clickBotButton("settings.backup.auto_dir_pick");
 
     afterEach(() => {
@@ -192,6 +193,7 @@ describe("SettingsPanel persona lifecycle and isolation", () => {
     async function openBackup(commit: () => Promise<void> = async () => {}) {
       let config = stored;
       const runs: string[] = [];
+      const usedPolicies: (typeof stored)[] = [];
       const write = vi.fn(async (next: typeof stored) => {
         await commit();
         config = next;
@@ -201,6 +203,7 @@ describe("SettingsPanel persona lifecycle and isolation", () => {
         if (name === "save_auto_backup_config") return write((args as { config: typeof stored }).config);
         if (name === "run_auto_backup_now") {
           runs.push(config.backup_dir);
+          usedPolicies.push(config);
           return config.backup_dir + "/test.kokoro";
         }
         return {};
@@ -212,29 +215,40 @@ describe("SettingsPanel persona lifecycle and isolation", () => {
         onCustomModelChange: vi.fn(), renderFps: 60, onRenderFpsChange: vi.fn(),
         onActivateCharacter: vi.fn(), onCharacterRuntimeChange: vi.fn(),
       })));
-      return { runs, write };
+      return { runs, write, usedPolicies };
     }
 
     it("does not run against an unsaved cleanup policy", async () => {
       await openBackup();
-      const cleanup = container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')[1];
-      await act(async () => cleanup.click());
+      await act(async () => cleanup().click());
       expect(run().disabled).toBe(true);
-      await act(async () => cleanup.click());
+      await act(async () => cleanup().click());
       expect(run().disabled).toBe(false);
     });
 
-    it("does not run against a previous destination while the new one is unsaved", async () => {
-      const { runs, write } = await openBackup();
+    it("never uses the persisted folder or pruning policy behind a changed draft", async () => {
+      const { runs, write, usedPolicies } = await openBackup();
+      expect(tabSave().disabled).toBe(true);
       await act(async () => run().click());
-      expect(runs).toEqual(["/old"]);
+      expect(usedPolicies).toEqual([stored]);
+
       await pick();
+      await act(async () => cleanup().click());
       expect(container.querySelector<HTMLInputElement>("input[readonly]")?.value).toBe("/new");
+      expect(cleanup().getAttribute("aria-checked")).toBe("false");
+      expect(run().disabled).toBe(true);
       await act(async () => run().click());
       expect(runs).toEqual(["/old"]);
       expect(write).not.toHaveBeenCalled();
       expect(container.textContent).toContain("settings.backup.auto_save_first");
       expect(container.textContent).not.toContain("settings.backup.auto_run_success");
+
+      await act(async () => tabSave().click());
+      const expected = { ...stored, backup_dir: "/new", auto_cleanup: false };
+      expect(write).toHaveBeenCalledExactlyOnceWith(expected);
+      expect(run().disabled).toBe(false);
+      await act(async () => run().click());
+      expect(usedPolicies).toEqual([stored, expected]);
     });
 
     it.each(["tab", "footer"])("serializes %s save with the other save button and Run Now", async first => {
@@ -263,12 +277,11 @@ describe("SettingsPanel persona lifecycle and isolation", () => {
       await openBackup(() => new Promise(resolve => { done = resolve; }));
       await pick();
       await act(async () => tabSave().click());
-      const cleanup = container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')[1];
-      await act(async () => cleanup.click());
+      await act(async () => cleanup().click());
       await act(async () => done());
-      expect(tabSave().textContent).toBe("common.actions.save");
+      expect(tabSave().textContent).toBe("settings.backup.schedule_save");
       expect(run().disabled).toBe(true);
-      await act(async () => cleanup.click());
+      await act(async () => cleanup().click());
       expect(run().disabled).toBe(false);
     });
 
@@ -326,50 +339,76 @@ describe("SettingsPanel persona lifecycle and isolation", () => {
     return { action, scan, remove, loadAvailable, click, snapshot };
   }
 
-  it("shows a MOD installed from the registry in the local list, even after a late scan", async () => {
+  it("shows a MOD installed from the registry in the same workspace even after a stale scan", async () => {
     const { action, scan, loadAvailable, click } = await openModCatalog();
     expect(loadAvailable()).toBe(false);
+    expect(scan).toHaveBeenCalledTimes(1);
     let release!: () => void;
     scan.mockImplementationOnce(() => new Promise(resolve => { release = () => resolve([]); }));
-    await click('[aria-label="mods.actions.refresh"]');
+    await action("refresh");
     await action("install:night-theme");
     await action("confirm-permission");
-    expect(container.querySelector('[data-content-action="remove:night-theme"]')).not.toBeNull();
+    expect(container.querySelector('[data-content-action="remove:night-theme"]')).toBeNull();
+    await action("manage:night-theme");
     expect(loadAvailable()).toBe(true);
+    expect(container.querySelector('[data-installed-mod="night-theme"]')).not.toBeNull();
     await act(async () => release());
     expect(loadAvailable()).toBe(true);
+    await click('[data-content-view="browse"]');
+    expect(container.querySelector('[data-content-action="manage:night-theme"]')).not.toBeNull();
   });
 
-  it("keeps the local MOD after failed removal and drops it after a successful retry", async () => {
-    const { action, scan, remove, loadAvailable } = await openModCatalog(true);
+  it("confirms removal only in Installed MODs and keeps it visible after a failed attempt", async () => {
+    const { action, click, scan, remove, loadAvailable } = await openModCatalog(true);
+    await action("manage:night-theme");
     expect(loadAvailable()).toBe(true);
+    await action("remove:night-theme");
+    expect(remove).not.toHaveBeenCalled();
+    await action("cancel-remove");
+    expect(container.querySelector('[data-content-action="confirm-remove"]')).toBeNull();
     scan.mockClear();
     remove.mockRejectedValueOnce(new Error("In use"));
     await action("remove:night-theme");
+    await action("confirm-remove");
     expect(scan).not.toHaveBeenCalled();
     expect(loadAvailable()).toBe(true);
     await action("retry");
-    expect(container.querySelector('[data-content-action="install:night-theme"]')).not.toBeNull();
     expect(loadAvailable()).toBe(false);
+    await click('[data-content-view="browse"]');
+    expect(container.querySelector('[data-content-action="install:night-theme"]')).not.toBeNull();
   });
 
-  it("keeps a local ZIP visible in the registry while another MOD is being scanned", async () => {
-    const { action, scan, snapshot, loadAvailable } = await openModCatalog();
-    const importButton = Array.from(container.querySelectorAll("button")).find(b => b.textContent === "mods.actions.import")!;
-    await act(async () => importButton.click());
+  it("keeps ZIP imports in the shared inventory and does not fetch the registry while refreshing local MODs", async () => {
+    const { action, click, scan, snapshot, loadAvailable } = await openModCatalog();
+    await action("import-zip");
     expect(loadAvailable()).toBe(true);
-    expect(container.querySelector('[data-content-action="remove:night-theme"]')).not.toBeNull();
+    expect(container.querySelector('[data-installed-mod="night-theme"]')).not.toBeNull();
     let release!: () => void;
-    scan.mockImplementationOnce(() => new Promise(resolve => { release = () => resolve(snapshot()); }));
+    const beforeInstall = snapshot();
+    scan.mockImplementationOnce(() => new Promise(resolve => { release = () => resolve(beforeInstall); }));
+    await action("refresh");
+    await click('[data-content-view="browse"]');
     await action("install:day-theme");
     await action("confirm-permission");
-    expect(container.querySelector('[data-content-action="remove:day-theme"]')).not.toBeNull();
-    expect(container.querySelector('[data-content-action="remove:night-theme"]')).not.toBeNull();
+    expect(container.querySelector('[data-content-action="manage:day-theme"]')).not.toBeNull();
+    expect(container.querySelector('[data-content-action="manage:night-theme"]')).not.toBeNull();
     await act(async () => release());
+    await action("manage:night-theme");
+    expect(container.querySelectorAll("[data-installed-mod]")).toHaveLength(2);
     expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === "list_registry_entries")).toHaveLength(1);
     expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === "list_character_templates")).toHaveLength(1);
   });
 
+  it("keeps runtime load and stop separate from removing the installed package", async () => {
+    const { action, click, remove } = await openModCatalog(true);
+    await action("manage:night-theme");
+    await click('[data-installed-action="load:night-theme"]');
+    await action("stop-active");
+    expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === "load_mod" || cmd === "unload_mod").map(([cmd]) => cmd))
+      .toEqual(["load_mod", "unload_mod"]);
+    expect(remove).not.toHaveBeenCalled();
+    expect(container.querySelector('[data-installed-mod="night-theme"]')).not.toBeNull();
+  });
 
   const botSnapshot: BotConfig = {
     revision: 1,
@@ -526,7 +565,7 @@ describe("SettingsPanel persona lifecycle and isolation", () => {
   const anna = { name: "Anna", path: "Anna/Anna.model3.json" };
   const beta = { name: "Beta", path: "Beta/Beta.model3.json" };
   const renamed = { name: "New", path: "New/Anna.model3.json" };
-  const builtinVrm = { id: DEFAULT_VRM_MODEL_ID, name: "AvatarSample_A · Kokoro", version: "0.0", built_in: true };
+  const builtinVrm = { id: DEFAULT_VRM_MODEL_ID, name: "Tsumugi", version: "0.0", built_in: true };
 
   async function openModels(
     initial: string,
@@ -565,6 +604,7 @@ describe("SettingsPanel persona lifecycle and isolation", () => {
     const command = async (name: string) => name === "list_vrm_models" ? [builtinVrm] : [];
     const write = await openModels(anna.path, command);
     expect(vi.mocked(invoke).mock.calls.some(([name]) => name === "list_vrm_models")).toBe(false);
+    expect(container.querySelector('.model-card[data-format="vrm"] .model-name')?.textContent).toBe("Tsumugi");
     await clickBotButton("VRM");
     expect(container.querySelector('[data-vrm-model-id][aria-pressed="true"]')?.textContent).toContain(builtinVrm.name);
     await act(async () => container.querySelector<HTMLButtonElement>('[data-onboarding-id="settings-cancel-button"]')!.click());
@@ -574,6 +614,10 @@ describe("SettingsPanel persona lifecycle and isolation", () => {
     await saveSettings();
     expect(write).toHaveBeenCalledExactlyOnceWith({ vrmModel: builtinVrm.id });
     expect(vi.mocked(invoke).mock.calls.some(([name]) => name === "import_vrm_model")).toBe(false);
+    await openModels(anna.path, command, vi.fn(), false, builtinVrm.id);
+    await openModels(anna.path, command, vi.fn(), true, builtinVrm.id);
+    expect(container.querySelector('.model-card[data-format="vrm"] button')?.getAttribute("aria-pressed")).toBe("true");
+    expect(container.querySelector('img[alt="Tsumugi"]')?.getAttribute("src")).toBe("/avatar-previews/vrm-full.png");
   });
 
   it("saves VRM quality only on confirmation, restores it on reopen and leaves Live2D and FPS alone", async () => {
@@ -747,20 +791,24 @@ describe("SettingsPanel persona lifecycle and isolation", () => {
         return action === "rename" ? renamed.path : null;
       }
     });
-    const prompt = vi.spyOn(window, "prompt").mockReturnValue("New");
-    try {
-      const title = action === "delete" ? "Delete Anna" : "common.actions.rename";
-      await act(async () => container.querySelector<HTMLButtonElement>(`button[title="${title}"]`)!.click());
-      expect(vi.mocked(invoke).mock.calls.some(([name]) => name === action + "_live2d_model")).toBe(true);
-      const button = [...container.querySelectorAll("button")].find(el => el.textContent?.startsWith(choice.name))!;
-      expect(button.disabled).toBe(false);
-      await act(async () => button.click());
-      await act(async () => finish());
-      await saveSettings();
-      expect(write).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ live2dModel: expected }));
-    } finally {
-      prompt.mockRestore();
+    const title = action === "delete" ? "Delete Anna" : "common.actions.rename";
+    await act(async () => container.querySelector<HTMLButtonElement>(`button[title="${title}"]`)!.click());
+    if (action === "rename") {
+      const dialog = document.querySelector<HTMLDialogElement>("dialog[open]")!;
+      const input = dialog.querySelector<HTMLInputElement>("input")!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "New");
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await act(async () => dialog.querySelector<HTMLButtonElement>('button[type="submit"]')!.click());
     }
+    expect(vi.mocked(invoke).mock.calls.some(([name]) => name === action + "_live2d_model")).toBe(true);
+    const button = [...container.querySelectorAll("button")].find(el => el.textContent?.startsWith(choice.name))!;
+    expect(button.disabled).toBe(false);
+    await act(async () => button.click());
+    await act(async () => finish());
+    await saveSettings();
+    expect(write).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ live2dModel: expected }));
   });
 
   it("does not let an older refresh restore a deleted model", async () => {
@@ -1507,7 +1555,7 @@ describe("SettingsPanel persona lifecycle and isolation", () => {
       onCustomModelChange: vi.fn(), renderFps: 60, onRenderFpsChange: vi.fn(),
       onActivateCharacter: vi.fn(), onCharacterRuntimeChange: vi.fn(),
     })));
-    const enabled = container.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+    const enabled = container.querySelector<HTMLButtonElement>('[role="switch"][aria-label="settings.backup.include_character_resources"]')!;
     await act(async () => enabled.click());
     const switchTab = (tab: SettingsTabId) => act(async () => {
       const button = container.querySelector<HTMLButtonElement>(`[data-settings-tab="${tab}"]`);
@@ -1519,7 +1567,7 @@ describe("SettingsPanel persona lifecycle and isolation", () => {
     await switchTab("backup");
     expect(enabled.isConnected).toBe(true);
     expect(enabled.closest(".hidden")).toBeNull();
-    expect(enabled.checked).toBe(true);
+    expect(enabled.getAttribute("aria-checked")).toBe("true");
     expect(localStorage.getItem(APP_SETTING_KEYS.settingsActiveTab)).toBe("backup");
     expect(getAutoBackupConfig).toHaveBeenCalledOnce();
   });
@@ -1570,9 +1618,9 @@ describe("SettingsPanel persona lifecycle and isolation", () => {
       onCustomModelChange: vi.fn(), renderFps: 60, onRenderFpsChange: vi.fn(),
       onActivateCharacter: vi.fn(), onCharacterRuntimeChange: vi.fn(),
     })));
-    const enabled = container.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+    const enabled = container.querySelector<HTMLButtonElement>('[role="switch"][aria-label="settings.backup.auto_enable"]')!;
     await act(async () => enabled.click());
-    expect(enabled.checked).toBe(true);
+    expect(enabled.getAttribute("aria-checked")).toBe("true");
     await act(async () => container.querySelector<HTMLButtonElement>('[data-settings-tab="bg"]')!.click());
     const language = Array.from(container.querySelectorAll("button")).find(b => b.textContent === "English")!;
     language.focus();
@@ -1586,14 +1634,14 @@ describe("SettingsPanel persona lifecycle and isolation", () => {
     expect(onClose).not.toHaveBeenCalled();
     await escape();
     expect(onClose).not.toHaveBeenCalled();
-    expect(enabled.checked).toBe(true);
+    expect(enabled.getAttribute("aria-checked")).toBe("true");
     expect(document.getElementById("select-portal-root")).toBeNull();
     expect(document.activeElement).toBe(language);
     await escape({ repeat: true });
     expect(onClose).not.toHaveBeenCalled();
     await escape();
     expect(onClose).toHaveBeenCalledTimes(1);
-    expect(enabled.checked).toBe(false);
+    expect(enabled.getAttribute("aria-checked")).toBe("false");
   });
 
   it("header close button calls cancel and cleans up state", async () => {
@@ -1671,7 +1719,7 @@ describe("SettingsPanel persona lifecycle and isolation", () => {
       };
       await renderTab("vision");
       expect(media).not.toHaveBeenCalled();
-      await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="camera-enable-toggle"]')!.click());
+      await act(async () => container.querySelector<HTMLButtonElement>('#camera-enable-toggle')!.click());
       const video = container.querySelector("video")!;
       expect(play).toHaveBeenCalledTimes(1);
       expect(video.srcObject).toBeTruthy();
@@ -1725,7 +1773,7 @@ describe("SettingsPanel persona lifecycle and isolation", () => {
     });
 
     // Toggle auto_vision in VisionTab
-    const autoToggle = container.querySelector<HTMLButtonElement>('[aria-label="auto-vision-enable-toggle"]');
+    const autoToggle = container.querySelector<HTMLButtonElement>('#auto-vision-enable-toggle');
     expect(autoToggle).not.toBeNull();
 
     await act(async () => {
@@ -1789,7 +1837,7 @@ describe("SettingsPanel persona lifecycle and isolation", () => {
     });
 
     // Toggle auto_vision in VisionTab
-    const autoToggle = container.querySelector<HTMLButtonElement>('[aria-label="auto-vision-enable-toggle"]');
+    const autoToggle = container.querySelector<HTMLButtonElement>('#auto-vision-enable-toggle');
     expect(autoToggle).not.toBeNull();
 
     await act(async () => {
@@ -1838,9 +1886,10 @@ describe("SettingsPanel persona lifecycle and isolation", () => {
         onActivateCharacter: vi.fn(), onCharacterRuntimeChange: vi.fn(),
       };
       const render = (isOpen: boolean) => act(async () => root.render(createElement(SettingsPanel, { ...props, isOpen })));
-      const toggle = (key: "continuous_listening" | "auto_send") => Array.from(container.querySelectorAll("button"))
-        .find(button => button.parentElement?.textContent?.includes("settings.stt." + key + ".title"))!;
-      const on = (key: "continuous_listening" | "auto_send") => toggle(key).classList.contains("bg-[var(--color-accent)]");
+      const toggle = (key: "continuous_listening" | "auto_send") => container.querySelector<HTMLButtonElement>(
+        `[role="switch"][aria-label="settings.stt.${key}.title"]`,
+      )!;
+      const on = (key: "continuous_listening" | "auto_send") => toggle(key).getAttribute("aria-checked") === "true";
 
       await render(true);
       await act(async () => toggle("continuous_listening").click());
@@ -2047,7 +2096,7 @@ describe("SettingsPanel persona lifecycle and isolation", () => {
     onVisionConfigChange.mockClear();
 
     // Toggle auto_vision
-    const autoToggle = container.querySelector<HTMLButtonElement>('[aria-label="auto-vision-enable-toggle"]');
+    const autoToggle = container.querySelector<HTMLButtonElement>('#auto-vision-enable-toggle');
     expect(autoToggle).not.toBeNull();
 
     await act(async () => {

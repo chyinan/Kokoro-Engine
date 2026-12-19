@@ -633,6 +633,7 @@
         </div>
     </div>
 
+    <script src="action-dialog.js"></script>
     <script>
         (async () => {
             // ── State ──
@@ -645,6 +646,7 @@
             let activeConvId = null;  // Currently loaded conversation ID
             let allConvs = [];        // Cached conversation list
             let hostCharacterId = null;
+            const deletingConversations = new Set();
 
             // ── DOM Elements ──
             const root = document.getElementById('root');
@@ -829,8 +831,15 @@
                     delBtn.title = '删除';
                     delBtn.addEventListener('click', async (e) => {
                         e.stopPropagation();
-                        if (!confirm(`删除对话「${conv.title || '新对话'}」？`)) return;
+                        if (deletingConversations.has(conv.id)) return;
+                        deletingConversations.add(conv.id);
                         try {
+                            const accepted = await askThemeAction({
+                                title: `删除对话「${conv.title || '新对话'}」？`,
+                                action: '删除', origin: delBtn, danger: true,
+                            });
+                            if (accepted === null || !allConvs.some(item => item.id === conv.id)
+                                || await getActiveCharacterId() !== characterId) return;
                             await Kokoro.invoke('delete_conversation', { request: { id: conv.id } });
                             if (conv.id === activeConvId) {
                                 await startNewConversation();
@@ -838,6 +847,8 @@
                             renderConvList();
                         } catch(err) {
                             Kokoro.log('Delete failed: ' + err);
+                        } finally {
+                            deletingConversations.delete(conv.id);
                         }
                     });
 

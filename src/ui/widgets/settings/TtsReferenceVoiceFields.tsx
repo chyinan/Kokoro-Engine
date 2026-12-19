@@ -1,10 +1,12 @@
 import { useTranslation } from "react-i18next";
+import { useId } from "react";
 import { clsx } from "clsx";
 import { RefreshCw } from "lucide-react";
 import { Select } from "@/components/ui/select";
 import type { ProviderConfigData } from "@/core/types/mod";
 import type { GptSovitsModels } from "@/lib/kokoro-bridge";
 import { inputClasses, labelClasses } from "../../styles/settings-primitives";
+import { SettingsSlider } from "./SettingsSlider";
 
 const readExtraInputValue = (extra: Record<string, unknown> | undefined, key: string) => {
     const raw = extra?.[key];
@@ -154,6 +156,7 @@ export function GptSovitsFields({ providerId, extra, setExtra, models, onScan }:
 
 export function OmniVoiceFields({ extra, setExtra }: ReferenceVoiceProps) {
     const { t } = useTranslation();
+    const sliderGroupId = useId();
     const setNumber = (key: string, value: string) => setExtra(key, value === "" ? undefined : Number(value));
     return (
         <>
@@ -222,19 +225,22 @@ export function OmniVoiceFields({ extra, setExtra }: ReferenceVoiceProps) {
                     { key: "guidance_scale", label: t("settings.tts.fields.guidance_scale"), min: 0, max: 4, step: 0.1, fallback: 2 },
                 ].map(({ key, label, min, max, step, fallback }) => {
                     const bounds = { min, max, step, value: readExtraNumber(extra, key, fallback) };
+                    const sliderId = sliderGroupId + "-" + key;
                     return (
                         <div key={key}>
-                            <label className={labelClasses}>{label}</label>
+                            <label htmlFor={sliderId} id={sliderId + "-label"} className={labelClasses}>{label}</label>
                             <div className="flex items-center gap-3">
-                                <input
-                                    type="range" {...bounds}
+                                <SettingsSlider
+                                    id={sliderId}
+                                    {...bounds}
                                     onChange={e => setNumber(key, e.target.value)}
-                                    className="flex-1 accent-[var(--color-accent)]"
+                                    className="flex-1"
                                 />
                                 <input
                                     type="number" {...bounds}
+                                    aria-labelledby={sliderId + "-label"}
                                     onChange={e => setNumber(key, e.target.value)}
-                                    className={clsx(inputClasses, "number-input-no-spinner w-20 font-mono text-xs text-right")}
+                                    className={clsx(inputClasses, "number-input-no-spinner max-w-20 shrink-0 font-mono text-xs text-right")}
                                 />
                             </div>
                         </div>

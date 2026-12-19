@@ -1,3 +1,4 @@
+import { SettingsSwitch } from "@/ui/widgets/settings/SettingsSwitch";
 import { useLayoutEffect, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { clsx } from "clsx";
@@ -128,7 +129,7 @@ export default function ImageGenSettings({ config, onChange }: ImageGenSettingsP
     };
 
     return (
-        <div className="space-y-6">
+        <div className="settings-stack">
             {/* Master Toggle */}
             <div className="flex items-center justify-between p-4 rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-elevated)]">
                 <div>
@@ -139,22 +140,11 @@ export default function ImageGenSettings({ config, onChange }: ImageGenSettingsP
                         {t("settings.image_gen.enable.desc")}
                     </p>
                 </div>
-                <button
-                    onClick={() => onChange({ ...config, enabled: !config.enabled })}
-                    className={clsx(
-                        "w-10 h-6 rounded-full transition-colors relative",
-                        config.enabled ? "bg-[var(--color-accent)]" : "bg-[var(--color-border)]"
-                    )}
-                >
-                    <motion.div
-                        animate={{ x: config.enabled ? 18 : 2 }}
-                        className="absolute top-1 w-4 h-4 rounded-full bg-white shadow-sm"
-                    />
-                </button>
+                <SettingsSwitch checked={config.enabled} label={t("settings.image_gen.enable.title")} onClick={() => onChange({ ...config, enabled: !config.enabled })} />
             </div>
 
             {/* Providers List */}
-            <div className="space-y-4">
+            <div className="settings-section space-y-4">
                 <h3 className="text-xs font-heading font-bold text-[var(--color-text-muted)] uppercase tracking-wider">
                     {t("settings.image_gen.providers.title")}
                 </h3>
@@ -174,18 +164,7 @@ export default function ImageGenSettings({ config, onChange }: ImageGenSettingsP
                             {/* Header */}
                             <div className="flex items-center justify-between p-3">
                                 <div className="flex items-center gap-3">
-                                    <button
-                                        onClick={() => updateProvider(index, { enabled: !provider.enabled })}
-                                        className={clsx(
-                                            "w-8 h-4 rounded-full transition-colors relative",
-                                            provider.enabled ? "bg-[var(--color-accent)]" : "bg-[var(--color-border)]"
-                                        )}
-                                    >
-                                        <motion.div
-                                            animate={{ x: provider.enabled ? 16 : 2 }}
-                                            className="absolute top-0.5 w-3 h-3 rounded-full bg-white"
-                                        />
-                                    </button>
+                                    <SettingsSwitch checked={provider.enabled} label={provider.id} onClick={() => updateProvider(index, { enabled: !provider.enabled })} />
                                     <div className="flex flex-col">
                                         <span className={clsx(
                                             "text-sm font-heading font-bold uppercase",

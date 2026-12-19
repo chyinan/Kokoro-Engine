@@ -1,6 +1,7 @@
 // pattern: Functional Core
 
 import type { CharacterRecord } from "@/lib/kokoro-bridge";
+import { BUILTIN_LIVE2D_MODEL_PATH } from "../live2d/live2d-model-url";
 
 export type CharacterTtsRuntimeOverride = {
   readonly enabled: boolean;
@@ -86,7 +87,8 @@ export function buildCharacterRuntimeOverrideUpdate(
       ? { proactive_enabled: overrides.proactiveEnabled }
       : {}),
     ...(ownOverride(overrides, "live2dModel")
-      ? { live2d_model: overrides.live2dModel }
+      // A new explicit default pick must not be serialized as "unspecified".
+      ? { live2d_model: overrides.live2dModel === null ? BUILTIN_LIVE2D_MODEL_PATH : overrides.live2dModel }
       : {}),
     ...(ownOverride(overrides, "vrmModel")
       ? { vrm_model: overrides.vrmModel }

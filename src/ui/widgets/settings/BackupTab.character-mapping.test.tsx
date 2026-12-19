@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ImportOptions, ImportPreview } from "@/lib/kokoro-bridge";
 import { open } from "@tauri-apps/plugin-dialog";
-import { importData, listCharacters, previewImport } from "@/lib/kokoro-bridge";
+import { exportData, importData, listCharacters, previewImport } from "@/lib/kokoro-bridge";
 import { BackupTab } from "./BackupTab";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -49,6 +49,7 @@ vi.mock("@/lib/kokoro-bridge", async (importOriginal) => {
   return {
     ...actual,
     previewImport: vi.fn(async () => previewWithCharacters),
+    exportData: vi.fn(async () => ({ size_bytes: 10, stats: { memories: 0, conversations: 0, configs: 0 } })),
     listCharacters: vi.fn(async () => [
       { id: "local-kokoro", name: "Kokoro" },
       { id: "local-alice", name: "Alice" },
@@ -121,6 +122,24 @@ afterEach(() => {
 describe("backup preview ownership", () => {
   const pickAgain = () => act(async () => click(byText("button", "settings.backup.import_button")[0]));
   const confirm = () => byText("button", "settings.backup.confirm_import");
+
+  it("keeps the shared export-only switch off by default and forwards both resource choices", async () => {
+    await renderBackupTab();
+    const choice = container.querySelector<HTMLButtonElement>('[role="switch"][aria-label="settings.backup.include_character_resources"]')!;
+    const exportButton = byText("button", "settings.backup.export_button")[0];
+    const warning = document.getElementById(exportButton.getAttribute("aria-describedby")!);
+    expect(warning?.textContent).toBe("settings.backup.provider_credentials_warning");
+    expect(warning?.previousElementSibling).toBe(exportButton.parentElement);
+    expect(exportButton.parentElement).toBe(choice.closest(".backup-file-content"));
+    expect(choice.getAttribute("aria-checked")).toBe("false");
+    await act(async () => click(exportButton));
+    expect(exportData).toHaveBeenNthCalledWith(1, "/tmp/out.kokoro", { include_character_resources: false });
+    await act(async () => choice.click());
+    expect(choice.getAttribute("aria-checked")).toBe("true");
+    await act(async () => click(exportButton));
+    expect(exportData).toHaveBeenNthCalledWith(2, "/tmp/out.kokoro", { include_character_resources: true });
+    expect(container.textContent).toContain("settings.backup.provider_credentials_warning");
+  });
 
   it("shows the scope of database replacement only while overwriting history", async () => {
     await renderBackupTab();
@@ -405,12 +424,12 @@ describe("backup character mapping UI", () => {
   it("sends an ignored_characters payload for entries set to ignore", async () => {
     await renderBackupTab();
 
-    expect(byText("span", "settings.backup.character_ignore_warning")).toHaveLength(0);
+    expect(byText(".backup-feedback--warning", "settings.backup.character_ignore_warning")).toHaveLength(0);
 
     await openSelect("settings.backup.character_target_new");
     await chooseOption("settings.backup.character_target_ignore");
 
-    expect(byText("span", "settings.backup.character_ignore_warning")).toHaveLength(1);
+    expect(byText(".backup-feedback--warning", "settings.backup.character_ignore_warning")).toHaveLength(1);
 
     await act(async () => {
       click(byText("button", "settings.backup.confirm_import")[0]);

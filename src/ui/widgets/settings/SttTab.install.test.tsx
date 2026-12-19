@@ -17,10 +17,10 @@ window.scrollTo = vi.fn();
 const missing = { installed: false, install_dir: "example", model_path: "model.onnx", tokens_path: "tokens.txt" };
 const installed = { ...missing, installed: true };
 
-function Settings() {
+function Settings({ modelPath }: { modelPath?: string } = {}) {
     const [cfg, setCfg] = useState<SttConfig>({
         active_provider: "sensevoice_local", auto_send: false, continuous_listening: false, wake_word_enabled: false,
-        providers: [{ id: "sensevoice_local", provider_type: "sensevoice_local", enabled: true }],
+        providers: [{ id: "sensevoice_local", provider_type: "sensevoice_local", enabled: true, model_path: modelPath }],
     });
     return <SttTab sttConfig={cfg} onSttConfigChange={setCfg} voiceInterrupt={false} onVoiceInterruptChange={vi.fn()} />;
 }
@@ -123,4 +123,66 @@ it("does not offer another download when the model is already installed", async 
     expect(download()?.disabled).toBe(true);
     await act(async () => download()!.click());
     expect(install).not.toHaveBeenCalled();
+});
+
+it("collapses SenseVoice expert settings and paths separately without changing values", async () => {
+    status.mockResolvedValueOnce(installed);
+    await act(async () => root.render(<Settings modelPath="custom.onnx" />));
+    expect(container.querySelector('[role="status"]')?.textContent).toContain("settings.stt.sensevoice_local.installed");
+    const advanced = container.querySelector<HTMLDetailsElement>("[data-stt-advanced]")!;
+    const paths = advanced.querySelector<HTMLDetailsElement>("[data-stt-custom-paths]")!;
+    const threads = advanced.querySelector<HTMLInputElement>('input[type="number"]')!;
+    const format = advanced.querySelector<HTMLButtonElement>('[role="switch"]')!;
+    expect(advanced.open).toBe(false);
+    expect(paths.open).toBe(false);
+    expect(threads.value).toBe("2");
+    expect(format.getAttribute("aria-checked")).toBe("true");
+    await act(async () => advanced.querySelector("summary")!.click());
+    expect(advanced.open).toBe(true);
+    expect(paths.open).toBe(false);
+    expect(threads.labels?.[0]?.textContent).toContain("settings.stt.sensevoice_local.cpu_threads");
+    expect(format.getAttribute("aria-describedby")).not.toBeNull();
+    await act(async () => format.click());
+    expect(format.getAttribute("aria-checked")).toBe("false");
+    await act(async () => paths.querySelector("summary")!.click());
+    expect(paths.open).toBe(true);
+    const fields = [...paths.querySelectorAll<HTMLInputElement>("input")];
+    expect(fields.map(field => [field.value, field.placeholder])).toEqual([
+        ["custom.onnx", "model.onnx"], ["", "tokens.txt"],
+    ]);
+    expect(fields[0].labels?.[0]?.textContent).toBe("settings.stt.fields.model_path");
+    expect(fields[1].labels?.[0]?.textContent).toBe("settings.stt.fields.tokens_path");
+    await act(async () => advanced.querySelector("summary")!.click());
+    expect(advanced.open).toBe(false);
+    await act(async () => advanced.querySelector("summary")!.click());
+    expect(format.getAttribute("aria-checked")).toBe("false");
+    expect(fields[0].value).toBe("custom.onnx");
+    expect(install).not.toHaveBeenCalled();
+});
+
+it("keeps wake word focus and its draft while the phrase field is hidden", async () => {
+    await mount();
+    const wake = container.querySelector<HTMLButtonElement>('[role="switch"][aria-label="settings.stt.wake_word.title"]')!;
+    const row = wake.closest(".settings-row")!;
+    expect(row.parentElement?.tagName).toBe("SECTION");
+    expect(wake.getAttribute("aria-controls")).toBeNull();
+    expect(row.querySelector("input")).toBeNull();
+
+    wake.focus();
+    await act(async () => wake.click());
+    const group = document.getElementById(wake.getAttribute("aria-controls")!);
+    const input = group?.querySelector("input")!;
+    expect(row.contains(group)).toBe(true);
+    expect(input.labels?.[0]?.textContent).toBe("settings.stt.wake_word.phrase");
+    expect(document.activeElement).toBe(wake);
+    await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "a new phrase");
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => wake.click());
+    expect(row.querySelector("input")).toBeNull();
+    await act(async () => wake.click());
+    expect(row.querySelector("input")?.value).toBe("a new phrase");
+    expect(document.activeElement).toBe(wake);
+    expect(vi.mocked(invoke).mock.calls.map(([command]) => command)).toEqual(["get_sensevoice_local_status"]);
 });

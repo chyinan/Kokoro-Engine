@@ -3,10 +3,11 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { clsx } from "clsx";
 import { Check, FolderOpen, RefreshCw, Trash2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { DEFAULT_VRM_MODEL_ID } from "@/lib/generated/ipc";
+import { DEFAULT_VRM_MODEL_ID, DEFAULT_VRM_MODEL_NAME } from "@/lib/generated/ipc";
 import { getKokoroErrorMessage } from "@/lib/kokoro-bridge";
 import { deleteVrmModel, importVrmModel, listVrmModels, type VrmModelInfo } from "@/lib/vrm";
 import { labelClasses } from "../../styles/settings-primitives";
+import { useActionDialog } from "@/ui/widgets/ActionDialog";
 
 export type VrmMutation = "import" | "delete";
 
@@ -21,22 +22,38 @@ interface VrmModelPickerProps {
 
 export default function VrmModelPicker({ selectedId, onSelect, onSelectedName, onNotice, onMutationChange, deleteDisabled }: VrmModelPickerProps) {
     const { t } = useTranslation();
+    const { ask, dialog } = useActionDialog();
     const [models, setModels] = useState<VrmModelInfo[]>([]);
     const [error, setError] = useState<string | null>(null);
     const [pending, setPending] = useState<"list" | VrmMutation | null>(null);
     const inFlight = useRef(false);
     const revision = useRef(0);
+    const latestSelection = useRef({ selectedId, deleteDisabled });
+    useLayoutEffect(() => { latestSelection.current = { selectedId, deleteDisabled }; }, [selectedId, deleteDisabled]);
 
     // An import may finish after Cancel, a switch to Live2D or a character
     // change. Its file stays in the library, but the new draft owns selection.
     const run = async (operation: "list" | VrmMutation, model?: VrmModelInfo) => {
         if (inFlight.current) return;
+        if (operation === "delete" && (!model || model.built_in || model.id === DEFAULT_VRM_MODEL_ID || deleteDisabled)) return;
         const current = ++revision.current;
         inFlight.current = true;
-        setPending(operation);
-        setError(null);
-        if (operation !== "list") onMutationChange?.(operation);
+        let started = false;
         try {
+            if (operation === "delete" && model) {
+                const result = await ask({
+                    title: t("settings.model.vrm.delete"),
+                    description: t("settings.model.vrm.confirmDelete", { name: model.name }),
+                    confirmLabel: t("common.actions.delete"),
+                    cancelLabel: t("common.actions.cancel"),
+                    danger: true,
+                });
+                if (result === null || current !== revision.current || latestSelection.current.deleteDisabled) return;
+            }
+            started = true;
+            setPending(operation);
+            setError(null);
+            if (operation !== "list") onMutationChange?.(operation);
             if (operation === "import") {
                 const file = await open({
                     multiple: false,
@@ -48,12 +65,10 @@ export default function VrmModelPicker({ selectedId, onSelect, onSelectedName, o
                 setModels(previous => [imported, ...previous.filter(item => item.id !== imported.id)]);
                 onSelect(imported.id);
             } else if (operation === "delete" && model) {
-                if (model.built_in || model.id === DEFAULT_VRM_MODEL_ID) return;
-                if (!window.confirm(t("settings.model.vrm.confirmDelete", { name: model.name }))) return;
                 await deleteVrmModel(model.id);
                 if (current !== revision.current) return;
                 setModels(previous => previous.filter(item => item.id !== model.id));
-                if (selectedId === model.id) onSelect(null);
+                if (latestSelection.current.selectedId === model.id) onSelect(null);
             } else {
                 const available = await listVrmModels();
                 if (current === revision.current) setModels(available);
@@ -65,8 +80,10 @@ export default function VrmModelPicker({ selectedId, onSelect, onSelectedName, o
         } finally {
             if (current === revision.current) {
                 inFlight.current = false;
-                setPending(null);
-                if (operation !== "list") onMutationChange?.(null);
+                if (started) {
+                    setPending(null);
+                    if (operation !== "list") onMutationChange?.(null);
+                }
             }
         }
     };
@@ -81,8 +98,11 @@ export default function VrmModelPicker({ selectedId, onSelect, onSelectedName, o
     }, []);
 
     // Keep the embedded model selectable while local models load or if the scan fails.
-    const builtin = models.find(model => model.id === DEFAULT_VRM_MODEL_ID) ?? {
-        id: DEFAULT_VRM_MODEL_ID, name: t("settings.model.list.builtin"), version: "", built_in: true,
+    const builtin: VrmModelInfo = {
+        id: DEFAULT_VRM_MODEL_ID,
+        name: DEFAULT_VRM_MODEL_NAME,
+        version: models.find(model => model.id === DEFAULT_VRM_MODEL_ID)?.version ?? "",
+        built_in: true,
     };
     const available = import.meta.env.KOKORO_HAS_DEFAULT_VRM ? [builtin, ...models.filter(model => model.id !== builtin.id)] : models;
     const selectedName = available.find(model => model.id === selectedId)?.name;
@@ -94,6 +114,7 @@ export default function VrmModelPicker({ selectedId, onSelect, onSelectedName, o
     }, [onSelectedName, selectedName]);
     return (
         <div className="space-y-3">
+            {dialog}
             <div className="flex items-center justify-between gap-2">
                 <span className={labelClasses}>{t("settings.model.list.label")}</span>
                 <button type="button" onClick={() => void run("list")} disabled={pending !== null}
@@ -130,13 +151,13 @@ export default function VrmModelPicker({ selectedId, onSelect, onSelectedName, o
                                     {selected && <Check size={12} strokeWidth={3} className="text-black" />}
                                 </span>
                                 <span className="truncate" title={model.name}>{model.name}</span>
-                                {readOnly && model.version && (
+                                {readOnly && (
                                     <span className="shrink-0 text-xs text-[var(--color-accent)]">
                                         {t("settings.model.list.builtin")}
                                     </span>
                                 )}
                                 <span className="ml-auto shrink-0 text-xs text-[var(--color-text-muted)]">
-                                    VRM {model.version}
+                                    {model.version ? `VRM ${model.version}` : "VRM"}
                                 </span>
                             </button>
                             {!readOnly && <button type="button" disabled={deleteDisabled || pending !== null} onClick={() => void run("delete", model)}

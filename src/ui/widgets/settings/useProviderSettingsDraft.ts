@@ -26,6 +26,7 @@ export function useProviderSettingsDraft({
 }: ProviderSettingsProps) {
     const latestLlm = useRef<LlmConfig | null>(llmConfig ?? null);
     const savedLlm = useRef<LlmConfig | null>(null);
+    const saveLlmDraft = useRef<(() => Promise<void>) | null>(null);
     const [vision, setVision] = useState<VisionConfig | null>(visionConfig ?? null);
     const savedVision = useRef<VisionConfig | null>(null);
     const [visionEnabled, setVisionEnabled] = useState(() =>
@@ -86,6 +87,10 @@ export function useProviderSettingsDraft({
     const saveLlm = async () => {
         const config = latestLlm.current;
         if (!config || !isLlmConfigDirty(savedLlm.current, config)) return;
+        if (saveLlmDraft.current) {
+            await saveLlmDraft.current();
+            return;
+        }
         await saveLlmConfig(config);
         savedLlm.current = config;
         onLlmConfigSaved?.(config);
@@ -103,6 +108,12 @@ export function useProviderSettingsDraft({
         visionEnabled,
         onVisionEnabledChange: setVisionEnabled,
         initialConfig: llmConfig ?? null,
+        registerDraftSave: (save: () => Promise<void>) => {
+            saveLlmDraft.current = save;
+            return () => {
+                if (saveLlmDraft.current === save) saveLlmDraft.current = null;
+            };
+        },
         onConfigSaved: (config: LlmConfig) => {
             savedLlm.current = config;
             latestLlm.current = config;

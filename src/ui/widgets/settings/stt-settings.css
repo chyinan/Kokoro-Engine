@@ -1,0 +1,25 @@
+.stt-advanced-body {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+}
+
+.stt-advanced-controls {
+    min-width: 0;
+    border-block: 1px solid var(--color-border);
+    padding-block: 10px;
+}
+
+.stt-thread-row {
+    flex-wrap: wrap;
+    gap: 8px 16px;
+}
+
+.stt-thread-row > div { flex: 1 1 180px; min-width: 0; }
+.stt-thread-row .stt-thread-input { width: 82px; flex: 0 0 82px; }
+
+.stt-wake-field {
+    margin-block-start: 10px;
+    margin-inline-start: 23px;
+    max-width: 480px;
+}

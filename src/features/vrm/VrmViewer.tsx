@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
 import { OrthographicCamera, Scene, WebGLRenderer } from "three";
 import type { AvatarViewProps, BackgroundLight } from "../avatar/AvatarStage";
+import {
+  CENTER_AVATAR, loadAvatarOffset, saveAvatarOffset, type AvatarOffset,
+} from "../avatar/avatar-position";
 import { useAvatarPerformance } from "../avatar/useAvatarPerformance";
 import { VrmPerformer } from "./VrmPerformer";
 import { bindVrmInput } from "./vrm-input";
@@ -22,6 +25,7 @@ export default function VrmViewer(props: VrmViewerProps) {
   const view = useRef({ ...props, quality });
   const lighting = useRef<ReturnType<typeof createVrmLighting> | null>(null);
   const resize = useRef<(() => void) | null>(null);
+  const reloadPlacement = useRef<(() => void) | null>(null);
   const current = useCallback(() => performer.current, []);
   useAvatarPerformance(current, true);
 
@@ -30,7 +34,10 @@ export default function VrmViewer(props: VrmViewerProps) {
   useLayoutEffect(() => {
     resize.current?.();
   }, [quality, props.idle, fixedSize?.width, fixedSize?.height, props.displayMode, props.scaleMultiplier,
-    props.enableHorizontalDrag, props.horizontalOffsetStorageKey, props.backgroundAlpha]);
+    props.backgroundAlpha]);
+  useLayoutEffect(() => {
+    reloadPlacement.current?.();
+  }, [props.enableHorizontalDrag, props.horizontalOffsetStorageKey, props.enableVerticalDrag, props.verticalOffsetStorageKey]);
   useLayoutEffect(() => {
     lighting.current?.configure(quality, props.backgroundLight ?? null);
   }, [quality, props.backgroundLight]);
@@ -51,6 +58,7 @@ export default function VrmViewer(props: VrmViewerProps) {
       observer?.disconnect();
       intersection?.disconnect();
       resize.current = null;
+      reloadPlacement.current = null;
       lighting.current?.dispose();
       lighting.current = null;
       performer.current?.dispose();
@@ -104,24 +112,31 @@ export default function VrmViewer(props: VrmViewerProps) {
       let initialized = false;
       let width = 0;
       let height = 0;
-      let offset = 0;
+      let requested = loadAvatarOffset(view.current);
+      let visible = CENTER_AVATAR;
       const fit = () => {
         const { displayMode, scaleMultiplier, fixedSize } = view.current;
         const fitted = frameVrm(camera, bounds, width, height,
-          fixedSize ? "full" : displayMode ?? "full", scaleMultiplier ?? 1, offset);
-        offset = fitted.offsetX;
+          fixedSize ? "full" : displayMode ?? "full", scaleMultiplier ?? 1, requested);
+        visible = fitted.offset;
         return fitted;
       };
+      const preview = (offset: AvatarOffset) => {
+        requested = offset;
+        if (width > 0 && height > 0) fit();
+      };
+      const save = () => {
+        requested = visible;
+        saveAvatarOffset(view.current, visible);
+      };
+      reloadPlacement.current = () => preview(loadAvatarOffset(view.current));
       const updateSize = () => {
         if (signal.aborted || !renderer) return;
-        const { fixedSize, horizontalOffsetStorageKey, enableHorizontalDrag, backgroundAlpha, quality } = view.current;
+        const { fixedSize, backgroundAlpha, quality } = view.current;
         width = fixedSize?.width ?? container.clientWidth;
         height = fixedSize?.height ?? container.clientHeight;
         if (!(width > 0 && height > 0)) return;
         if (restoreTextures && !smallPet()) restoreTextures();
-        const saved = horizontalOffsetStorageKey && enableHorizontalDrag
-          ? Number(localStorage.getItem(horizontalOffsetStorageKey)) : 0;
-        offset = Number.isFinite(saved) ? saved : 0;
         const scale = vrmPixelRatio(quality, width, height, window.devicePixelRatio, view.current.idle);
         if (canvas.width !== Math.floor(width * scale) || canvas.height !== Math.floor(height * scale)) {
           renderer.setDrawingBufferSize(width, height, scale);
@@ -140,8 +155,9 @@ export default function VrmViewer(props: VrmViewerProps) {
       const gaze = bindVrmInput({
         container, camera, model: vrm.scene, performer: actor, bounds,
         view: () => view.current,
-        getOffset: () => offset,
-        setOffset: value => { offset = value; fit(); },
+        getRequested: () => requested,
+        getVisible: () => visible,
+        preview, save,
       }, signal);
 
       let lastFrame: number | null = null;

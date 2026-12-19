@@ -807,9 +807,75 @@ async fn committed_runtime_recovery_retains_template_asset_references() {
 }
 
 #[tokio::test]
+async fn explicit_builtin_live2d_overrides_a_package_default_and_survives_recovery() {
+    let pool = pool().await;
+    let builtin = crate::live2d::BUILTIN_LIVE2D_MODEL_PATH;
+    let character_id = "builtin-model";
+    insert_character(&pool, character_id, "", json!({"live2d_model": builtin})).await;
+    let template = template_snapshot(Some(json!({"live2d_model": "models/default.model3.json"})));
+    attach_snapshot_value(&pool, character_id, &template).await;
+    let root = tempfile::tempdir().unwrap();
+    let packages = root.path().join("characters");
+    create_installed_package(
+        &packages,
+        &template,
+        &[("models/default.model3.json", b"{}")],
+    );
+    assert!(!root.path().join("live2d_models").exists());
+
+    let backend = TestBackend::default();
+    let coordinator = ActivationCoordinator::default();
+    let expected = if cfg!(feature = "steam") {
+        json!(null)
+    } else {
+        json!({"source": "library", "model_id": builtin})
+    };
+    let no_package_root = coordinator
+        .prepare(&pool, character_id, &config(vec![], None), &[], &backend)
+        .await
+        .unwrap();
+    assert_eq!(
+        json!(no_package_root.resolved_runtime.live2d_model),
+        expected
+    );
+    let token = coordinator
+        .prepare_with_package_root(
+            &pool,
+            &packages,
+            character_id,
+            &config(vec![], None),
+            &[],
+            &backend,
+        )
+        .await
+        .unwrap();
+    assert_eq!(json!(token.resolved_runtime.live2d_model), expected);
+    let (execution, _) = super::activation::read_execution_runtime(&pool, &packages, character_id)
+        .await
+        .unwrap();
+    assert_eq!(json!(execution.live2d_model), expected);
+    let committed = coordinator.commit(&pool, token, &backend).await.unwrap();
+    assert_eq!(json!(committed.runtime.live2d_model), expected);
+    let recovered = ActivationCoordinator::default()
+        .recover_committed(&pool, &backend)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(json!(recovered.runtime.live2d_model), expected);
+    let saved: String =
+        sqlx::query_scalar("SELECT runtime_profile_json FROM characters WHERE id = ?")
+            .bind(character_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let profile: serde_json::Value = serde_json::from_str(&saved).unwrap();
+    assert_eq!(profile["live2d_model"], builtin);
+}
+
+#[tokio::test]
 async fn library_model_follows_the_channel_without_replacing_the_role_override() {
     let pool = pool().await;
-    let model = "custom/avatar.model3.json";
+    let model = "Hiyori/hiyori_pro_t11.model3.json";
     let vrm = "ab".repeat(32);
     insert_character(
         &pool,
@@ -820,7 +886,7 @@ async fn library_model_follows_the_channel_without_replacing_the_role_override()
     .await;
     let root = tempfile::tempdir().unwrap();
     let library = root.path().join("live2d_models");
-    fs::create_dir_all(library.join("custom")).unwrap();
+    fs::create_dir_all(library.join("Hiyori")).unwrap();
     fs::write(library.join(model), "{}").unwrap();
     let packages = root.path().join("characters");
     let backend = TestBackend::default();
@@ -853,7 +919,14 @@ async fn library_model_follows_the_channel_without_replacing_the_role_override()
         .unwrap();
     assert_eq!(recovered.runtime.live2d_model, execution.live2d_model);
     assert_eq!(recovered.runtime.vrm_model, execution.vrm_model);
-    assert_eq!(execution.live2d_model.is_some(), !cfg!(feature = "steam"));
+    assert_eq!(
+        json!(execution.live2d_model),
+        if cfg!(feature = "steam") {
+            json!(null)
+        } else {
+            json!({"source": "library", "model_id": model})
+        }
+    );
     let saved: String =
         sqlx::query_scalar("SELECT runtime_profile_json FROM characters WHERE id = 'with-model'")
             .fetch_one(&pool)

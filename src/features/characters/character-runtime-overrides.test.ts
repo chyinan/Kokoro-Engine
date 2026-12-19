@@ -1,6 +1,7 @@
 // pattern: Functional Core
 
 import { emptyCharacterDetails } from "@/features/characters/character-record";
+import { BUILTIN_LIVE2D_MODEL_PATH } from "@/lib/kokoro-bridge";
 import { describe, expect, it } from "vitest";
 
 import type { CharacterRecord } from "@/lib/kokoro-bridge";
@@ -26,6 +27,45 @@ function character(id: string, runtimeProfileJson = "{}"): CharacterRecord {
 }
 
 describe("per-character runtime overrides", () => {
+  it("keeps an explicit reset to the bundled Live2D model through an unrelated subsequent save", () => {
+    const original = character("owner", JSON.stringify({ live2d_model: "Hiyori/hiyori_pro_t11.model3.json" }));
+    const reset = buildCharacterRuntimeOverrideUpdate({ character: original, overrides: { live2dModel: null }, updatedAt: 2 });
+    const edited = buildCharacterRuntimeOverrideUpdate({ character: reset, overrides: { persona: "new", responseLanguage: "ja" }, updatedAt: 3 });
+    expect(JSON.parse(reset.runtime_profile_json!)).toEqual({ live2d_model: BUILTIN_LIVE2D_MODEL_PATH });
+    expect(JSON.parse(edited.runtime_profile_json!)).toEqual({ live2d_model: BUILTIN_LIVE2D_MODEL_PATH, response_language: "ja" });
+    expect(JSON.parse(original.runtime_profile_json!)).toEqual({ live2d_model: "Hiyori/hiyori_pro_t11.model3.json" });
+  });
+
+  it("does not create a bundled choice for an untouched legacy missing or null field", () => {
+    for (const profile of ["{}", '{"live2d_model":null}']) {
+      const update = buildCharacterRuntimeOverrideUpdate({
+        character: character("legacy", profile), overrides: { responseLanguage: "ja" }, updatedAt: 2,
+      });
+      expect(JSON.parse(update.runtime_profile_json!).live2d_model ?? null).toBeNull();
+    }
+  });
+
+  it("writes and reapplies the default only for the selected character", async () => {
+    const imported = "Hiyori/hiyori_pro_t11.model3.json";
+    const records = new Map([
+      ["pico", character("pico", JSON.stringify({ live2d_model: imported }))],
+      ["other", character("other", JSON.stringify({ live2d_model: imported }))],
+    ]);
+    const applied: Array<string | null> = [];
+    const service = createCharacterRuntimeOverrideService({
+      getCharacter: async id => records.get(id)!,
+      updateCharacter: async record => { records.set(record.id, record); },
+      activateCharacter: async id => { applied.push(JSON.parse(records.get(id)!.runtime_profile_json!).live2d_model); },
+      now: () => 42,
+    });
+    await service.update("pico", { live2dModel: null });
+    expect(JSON.parse(records.get("other")!.runtime_profile_json!).live2d_model).toBe(imported);
+    await service.update("pico", { proactiveEnabled: false });
+    await service.update("other", { live2dModel: imported });
+    expect(applied).toEqual([BUILTIN_LIVE2D_MODEL_PATH, BUILTIN_LIVE2D_MODEL_PATH, imported]);
+    expect(JSON.parse(records.get("other")!.runtime_profile_json!).live2d_model).toBe(imported);
+  });
+
   it("keeps the Live2D choice while changing VRM and unrelated settings", () => {
     const original = character("owner", JSON.stringify({ live2d_model: "custom/face.model3.json" }));
     const vrmModel = "b".repeat(64);
