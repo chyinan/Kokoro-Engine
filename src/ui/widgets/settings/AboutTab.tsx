@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { AlertTriangle, CheckCircle2, ExternalLink, Github, Loader2, RefreshCw, Send, Tag } from "lucide-react";
+import { AlertTriangle, CheckCircle2, ExternalLink, Github, Loader2, RefreshCw, Send, Tag, Users } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { clsx } from "clsx";
 import { distribution } from "@/lib/distribution";
@@ -11,6 +11,7 @@ import logoUrl from "../../../../src-tauri/icons/128x128@2x.png";
 const GITHUB_REPO_URL = "https://github.com/chyinan/Kokoro-Engine";
 const GITHUB_RELEASES_URL = `${GITHUB_REPO_URL}/releases`;
 const GITHUB_LATEST_RELEASE_API = "https://api.github.com/repos/chyinan/Kokoro-Engine/releases/latest";
+const QQ_GROUP_URL = "https://qm.qq.com/q/V8ljISeAUM";
 const TELEGRAM_URL = "https://t.me/+U39dgiUspCo2NDNh";
 const LIVE2D_SAMPLE_TERMS_URL = "https://www.live2d.com/en/learn/sample/model-terms/";
 const VROID_SAMPLE_TERMS_URL = "https://vroid.pixiv.help/hc/ja/articles/4402394424089-AvatarSample-A-Z";
@@ -223,40 +224,30 @@ export default function AboutTab() {
 
             <div className="settings-section">
                 <h3 className={sectionHeadingClasses}>{t("settings.about.links_title")}</h3>
-                <div className="grid gap-3 sm:grid-cols-2">
-                    <button
-                        type="button"
-                        onClick={() => void openExternalUrl(GITHUB_REPO_URL)}
-                        className="flex min-h-[74px] items-center gap-3 rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-surface-soft)] px-4 py-3 text-left transition-colors hover:border-[var(--color-accent)] hover:text-[var(--color-accent)]"
-                    >
-                        <Github size={20} strokeWidth={1.5} className="shrink-0" />
-                        <span className="min-w-0 flex-1">
-                            <span className="block text-sm font-heading font-semibold text-[var(--color-text-primary)]">
-                                {t("settings.about.github")}
+                <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,220px),1fr))] gap-3">
+                    {[
+                        { url: GITHUB_REPO_URL, icon: Github, title: t("settings.about.github"), description: t("settings.about.github_desc") },
+                        { url: TELEGRAM_URL, icon: Send, title: t("settings.about.telegram"), description: t("settings.about.telegram_desc") },
+                        { url: QQ_GROUP_URL, icon: Users, title: t("settings.about.qq_group"), description: "810398532" },
+                    ].map(({ url, icon: Icon, title, description }) => (
+                        <button
+                            key={url}
+                            type="button"
+                            onClick={() => void openExternalUrl(url)}
+                            className="flex min-h-[74px] items-center gap-3 rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-surface-soft)] px-4 py-3 text-left transition-colors hover:border-[var(--color-accent)] hover:text-[var(--color-accent)]"
+                        >
+                            <Icon size={20} strokeWidth={1.5} className="shrink-0" />
+                            <span className="min-w-0 flex-1">
+                                <span className="block text-sm font-heading font-semibold text-[var(--color-text-primary)]">
+                                    {title}
+                                </span>
+                                <span className="mt-1 block text-xs text-[var(--color-text-muted)]">
+                                    {description}
+                                </span>
                             </span>
-                            <span className="mt-1 block text-xs text-[var(--color-text-muted)]">
-                                {t("settings.about.github_desc")}
-                            </span>
-                        </span>
-                        <ExternalLink size={14} strokeWidth={1.5} className="shrink-0 text-[var(--color-text-muted)]" />
-                    </button>
-
-                    <button
-                        type="button"
-                        onClick={() => void openExternalUrl(TELEGRAM_URL)}
-                        className="flex min-h-[74px] items-center gap-3 rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-surface-soft)] px-4 py-3 text-left transition-colors hover:border-[var(--color-accent)] hover:text-[var(--color-accent)]"
-                    >
-                        <Send size={20} strokeWidth={1.5} className="shrink-0" />
-                        <span className="min-w-0 flex-1">
-                            <span className="block text-sm font-heading font-semibold text-[var(--color-text-primary)]">
-                                {t("settings.about.telegram")}
-                            </span>
-                            <span className="mt-1 block text-xs text-[var(--color-text-muted)]">
-                                {t("settings.about.telegram_desc")}
-                            </span>
-                        </span>
-                        <ExternalLink size={14} strokeWidth={1.5} className="shrink-0 text-[var(--color-text-muted)]" />
-                    </button>
+                            <ExternalLink size={14} strokeWidth={1.5} className="shrink-0 text-[var(--color-text-muted)]" />
+                        </button>
+                    ))}
                 </div>
             </div>
 

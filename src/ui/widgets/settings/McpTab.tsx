@@ -429,7 +429,7 @@ export default function McpTab({ initialServers, visionEnabled, isActive = false
                                         {srv.status === "connected" ? (
                                             <>
                                                 <span className="flex items-center gap-1">
-                                                    <Wrench size={10} /> {srv.tool_count} {t("settings.mcp.status.tools", { count: srv.tool_count })}
+                                                    <Wrench size={10} /> {t("settings.mcp.status.tools", { count: srv.tool_count })}
                                                 </span>
                                                 {srv.server_version && (
                                                     <span className="opacity-60">v{srv.server_version}</span>

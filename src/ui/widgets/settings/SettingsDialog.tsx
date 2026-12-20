@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { AnimatePresence, motion } from "framer-motion";
+import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import {
     X, Plug, UserRound, AudioLines, Blocks, Box, Check, Sparkles, Search, ChevronRight,
     BrainCircuit, Mic, ScanEye, Server, Bot, Shield, DatabaseBackup, Ghost, Info, RotateCcw, Globe2, Monitor,
@@ -63,6 +63,7 @@ export function SettingsDialog({
     const pageHeading = useRef<HTMLHeadingElement>(null);
     const focusNextPage = useRef(false);
     const search = useRef<HTMLInputElement>(null);
+    const reduceMotion = useReducedMotion();
     const nav = useRef<HTMLElement>(null);
     const [query, setQuery] = useState("");
     const term = query.trim().toLowerCase();
@@ -161,6 +162,11 @@ export function SettingsDialog({
                 data-settings-group-tab={getSettingsGroupForTab(id)} data-settings-tab={id}
                 data-onboarding-id={id === "api" || id === "persona" ? `settings-tab-${id}` : undefined}
                 className="settings-nav-item" onClick={() => navigate(id)}>
+                {selected && (
+                    <motion.i aria-hidden="true" className="settings-nav-highlight"
+                        layoutId={reduceMotion || term ? undefined : "settings-nav-highlight"}
+                        transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }} />
+                )}
                 <Icon size={17} strokeWidth={1.7} /><span>{title}</span>
                 {id === "about" && !term && <small>v{version}</small>}
             </button>
@@ -199,7 +205,7 @@ export function SettingsDialog({
                                     }}/>
                                 {!query && <kbd>Ctrl K</kbd>}
                             </label>
-                            <nav ref={nav} aria-label={t("settings.title")} className="settings-nav scrollable">
+                            <motion.nav layoutScroll ref={nav} aria-label={t("settings.title")} className="settings-nav scrollable">
                                 {groups.map(({ id, tabs }) => tabs.length > 0 && (
                                     <div key={id} data-settings-group={id}>
                                         <h3>{t(`settings.sidebar.${id}`)}</h3>
@@ -207,7 +213,7 @@ export function SettingsDialog({
                                     </div>
                                 ))}
                                 {groups.every(({ tabs }) => !tabs.length) && <p role="status">{t("settings.sidebar.empty")}</p>}
-                            </nav>
+                            </motion.nav>
                             {!term && <div className="settings-about">{entry("about")}</div>}
                         </aside>
                         <div className="settings-workspace">

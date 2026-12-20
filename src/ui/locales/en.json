@@ -221,6 +221,7 @@
             "github": "GitHub Repository",
             "github_desc": "View source code, issues, and docs",
             "telegram": "Telegram Community",
+            "qq_group": "Official QQ group",
             "telegram_desc": "Join the official discussion group",
             "updates_title": "Updates",
             "sample_notice": "This content uses sample data owned and copyrighted by Live2D Inc. The sample data are utilized in accordance with terms and conditions set by Live2D Inc. This content itself is created at the author’s sole discretion.",
@@ -365,6 +366,7 @@
             },
             "list": {
                 "label": "Character List",
+                "sample_character": "TEMPLATE",
                 "loading": "Loading characters…",
                 "new": "NEW",
                 "import": "IMPORT",

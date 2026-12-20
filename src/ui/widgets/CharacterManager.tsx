@@ -777,7 +777,7 @@ const CharacterManager = forwardRef<CharacterManagerRef, CharacterManagerProps>(
                                     </span>
                                     {char.source_format && char.source_format !== "manual" && (
                                         <span className="text-[10px] text-[var(--color-text-muted)] uppercase tracking-wider">
-                                            {char.source_format}
+                                            {char.source_format === "template" ? t("settings.persona.list.sample_character") : char.source_format}
                                         </span>
                                     )}
                                 </div>
@@ -950,7 +950,7 @@ function ProactiveMessages({
             <SettingsSwitchRow checked={proactiveEnabled} label={t("settings.persona.proactive.label")}
                 description={t("settings.persona.proactive.desc")} icon={<MessageCircle size={14} />}
                 onClick={toggle} pressed disabled={saving} />
-            <p className="settings-description">{t("settings.workflow.instant")}</p>
+            <p className="settings-description pt-3">{t("settings.workflow.instant")}</p>
         </div>
     );
 }

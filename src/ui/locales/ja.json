@@ -221,6 +221,7 @@
             "github": "GitHub リポジトリ",
             "github_desc": "ソースコード、Issue、ドキュメントを表示",
             "telegram": "Telegram コミュニティ",
+            "qq_group": "公式 QQ グループ",
             "telegram_desc": "公式ディスカッショングループに参加",
             "updates_title": "アップデート",
             "updates_desc": "GitHub Releases を確認して、新しいバージョンがあるか調べます。",
@@ -364,6 +365,7 @@
             },
             "list": {
                 "label": "キャラクターリスト",
+                "sample_character": "サンプルキャラクター",
                 "loading": "読み込み中...",
                 "new": "新規",
                 "import": "インポート",

@@ -268,3 +268,35 @@ body,
 @theme {
   --font-sans: 'Quicksand', 'Segoe UI', 'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', sans-serif;
 }
+
+/* Native disclosures and button-controlled panels with the hidden attribute. */
+@media (prefers-reduced-motion: no-preference) {
+  @supports (interpolate-size: allow-keywords) and (transition-behavior: allow-discrete) {
+    .disclosure-panel:not([hidden]) {
+      display: flow-root;
+    }
+
+    details::details-content,
+    .disclosure-panel {
+      interpolate-size: allow-keywords;
+      overflow: clip;
+      overflow-anchor: none;
+      transition: height .24s cubic-bezier(.2, .65, .3, 1), opacity .16s ease-out,
+        content-visibility .24s allow-discrete, display .24s allow-discrete;
+    }
+
+    details:not([open])::details-content,
+    .disclosure-panel[hidden] {
+      height: 0;
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    @starting-style {
+      .disclosure-panel {
+        height: 0;
+        opacity: 0;
+      }
+    }
+  }
+}

@@ -221,6 +221,7 @@
             "github": "GitHub 저장소",
             "github_desc": "소스 코드, 이슈, 문서 보기",
             "telegram": "Telegram 커뮤니티",
+            "qq_group": "공식 QQ 그룹",
             "telegram_desc": "공식 토론 그룹 참여",
             "updates_title": "업데이트",
             "updates_desc": "GitHub Releases에서 새 버전이 있는지 확인합니다.",
@@ -364,6 +365,7 @@
             },
             "list": {
                 "label": "캐릭터 목록",
+                "sample_character": "예시 캐릭터",
                 "loading": "캐릭터 로드 중...",
                 "new": "새로 만들기",
                 "import": "가져오기",

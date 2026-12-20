@@ -119,6 +119,8 @@ const Select = React.forwardRef<HTMLDivElement, SelectProps>(
         ref
     ) => {
         const [open, setOpen] = React.useState(false);
+        const [menuMounted, setMenuMounted] = React.useState(false);
+        const menuAnimation = React.useRef<Animation | null>(null);
         const [searchQuery, setSearchQuery] = React.useState("");
         const listId = React.useId();
         const focusOnOpen = React.useRef<"first" | "last" | null>(null);
@@ -167,12 +169,43 @@ const Select = React.forwardRef<HTMLDivElement, SelectProps>(
             return () => window.cancelAnimationFrame(frame);
         }, [open]);
 
-        React.useEffect(() => {
-            if (!open) {
-                setSearchQuery("");
+        // Position first, then slide away from the trigger without changing measurements.
+        React.useLayoutEffect(() => {
+            const menu = portalRef.current;
+            if (!menu?.animate || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+                menuAnimation.current?.cancel();
+                menuAnimation.current = null;
+                setMenuMounted(false);
                 return;
             }
+            const offset = menu.dataset.placement === "above" ? 6 : -6;
+            const collapsed = { opacity: "0", transform: `translateY(${offset}px)` };
+            const expanded = { opacity: "1", transform: "translateY(0)" };
+            const previous = menuAnimation.current;
+            const { opacity, transform } = previous ? getComputedStyle(menu) : collapsed;
+            previous?.cancel();
 
+            // Reversing the entrance curve concentrates the fade in the last few frames.
+            const animation = menu.animate([{ opacity, transform }, open ? expanded : collapsed], {
+                duration: open ? 170 : 150,
+                easing: open ? "cubic-bezier(0.22, 1, 0.36, 1)" : "ease-out",
+                fill: "both",
+            });
+            menuAnimation.current = animation;
+            if (open) setMenuMounted(true);
+            else animation.onfinish = () => {
+                if (menuAnimation.current !== animation) return;
+                menuAnimation.current = null;
+                setMenuMounted(false);
+            };
+        }, [open]);
+
+        React.useEffect(() => {
+            if (!open && !menuMounted) setSearchQuery("");
+        }, [open, menuMounted]);
+
+        React.useEffect(() => {
+            if (!open) return;
             if (focusOnOpen.current) {
                 const choices = optionButtons();
                 const option = choices.find(choice => choice.getAttribute("aria-selected") === "true")
@@ -264,7 +297,8 @@ const Select = React.forwardRef<HTMLDivElement, SelectProps>(
 
         const dropdownContent = (
             <div
-                id="select-portal-root"
+                id={open ? "select-portal-root" : undefined}
+                inert={!open}
                 ref={portalRef}
                 style={{ position: "fixed", width: "max-content" }}
                 className={cn(
@@ -272,7 +306,6 @@ const Select = React.forwardRef<HTMLDivElement, SelectProps>(
                     "bg-[var(--color-bg-elevated)] border border-white/10",
                     "rounded-xl leading-normal",
                     "shadow-[0_12px_40px_rgba(0,0,0,0.5),0_0_0_1px_rgba(255,255,255,0.05)]",
-                    "animate-in fade-in duration-150 motion-reduce:animate-none"
                 )}
             >
                 {searchable && (
@@ -431,11 +464,11 @@ const Select = React.forwardRef<HTMLDivElement, SelectProps>(
                     </span>
                     <ChevronDown 
                         size={14} 
-                        className={cn("text-[var(--color-text-muted)] transition-transform duration-200", open && "rotate-180")} 
+                        className={cn("text-[var(--color-text-muted)] transition-transform duration-200 motion-reduce:transition-none", open && "rotate-180")}
                     />
                 </button>
 
-                {open && createPortal(dropdownContent, document.body)}
+                {(open || menuMounted) && createPortal(dropdownContent, document.body)}
             </div>
         );
     }

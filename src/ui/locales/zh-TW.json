@@ -221,6 +221,7 @@
             "github": "GitHub 儲存庫",
             "github_desc": "查看原始碼、議題和說明文件",
             "telegram": "Telegram 社群",
+            "qq_group": "QQ 官方討論群",
             "telegram_desc": "加入官方討論群",
             "updates_title": "版本更新",
             "updates_desc": "檢查 GitHub Releases，確認是否有新版本可用。",
@@ -364,6 +365,7 @@
             },
             "list": {
                 "label": "角色列表",
+                "sample_character": "範例角色",
                 "loading": "正在載入角色...",
                 "new": "新建",
                 "import": "匯入",

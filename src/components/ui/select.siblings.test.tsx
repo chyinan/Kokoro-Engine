@@ -37,3 +37,40 @@ it("dismisses the focused select without letting a previous menu steal Escape", 
         host.remove();
     }
 });
+
+it("reverses a closing menu in place and unmounts after the final exit", async () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    const animate = vi.fn(() => ({ cancel: vi.fn(), onfinish: null as (() => void) | null }));
+    const original = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "animate");
+    Object.defineProperty(HTMLElement.prototype, "animate", { configurable: true, value: animate });
+    try {
+        await act(async () => root.render(
+            <Select value="a" options={[{ value: "a", label: "First" }]} onChange={vi.fn()} />
+        ));
+        const toggle = () => act(async () => host.querySelector("button")!.click());
+        await toggle();
+        const menu = document.getElementById("select-portal-root")!;
+        await toggle();
+        expect(menu.hasAttribute("inert")).toBe(true);
+        const closing = animate.mock.results[1].value;
+        expect(animate).toHaveBeenLastCalledWith(
+            [expect.anything(), expect.objectContaining({ opacity: "0" })],
+            expect.objectContaining({ fill: "both", easing: "ease-out" }),
+        );
+        await toggle();
+        expect(document.getElementById("select-portal-root")).toBe(menu);
+        expect(closing.cancel).toHaveBeenCalled();
+        await act(async () => closing.onfinish!());
+        expect(menu.isConnected).toBe(true);
+        await toggle();
+        await act(async () => animate.mock.results[3].value.onfinish!());
+        expect(menu.isConnected).toBe(false);
+    } finally {
+        await act(async () => root.unmount());
+        host.remove();
+        if (original) Object.defineProperty(HTMLElement.prototype, "animate", original);
+        else Reflect.deleteProperty(HTMLElement.prototype, "animate");
+    }
+});

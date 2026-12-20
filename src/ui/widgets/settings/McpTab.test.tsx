@@ -12,8 +12,8 @@ const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 vi.mock("react-i18next", () => ({
     useTranslation: () => ({
-        t: (key: string, options?: { defaultValue?: string }) =>
-            key === "settings.mcp.status.tools" ? "tools" : options?.defaultValue ?? key,
+        t: (key: string, options?: { defaultValue?: string; count?: number }) =>
+            key === "settings.mcp.status.tools" ? `${options?.count} tools` : options?.defaultValue ?? key,
     }),
 }));
 
@@ -129,6 +129,7 @@ describe("McpTab refresh", () => {
     it("updates the server count and tool list and announces a refresh failure", async () => {
         await act(async () => root.render(<McpTab />));
         expect(container.textContent).toContain("2 tools");
+        expect(container.textContent).not.toContain("2 2 tools");
         for (const tool of initialTools) {
             expect(container.querySelector(`[aria-label="${tool.id}"]`)).not.toBeNull();
         }
@@ -136,6 +137,7 @@ describe("McpTab refresh", () => {
         await refresh();
 
         expect(container.textContent).toContain("0 tools");
+        expect(container.textContent).not.toContain("0 0 tools");
         for (const tool of initialTools) {
             expect(container.querySelector(`[aria-label="${tool.id}"]`)).toBeNull();
         }
@@ -160,10 +162,12 @@ describe("McpTab refresh", () => {
 
         await refresh();
         expect(container.textContent).toContain("0 tools");
+        expect(container.textContent).not.toContain("0 0 tools");
 
         await act(async () => releaseRead());
 
         expect(container.textContent).toContain("0 tools");
+        expect(container.textContent).not.toContain("0 0 tools");
         expect(container.textContent).not.toContain("2 tools");
         expect(container.querySelector(`[aria-label="${initialTools[0].id}"]`)).toBeNull();
     });
@@ -171,6 +175,7 @@ describe("McpTab refresh", () => {
     it("shows unavailable catalog state when the status and tool rereads also fail", async () => {
         await act(async () => root.render(<McpTab />));
         expect(container.textContent).toContain("2 tools");
+        expect(container.textContent).not.toContain("2 2 tools");
         readsFail = true;
 
         await refresh();
@@ -186,6 +191,7 @@ describe("McpTab refresh", () => {
         refreshFails = false;
         await refresh();
         expect(container.textContent).toContain("0 tools");
+        expect(container.textContent).not.toContain("0 0 tools");
         expect(container.textContent).not.toContain("settings.mcp.server_status_unavailable");
         expect(container.textContent).not.toContain("settings.mcp.tool_list_unavailable");
     });

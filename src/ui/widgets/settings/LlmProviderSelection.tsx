@@ -225,81 +225,85 @@ export function LlmProviderSelection({
           <ChevronDown size={16} aria-hidden="true" />
         </button>
       </div>
-      <div id={addId + "-panel"} aria-labelledby={addId} role="region" hidden={!addOpen} className="provider-action-panel">
-        <div className="provider-choices">
-            <div>
-              <div className={labelClasses}>{t("settings.workflow.quick")}</div>
-              <div className="flex flex-wrap gap-2">
-                {OPENAI_COMPATIBLE_PRESETS.map(preset =>
-                  <button type="button" key={preset.id} onClick={() => {
-                    chooseEndpoint(preset);
-                    closeAddDisclosure();
-                  }}
-                    className="rounded-md border border-[var(--color-border)] px-2.5 py-1.5 text-xs hover:border-[var(--color-accent)]">
-                    {preset.label}
-                  </button>)}
-              </div>
-            </div>
-            <div>
-              <div className={labelClasses}>{t("settings.workflow.protocol")}</div>
-              <div className="flex flex-wrap gap-2">
-                {(["openai", "openai_responses", "anthropic", "ollama", "llama_cpp", "codex_runtime"] as const).map((providerType) => (
-                  <button
-                    key={providerType}
-                    type="button"
-                    onClick={() => {
-                      const provider = createProvider(providerType, config.providers);
-                      onChange(normalizeSelectedProviders({
-                        ...config,
-                        providers: [...config.providers, provider],
-                        active_provider: provider.id,
-                      }));
+      <div id={addId + "-panel"} aria-labelledby={addId} role="region" hidden={!addOpen} inert={!addOpen} className="disclosure-panel">
+        <div className="provider-action-panel">
+          <div className="provider-choices">
+              <div>
+                <div className={labelClasses}>{t("settings.workflow.quick")}</div>
+                <div className="flex flex-wrap gap-2">
+                  {OPENAI_COMPATIBLE_PRESETS.map(preset =>
+                    <button type="button" key={preset.id} onClick={() => {
+                      chooseEndpoint(preset);
                       closeAddDisclosure();
                     }}
-                    className="px-3 py-1.5 text-[10px] rounded-lg border border-[var(--color-border)] text-[var(--color-text-muted)] hover:border-[var(--color-accent)] hover:text-[var(--color-accent)] transition-all flex items-center gap-1"
-                  >
-                    <Plus size={10} />
-                    {providerLabel(providerType)}
-                  </button>
-                ))}
+                      className="rounded-md border border-[var(--color-border)] px-2.5 py-1.5 text-xs hover:border-[var(--color-accent)]">
+                      {preset.label}
+                    </button>)}
+                </div>
               </div>
-            </div>
+              <div>
+                <div className={labelClasses}>{t("settings.workflow.protocol")}</div>
+                <div className="flex flex-wrap gap-2">
+                  {(["openai", "openai_responses", "anthropic", "ollama", "llama_cpp", "codex_runtime"] as const).map((providerType) => (
+                    <button
+                      key={providerType}
+                      type="button"
+                      onClick={() => {
+                        const provider = createProvider(providerType, config.providers);
+                        onChange(normalizeSelectedProviders({
+                          ...config,
+                          providers: [...config.providers, provider],
+                          active_provider: provider.id,
+                        }));
+                        closeAddDisclosure();
+                      }}
+                      className="px-3 py-1.5 text-[10px] rounded-lg border border-[var(--color-border)] text-[var(--color-text-muted)] hover:border-[var(--color-accent)] hover:text-[var(--color-accent)] transition-all flex items-center gap-1"
+                    >
+                      <Plus size={10} />
+                      {providerLabel(providerType)}
+                    </button>
+                  ))}
+                </div>
+              </div>
+          </div>
         </div>
       </div>
-      <div id={presetsId + "-panel"} aria-labelledby={presetsId} role="region" hidden={!presetsOpen} className="provider-action-panel">
-            <p className="settings-description mb-2">{t("settings.workflow.instant")}</p>
-            <div className="flex gap-2">
-              <Select
-                value={selectedPresetId}
-                onChange={handleLoadPreset}
-                disabled={presetWriting}
-                options={[
-                  { value: "", label: currentPreset?.name ?? t("settings.api.preset.current") },
-                  ...presets.map(preset => ({ value: preset.id, label: preset.name })),
-                ]}
-                className="min-w-0 flex-1"
-              />
-              <button
-                ref={presetSaveTrigger}
-                type="button"
-                onClick={() => void handleSavePreset()}
-                aria-disabled={presetWriting}
-                className="px-3 py-1.5 text-xs rounded-lg border border-[var(--color-accent)] text-[var(--color-accent)] hover:bg-[var(--color-accent)]/10 transition-all flex items-center gap-1"
-                title={t("settings.api.preset.save")}
-              >
-                <Save size={12} />
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleDeletePreset()}
-                disabled={!selected}
-                aria-disabled={presetWriting}
-                className="px-3 py-1.5 text-xs rounded-lg border border-[var(--color-border)] text-[var(--color-text-muted)] hover:border-red-400 hover:text-red-400 disabled:opacity-30 disabled:pointer-events-none transition-all flex items-center gap-1"
-                title={t("settings.api.preset.delete")}
-              >
-                <Trash2 size={12} />
-              </button>
-            </div>
+      <div id={presetsId + "-panel"} aria-labelledby={presetsId} role="region" hidden={!presetsOpen} inert={!presetsOpen} className="disclosure-panel">
+        <div className="provider-action-panel">
+          <p className="settings-description mb-2">{t("settings.workflow.instant")}</p>
+          <div className="flex gap-2">
+            <Select
+              value={selectedPresetId}
+              onChange={handleLoadPreset}
+              disabled={presetWriting}
+              options={[
+                { value: "", label: currentPreset?.name ?? t("settings.api.preset.current") },
+                ...presets.map(preset => ({ value: preset.id, label: preset.name })),
+              ]}
+              className="min-w-0 flex-1"
+            />
+            <button
+              ref={presetSaveTrigger}
+              type="button"
+              onClick={() => void handleSavePreset()}
+              aria-disabled={presetWriting}
+              className="px-3 py-1.5 text-xs rounded-lg border border-[var(--color-accent)] text-[var(--color-accent)] hover:bg-[var(--color-accent)]/10 transition-all flex items-center gap-1"
+              title={t("settings.api.preset.save")}
+            >
+              <Save size={12} />
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleDeletePreset()}
+              disabled={!selected}
+              aria-disabled={presetWriting}
+              className="px-3 py-1.5 text-xs rounded-lg border border-[var(--color-border)] text-[var(--color-text-muted)] hover:border-red-400 hover:text-red-400 disabled:opacity-30 disabled:pointer-events-none transition-all flex items-center gap-1"
+              title={t("settings.api.preset.delete")}
+            >
+              <Trash2 size={12} />
+            </button>
+          </div>
+        </div>
       </div>
     </section>
   );

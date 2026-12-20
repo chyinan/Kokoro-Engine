@@ -124,3 +124,13 @@ it("starts a fresh check after reopening About and identifies an up-to-date vers
     expect(hasText("settings.about.latest_release")).toBe(false);
     expect(fetchRelease).toHaveBeenCalledTimes(2);
 });
+
+it("shows the official QQ group number and opens the README invitation", async () => {
+    vi.mocked(getEngineInfo).mockResolvedValue(engine("0.4.6"));
+    await render();
+    const group = Array.from(host.querySelectorAll("button"))
+        .find(button => button.textContent?.includes("810398532"));
+    expect(group).toBeDefined();
+    await act(async () => group!.click());
+    await vi.waitFor(() => expect(openUrl).toHaveBeenLastCalledWith("https://qm.qq.com/q/V8ljISeAUM"));
+});
