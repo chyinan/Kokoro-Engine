@@ -209,6 +209,7 @@ export default function TtsTab({
                     <label className={labelClasses}>{t("settings.tts.active_settings.provider")}</label>
                     <Select
                         value={ttsProviderId}
+                        placeholder={t("settings.tts.active_settings.none")}
                         onChange={providerId => {
                             if (providerId !== ttsProviderId) {
                                 stopPreview();

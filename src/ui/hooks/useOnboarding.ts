@@ -46,7 +46,7 @@ export function useOnboarding({ llmConfig, setLlmConfig, activateCharacter, appl
     presetId: null,
     endpoint: "http://localhost:11434",
     apiKey: null,
-    model: "llama3",
+    model: "",
   });
   const [onboardingConnectionResult, setOnboardingConnectionResult] = useState<LlmConnectionTestResult | null>(null);
   const [onboardingTestingConnection, setOnboardingTestingConnection] = useState(false);
@@ -157,6 +157,13 @@ export function useOnboarding({ llmConfig, setLlmConfig, activateCharacter, appl
     onTestConnection: handleOnboardingConnectionTest,
     onChatSubmit: handleOnboardingChatSubmit,
     onFirstReplySucceeded: handleOnboardingFirstReplySucceeded,
+    onSkipChat() {
+      chat.dismiss();
+      setOnboardingSubmittingChat(false);
+      localStorage.removeItem(ONBOARDING_DRAFT_KEY);
+      localStorage.setItem(ONBOARDING_STATUS_KEY, "skipped");
+      setOnboardingOpen(false);
+    },
     onDismiss() {
       testRevision.current++;
       setOnboardingTestingConnection(false);

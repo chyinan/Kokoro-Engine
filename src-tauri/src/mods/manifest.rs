@@ -13,6 +13,8 @@ use thiserror::Error;
 pub enum ModManifestError {
     #[error("missing required MOD field `{0}`")]
     MissingField(&'static str),
+    #[error("invalid MOD translations")]
+    InvalidLocales,
     #[error("invalid MOD id `{0}`")]
     InvalidId(String),
     #[error("invalid MOD version `{value}`: {reason}")]
@@ -44,6 +46,8 @@ pub struct ModManifest {
     pub name: String,
     pub version: String,
     pub description: String,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub locales: HashMap<String, crate::registry::manifest::ContentLocale>,
 
     /// Semver constraint for engine compatibility, e.g. "^0.2.0"
     #[serde(default)]
@@ -96,6 +100,9 @@ impl ModManifest {
     /// before a package can be staged.  The engine range is optional for
     /// legacy local MODs, but if present it is authoritative.
     pub fn validate_for_engine(&self, engine: &Version) -> Result<(), ModManifestError> {
+        if !crate::registry::manifest::valid_locales(&self.locales, false) {
+            return Err(ModManifestError::InvalidLocales);
+        }
         for (field, value) in [
             ("id", self.id.as_str()),
             ("name", self.name.as_str()),

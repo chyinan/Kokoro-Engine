@@ -3,7 +3,10 @@ use crate::ipc::{
     events::Live2dProfileUpdated,
     wire::{emit, Response},
 };
-use crate::live2d::{Live2dModelInfo, Live2dModelProfile, Live2dStore};
+use crate::live2d::{
+    cue_suggestions, Live2dCueMap, Live2dModelInfo, Live2dModelProfile, Live2dStore,
+};
+use crate::llm::service::LlmService;
 use std::path::PathBuf;
 use tauri::AppHandle;
 
@@ -74,6 +77,26 @@ pub async fn get_live2d_model_profile(
     model_path: String,
 ) -> Result<Response<Live2dModelProfile>, String> {
     model_store()?.profile(&model_path).map(Response)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn suggest_live2d_cues(
+    app: AppHandle,
+    llm_state: tauri::State<'_, LlmService>,
+    model_path: String,
+    language: String,
+) -> Result<Response<Live2dCueMap>, String> {
+    let _operation =
+        crate::ipc::admit_operation(&app, "live2d", "suggest-cues").map_err(|_| "failed")?;
+    let profile = model_store()?.profile(&model_path)?;
+    let (config, _, provider) = llm_state.execution_snapshot().await;
+    if !config.providers.iter().any(|provider| provider.enabled) {
+        return Err("unavailable".into());
+    }
+    cue_suggestions::suggest(&profile, &language, provider.as_ref())
+        .await
+        .map(Response)
 }
 
 #[tauri::command]

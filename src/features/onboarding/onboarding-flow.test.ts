@@ -150,3 +150,7 @@ describe("onboarding flow", () => {
     }
   });
 });
+
+test("keeps an explicitly skipped walkthrough closed on restart", () => {
+  expect(shouldOpenOnboarding("skipped", null)).toBe(false);
+});

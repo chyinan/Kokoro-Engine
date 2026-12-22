@@ -10,11 +10,11 @@ installs anything.
 The canonical index is:
 
 ```text
-https://raw.githubusercontent.com/chyinan/Kokoro-Engine/main/registry/v1/index.json
+https://raw.githubusercontent.com/chyinan/Kokoro-Registry/main/registry/v1/index.json
 ```
 
 The official registry identity is
-`github.com/chyinan/Kokoro-Engine/registry-v1`. The `official` label is valid
+`github.com/chyinan/Kokoro-Registry/registry-v1`. The `official` label is valid
 only when the index was obtained from that exact endpoint and the entry carries
 that identity. An entry cannot grant itself official status through its own
 JSON, package manifest, or a different mirror. A custom HTTPS endpoint and an
@@ -68,76 +68,27 @@ archives. Failed extraction leaves the previous installed version in place.
 Removing a package removes package resources only; character instances,
 conversations, memories, settings, and global Live2D library models survive.
 
-## Build and validate locally
+## Build and publish
 
-The deterministic builder reads bundled package directories, writes
-`registry/packages/<id>-<version>.zip`, calculates the byte size and SHA-256,
-and writes `registry/v1/index.json`. It sorts paths and uses stored ZIP entries
-so a repeat build is reviewable. Run these checks from the repository root:
+The [Kokoro-Registry repository](https://github.com/chyinan/Kokoro-Registry)
+owns the official catalog. Submit package sources there. Run
+`node scripts/build-content-registry.mjs` in that repository with Node.js 22
+to generate a local index and validate archive contents. Increment the
+manifest version whenever archive bytes change.
 
-```bash
-# Rebuild the local registry artifacts and index.
-node scripts/build-content-registry.mjs
+After a reviewed merge to main, GitHub Actions uploads missing ZIPs to the
+[packages release](https://github.com/chyinan/Kokoro-Registry/releases/tag/packages),
+checks downloaded bytes, then promotes the index. The desktop client accepts a
+single HTTPS redirect from these release assets to GitHub’s release asset host.
+Custom sources and index requests use direct downloads.
 
-# Validate registry shape, HTTPS/basename rules, checksums, and trust metadata.
-npm test -- scripts/build-content-registry.test.mjs
+The index in Kokoro-Engine serves legacy clients. Keep its Kokoro character
+archive available. The engine's live market smoke test uses an isolated
+temporary directory and the public download path:
 
-# Exercise Rust manifest and registry validation tests.
-cargo test --manifest-path src-tauri/Cargo.toml registry::manifest -- --nocapture
-cargo test --manifest-path src-tauri/Cargo.toml characters::manifest -- --nocapture
+```sh
+cargo test --manifest-path src-tauri/Cargo.toml --lib published_market_installs -- --ignored --nocapture
 ```
-
-`characters/template` is documentation scaffolding, not a publishable entry.
-The builder explicitly skips that directory (case-insensitively) before reading
-its manifest, so incomplete documentation scaffolding cannot block a registry
-build or appear in the generated index. Review the generated entry list and
-abort if `template` or any other scaffold appears. Copy the template to a new
-package directory before preparing a creator submission. Do not hand-edit a
-published checksum or archive size.
-
-This is an input-layout rule, not a trust bypass: the template is still
-validated as a declarative package when a creator copies it, but it must never
-be presented as an official registry entry.
-
-For a manual archive check, compare the generated values with the archive:
-
-```bash
-sha256sum registry/packages/my-character-0.1.0.zip
-stat -c '%s' registry/packages/my-character-0.1.0.zip
-# Windows PowerShell equivalents:
-Get-FileHash registry/packages/my-character-0.1.0.zip -Algorithm SHA256
-(Get-Item registry/packages/my-character-0.1.0.zip).Length
-```
-
-The Rust tests also cover package-path safety and declarative character
-content. Use the application install path for a final smoke test: browse the
-registry, inspect compatibility/trust, install a package, switch to it, then
-remove it and confirm the user instance still exists.
-
-## Checksums and publication
-
-Only publish artifacts produced by the builder. A release review records the
-exact index URL, each archive URL, SHA-256, byte size, commit or release that
-contains the files, and the result of browse/install smoke tests. Record an
-owner, date, and status for every check. The review must distinguish local
-validation from external publication; a local green test is not evidence that
-GitHub accepted an upload.
-
-The maintainer publication sequence is:
-
-1. Review manifests, complete license notices, permissions, and generated
-   archive contents.
-2. Run the builder and all validation commands above.
-3. Commit `registry/v1/index.json` and the corresponding ZIPs together.
-4. Publish the JSON and ZIPs to the official GitHub branch or release location.
-5. Fetch the raw URLs from a clean environment and verify HTTP status, byte
-   size, and SHA-256 against the committed index.
-6. Run browse/install/remove smoke tests and record evidence in
-   `docs/release-reviews/registry-publication.md`.
-
-Do not label a mirror or a URL-installed package official. If publication is
-not complete, leave the evidence status as `Pending` and name the maintainer
-who owns the external action.
 
 ## PR submission checklist
 
@@ -152,6 +103,4 @@ Creator submissions should include:
 - Permission and capability rationale for every MOD request.
 - Results for schema, archive, and install smoke tests.
 
-Submit the package source and generated registry changes in a pull request.
-Keep unrelated application changes out of the PR. A maintainer reviews content,
-licenses, compatibility, archive safety, and trust metadata before merging.
+Submit sources to Kokoro-Registry. Maintainers review permissions, compatibility, licensing and runtime behavior before merging.

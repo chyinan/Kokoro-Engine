@@ -17,6 +17,7 @@ import {
 
 export {
     OPENAI_COMPATIBLE_PRESETS,
+    QUICK_PROVIDER_PRESETS,
     createProvider,
     getDefaultModel,
     getProviderTypeLabel,

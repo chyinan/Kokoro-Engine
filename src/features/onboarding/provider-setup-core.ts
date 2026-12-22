@@ -13,6 +13,7 @@ export type ProviderPreset = Readonly<{
     baseUrl: string;
     model: string;
     requiresApiKey: boolean;
+    region?: "beijing" | "singapore";
 }>;
 
 export const OPENAI_COMPATIBLE_PRESETS: ReadonlyArray<ProviderPreset> = [
@@ -48,6 +49,21 @@ export const OPENAI_COMPATIBLE_PRESETS: ReadonlyArray<ProviderPreset> = [
         model: "llama-3.3-70b-versatile",
         requiresApiKey: true,
     },
+    { id: "xai", label: "xAI (Grok)", providerType: "openai", baseUrl: "https://api.x.ai/v1", model: "", requiresApiKey: true },
+    { id: "gemini", label: "Google Gemini", providerType: "openai", baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai", model: "", requiresApiKey: true },
+    { id: "qwen", label: "Qwen · CN", region: "beijing", providerType: "openai", baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1", model: "", requiresApiKey: true },
+    { id: "qwen-global", label: "Qwen · Global", region: "singapore", providerType: "openai", baseUrl: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1", model: "", requiresApiKey: true },
+    { id: "ark", label: "Volcengine Ark (Doubao)", providerType: "openai", baseUrl: "https://ark.cn-beijing.volces.com/api/v3", model: "", requiresApiKey: true },
+    { id: "zhipu", label: "Zhipu GLM", providerType: "openai", baseUrl: "https://open.bigmodel.cn/api/paas/v4", model: "", requiresApiKey: true },
+    { id: "moonshot", label: "Kimi · CN", providerType: "openai", baseUrl: "https://api.moonshot.cn/v1", model: "", requiresApiKey: true },
+    { id: "moonshot-global", label: "Kimi · Global", providerType: "openai", baseUrl: "https://api.moonshot.ai/v1", model: "", requiresApiKey: true },
+    { id: "siliconflow", label: "SiliconFlow · CN", providerType: "openai", baseUrl: "https://api.siliconflow.cn/v1", model: "", requiresApiKey: true },
+    { id: "siliconflow-global", label: "SiliconFlow · Global", providerType: "openai", baseUrl: "https://api.siliconflow.com/v1", model: "", requiresApiKey: true },
+];
+
+export const QUICK_PROVIDER_PRESETS: ReadonlyArray<ProviderPreset> = [
+    ...OPENAI_COMPATIBLE_PRESETS,
+    { id: "anthropic", label: "Anthropic (Claude)", providerType: "anthropic", baseUrl: "https://api.anthropic.com/v1", model: "", requiresApiKey: true },
 ];
 
 /** Values rendered by ProviderSetupStep. Null denotes an intentionally empty field. */
@@ -61,6 +77,12 @@ export type ProviderSetup = Readonly<{
 
 function trimTrailingSlashes(value: string): string {
     return value.trim().replace(/\/+$/, "");
+}
+
+export function endpointRegion(endpoint?: string | null) {
+    if (!endpoint) return undefined;
+    const baseUrl = trimTrailingSlashes(endpoint);
+    return OPENAI_COMPATIBLE_PRESETS.find(preset => preset.baseUrl === baseUrl)?.region;
 }
 
 function getPreset(presetId: string | null): ProviderPreset | null {
@@ -107,7 +129,7 @@ export function normalizeProviderSetup(setup: Readonly<ProviderSetup>): Provider
         ? getPreset(setup.presetId)
         : null;
     const endpoint = trimTrailingSlashes(setup.endpoint) || preset?.baseUrl || getDefaultBaseUrl(setup.providerType);
-    const model = setup.model.trim() || preset?.model || getDefaultModel(setup.providerType);
+    const model = setup.model.trim() || (preset?.model ?? getDefaultModel(setup.providerType));
     const apiKey = setup.providerType === "ollama"
         || setup.providerType === "llama_cpp"
         || setup.providerType === "codex_runtime"
@@ -129,7 +151,7 @@ export function providerToSetup(provider: Readonly<LlmProviderConfig>): Provider
     const preset = OPENAI_COMPATIBLE_PRESETS.find((candidate) =>
         candidate.providerType === providerType
         && candidate.baseUrl === trimTrailingSlashes(provider.base_url ?? "")
-        && candidate.model === (provider.model ?? ""),
+        && (!candidate.model || candidate.model === (provider.model ?? "")),
     );
     return normalizeProviderSetup({
         providerType,

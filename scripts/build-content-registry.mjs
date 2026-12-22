@@ -1,6 +1,7 @@
 // pattern: Imperative Shell
 
 import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { lstat, readFile, readdir, mkdir, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path';
@@ -9,10 +10,10 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 export const REGISTRY_SCHEMA_VERSION = 1;
 export const REGISTRY_VERSION = 1;
 export const OFFICIAL_REGISTRY_URL =
-  'https://raw.githubusercontent.com/chyinan/Kokoro-Engine/main/registry/v1/index.json';
+  'https://raw.githubusercontent.com/chyinan/Kokoro-Registry/main/registry/v1/index.json';
 export const OFFICIAL_PACKAGE_BASE_URL =
-  'https://raw.githubusercontent.com/chyinan/Kokoro-Engine/main/registry/packages';
-export const OFFICIAL_REGISTRY_IDENTITY = 'github.com/chyinan/Kokoro-Engine/registry-v1';
+  'https://github.com/chyinan/Kokoro-Registry/releases/download/packages';
+export const OFFICIAL_REGISTRY_IDENTITY = 'github.com/chyinan/Kokoro-Registry/registry-v1';
 export const CHARACTER_SCHEMA_VERSION = 1;
 export const MAX_CHARACTER_FILE_COUNT = 2048;
 export const MAX_CHARACTER_TOTAL_BYTES = 128 * 1024 * 1024;
@@ -26,7 +27,7 @@ const SHA256_PATTERN = /^[a-f0-9]{64}$/;
 const TRUST_LABELS = new Set(['official', 'community', 'unverified']);
 const CONTENT_TYPES = new Set(['character', 'mod']);
 const REGISTRY_ENTRY_FIELDS = new Set([
-  'content_type', 'id', 'name', 'version', 'author', 'description', 'preview',
+  'content_type', 'id', 'name', 'version', 'author', 'description', 'locales', 'preview',
   'engine_version', 'download_url', 'archive_size', 'sha256', 'trust', 'trust_source',
   'registry_identity', 'permissions', 'recommendations',
 ]);
@@ -72,7 +73,7 @@ const MAX_SEMVER_NUMBER = 18446744073709551615n;
 const SEMVER_IDENTIFIER = /^[0-9A-Za-z-]+$/;
 const CHARACTER_MANIFEST_FIELDS = new Set([
   'schema_version', 'engine_version', 'id', 'version', 'name', 'description', 'author',
-  'license', 'locale', 'avatar', 'persona', 'greeting', 'example_dialogue', 'assets',
+  'license', 'locale', 'locales', 'avatar', 'persona', 'greeting', 'example_dialogue', 'assets',
   'runtime', 'recommendations',
 ]);
 const CHARACTER_ASSET_FIELDS = new Set(['live2d_model', 'background', 'cue_profile']);
@@ -104,6 +105,7 @@ function validateOptionalField(value, field, predicate, label) {
 }
 
 function validateCharacterManifestValue(value) {
+  if (!validLocales(value?.locales, true)) return invalid('invalid character locales');
   const shape = hasOnlyFields(value, CHARACTER_MANIFEST_FIELDS, 'character manifest');
   if (!shape.valid) return shape;
   if (value.schema_version !== CHARACTER_SCHEMA_VERSION) return invalid('invalid character manifest schema_version');
@@ -172,11 +174,23 @@ function validateCharacterManifestValue(value) {
   return { valid: true };
 }
 
+function validLocales(locales, character = false) {
+  if (locales === undefined) return true;
+  return isObject(locales) && Object.keys(locales).length <= 64 &&
+    Object.entries(locales).every(([tag, copy]) =>
+      tag.length >= 2 && tag.length <= 35 && /^[a-z0-9]+(-[a-z0-9]+)*$/i.test(tag) &&
+      isObject(copy) && Object.keys(copy).every(key => ['name', 'description', 'greeting'].includes(key)) &&
+      (copy.greeting === undefined || (character && typeof copy.greeting === 'string' && copy.greeting.trim() && [...copy.greeting].length <= 4096)) &&
+      typeof copy.name === 'string' && copy.name.trim() && [...copy.name].length <= 128 &&
+      typeof copy.description === 'string' && copy.description.trim() && [...copy.description].length <= 4096);
+}
+
 function validateModManifestValue(value) {
   if (!isObject(value)) return invalid('mod manifest must be an object');
   for (const field of ['id', 'name', 'version', 'description']) {
     if (typeof value[field] !== 'string' || value[field].trim() === '') return invalid(`invalid mod manifest ${field}`);
   }
+  if (!validLocales(value.locales)) return invalid('invalid mod locales');
   if (!ID_PATTERN.test(value.id)) return invalid('invalid mod manifest id');
   if (!isValidSemVer(value.version)) return invalid('invalid mod manifest version');
   if (value.engine_version !== undefined && value.engine_version !== null && !isValidEngineRange(value.engine_version)) return invalid('invalid mod manifest engine_version');
@@ -397,6 +411,7 @@ function validateRecommendations(value) {
 /** Validate one registry entry without reading from disk. */
 export function validateRegistryEntry(entry) {
   if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) return invalid('entry must be an object');
+  if (!validLocales(entry.locales, entry.content_type === 'character')) return invalid('invalid registry locales');
   const unknown = Object.keys(entry).find(field => !REGISTRY_ENTRY_FIELDS.has(field));
   if (unknown) return invalid(`entry contains unknown field: ${unknown}`);
   for (const field of ['content_type', 'id', 'name', 'version', 'author', 'description', 'download_url', 'sha256', 'trust', 'trust_source']) {
@@ -586,6 +601,7 @@ export function verifyRegistryArtifact(entry, archive) {
       ? validateCharacterManifestValue(manifest)
       : validateModManifestValue(manifest);
     if (!manifestValidation.valid) return manifestValidation;
+    if (!isDeepStrictEqual(manifest.locales, entry.locales)) return invalid('content locales mismatch');
     validateManifestReferences(manifest, [...files.keys()], entry.content_type);
     if (manifest.id !== entry.id || manifest.version !== entry.version || manifest.engine_version !== entry.engine_version) return invalid('manifest metadata mismatch');
   } catch (error) {
@@ -704,6 +720,7 @@ function registryEntry(manifest, contentType, archive, sourceUrl, packageBaseUrl
     version: manifest.version,
     author: manifest.author ?? 'Kokoro Engine',
     description: manifest.description,
+    ...(manifest.locales ? { locales: manifest.locales } : {}),
     // Package-relative assets are inside the ZIP and cannot be linked from a
     // published registry page. Leave preview empty until a real public asset
     // URL exists; never emit a URL that points to `<archive>.zip/avatar.webp`.
@@ -755,9 +772,12 @@ async function writeSafeFile(path, data, label) {
 
 /** Build deterministic archives and publish a validated local index. */
 export async function buildContentRegistry({ root = resolve(fileURLToPath(new URL('..', import.meta.url))), sourceUrl = OFFICIAL_REGISTRY_URL } = {}) {
-  const registryRoot = join(root, 'registry');
+  // The engine checkout keeps its old registry path available to existing clients.
+  const engineCheckout = existsSync(join(root, 'src-tauri', 'tauri.conf.json'));
+  const registryRoot = engineCheckout
+    ? join(root, 'output', 'registry') : join(root, 'registry');
   const packageRoot = join(registryRoot, 'packages');
-  const packageBaseUrl = (() => {
+  const packageBaseUrl = sourceUrl === OFFICIAL_REGISTRY_URL ? OFFICIAL_PACKAGE_BASE_URL : (() => {
     try {
       const url = new URL(sourceUrl);
       url.pathname = url.pathname.replace(/\/v1\/index\.json$/, '/packages');
@@ -785,6 +805,7 @@ export async function buildContentRegistry({ root = resolve(fileURLToPath(new UR
       const source = join(sourceRoot, child.name);
       if (contentType === 'character' && child.name.toLowerCase() === 'template') continue;
       const manifest = await readManifest(source, contentType);
+      if (engineCheckout && contentType === 'character' && ['kokoro', 'tsumugi'].includes(manifest.id)) continue;
       const archivePath = join(packageRoot, `${manifest.id}-${manifest.version}.zip`);
       const outputKey = basename(archivePath).toLowerCase();
       if (outputNames.has(outputKey)) throw new Error(`duplicate registry archive output: ${basename(archivePath)}`);

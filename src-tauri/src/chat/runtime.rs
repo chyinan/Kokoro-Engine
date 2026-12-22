@@ -890,7 +890,7 @@ pub async fn get_chat_view(
         conversation_history_revision =
             super::retry::conversation_message_revision(&mut tx, id).await?;
         let rows = sqlx::query_as::<_, (i64, String, String, Option<String>, String)>(
-            "SELECT id, role, content, metadata, created_at FROM conversation_messages WHERE conversation_id = ? ORDER BY id ASC"
+            super::persistence::CONVERSATION_HISTORY
         ).bind(id).fetch_all(&mut *tx).await?;
         messages = rows
             .into_iter()

@@ -1,0 +1,14 @@
+{
+  "id": "rose-mist",
+  "name": "蔷薇薄雾",
+  "variables": {
+    "--color-accent": "#ffb8cf",
+    "--color-bg-primary": "#321f2b",
+    "--color-bg-surface": "#321f2be8",
+    "--color-bg-elevated": "#321f2b",
+    "--color-text-secondary": "#ffb8cf",
+    "--color-border": "#ffb8cf38",
+    "--color-border-accent": "#ffb8cf88",
+    "--color-accent-subtle": "#ffb8cf18"
+  }
+}

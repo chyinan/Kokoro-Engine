@@ -1,7 +1,7 @@
 {
   "name": "tauri-appkokoro-engine",
   "private": true,
-  "version": "0.4.6",
+  "version": "0.5.0",
   "type": "module",
   "scripts": {
     "postinstall": "node scripts/prune-target.mjs --setup-hooks --safe",
@@ -46,6 +46,7 @@
     "framer-motion": "^12.38.0",
     "i18next": "^25.10.5",
     "i18next-browser-languagedetector": "^8.2.1",
+    "kuromojin": "3.1.0",
     "lucide-react": "^0.563.0",
     "pixi-live2d-display": "^0.4.0",
     "pixi.js": "^6.5.10",

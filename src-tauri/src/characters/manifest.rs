@@ -52,6 +52,8 @@ pub struct CharacterTemplateManifest {
     pub license: String,
     #[serde(default)]
     pub locale: Option<String>,
+    #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
+    pub locales: std::collections::HashMap<String, crate::registry::manifest::ContentLocale>,
     #[serde(default)]
     pub avatar: Option<String>,
     pub persona: String,
@@ -137,6 +139,9 @@ impl CharacterTemplateManifest {
     }
 
     pub fn validate(&self) -> Result<(), ManifestError> {
+        if !crate::registry::manifest::valid_locales(&self.locales, true) {
+            return Err(ManifestError::InvalidRuntime("locales"));
+        }
         if self.schema_version != CHARACTER_SCHEMA_VERSION {
             return Err(ManifestError::UnsupportedSchema(self.schema_version));
         }

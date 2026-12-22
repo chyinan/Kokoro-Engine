@@ -58,12 +58,6 @@ pub(crate) fn mods_dir() -> PathBuf {
     if cfg!(feature = "steam") {
         return app_data_dir().join("steam-mods");
     }
-    #[cfg(debug_assertions)]
-    for path in [PathBuf::from("mods"), PathBuf::from("../mods")] {
-        if path.is_dir() {
-            return path;
-        }
-    }
     app_data_dir().join("mods")
 }
 

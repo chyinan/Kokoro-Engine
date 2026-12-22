@@ -21,6 +21,7 @@ import {
     CENTER_AVATAR, clampAvatarY, loadAvatarOffset, saveAvatarOffset, type AvatarOffset,
 } from "../avatar/avatar-position";
 import { bindAvatarPositionDrag } from "../avatar/avatar-position-drag";
+import { BUILTIN_LIVE2D_MODEL_PATH } from "./live2d-model-url";
 import { useAvatarPerformance } from "../avatar/useAvatarPerformance";
 import { drawableHitTest, estimateRegionByY, REGION_DESCRIPTIONS } from "./DrawableHitTest";
 import { interactionService, type GestureEvent } from "../../core/services/interaction-service";
@@ -53,12 +54,15 @@ export interface Live2DViewerProps extends AvatarViewProps {
     /** Optional controller instance to manage the model state.
      * Chat cue events are routed through this controller when provided. */
     controller?: Live2DController;
+    /** Settings owns playback here. Ignore live chat, audio and gestures. */
+    previewOnly?: boolean;
+    onModelError?: () => void;
 }
 
 // ── Component ──────────────────────────────────────
 
 const Live2DViewer = forwardRef<Live2DViewerHandle, Live2DViewerProps>(
-    ({ modelUrl, modelPath = null, modelSource = "none", controller, onHitAreaTap, className, backgroundAlpha = 0, displayMode = "full", gazeTracking = true, fixedSize, scaleMultiplier = 1, maxFps = 60, onModelLoaded, enableHorizontalDrag, horizontalOffsetStorageKey, enableVerticalDrag, verticalOffsetStorageKey }, ref) => {
+    ({ modelUrl, previewOnly = false, onModelError, modelPath = null, modelSource = "none", controller, onHitAreaTap, className, backgroundAlpha = 0, displayMode = "full", gazeTracking = true, fixedSize, scaleMultiplier = 1, maxFps = 60, onModelLoaded, enableHorizontalDrag, horizontalOffsetStorageKey, enableVerticalDrag, verticalOffsetStorageKey }, ref) => {
         const containerRef = useRef<HTMLDivElement>(null);
         const appRef = useRef<Application | null>(null);
         const modelRef = useRef<Live2DModel | null>(null);
@@ -133,7 +137,7 @@ const Live2DViewer = forwardRef<Live2DViewerHandle, Live2DViewerProps>(
                 }
             });
             return subscriptions.dispose;
-        }, [getActiveController, modelPath]);
+        }, [getActiveController, modelPath, previewOnly]);
 
         // Resolve the controller at call time. The internal one is created after the ref is attached.
         useImperativeHandle(ref, () => ({
@@ -151,7 +155,16 @@ const Live2DViewer = forwardRef<Live2DViewerHandle, Live2DViewerProps>(
             fitToView: () => fitModelRef.current?.(),
         }), [getActiveController]);
 
-        useAvatarPerformance(getActiveController);
+        useAvatarPerformance(getActiveController, false, !previewOnly);
+
+        useEffect(() => {
+            if (previewOnly || modelPath !== BUILTIN_LIVE2D_MODEL_PATH) return;
+            const wave = () => {
+                if (modelRef.current) void getActiveController()?.playMotionGroupByName("Flick", 0, 3);
+            };
+            window.addEventListener("kokoro:welcome-wave", wave);
+            return () => window.removeEventListener("kokoro:welcome-wave", wave);
+        }, [getActiveController, modelPath, previewOnly]);
 
         // Sync gazeTracking prop to ref (avoids recreating handlePointerMove)
         useEffect(() => {
@@ -330,6 +343,9 @@ const Live2DViewer = forwardRef<Live2DViewerHandle, Live2DViewerProps>(
                     };
                     fitModelRef.current = fitModel;
                     fitModel();
+                    if (!previewOnly && modelPath === BUILTIN_LIVE2D_MODEL_PATH && document.querySelector("[data-welcome]")) {
+                        void ctrl?.playMotionGroupByName("Flick", 0, 3);
+                    }
 
                     // Notify parent of model size (for pet window auto-sizing)
                     if (onModelLoaded) {
@@ -396,6 +412,7 @@ const Live2DViewer = forwardRef<Live2DViewerHandle, Live2DViewerProps>(
                     };
 
                     const handleGesture = (hitArea: string, gesture: GestureEvent["gesture"]) => {
+                        if (previewOnly) return;
                         onHitAreaTap?.(hitArea);
                         const ctrl = getActiveController();
                         if (ctrl) {
@@ -495,6 +512,7 @@ const Live2DViewer = forwardRef<Live2DViewerHandle, Live2DViewerProps>(
                     syncTickerState();
 
                 } catch (err) {
+                    if (!cancelled) onModelError?.();
                     console.error("[Live2DViewer] Failed to load model:", err);
                 }
             };
@@ -528,7 +546,7 @@ const Live2DViewer = forwardRef<Live2DViewerHandle, Live2DViewerProps>(
                 }
                 appRef.current = null;
             };
-        }, [modelUrl, modelPath, usesPackageProfile, backgroundAlpha, handlePointerMove, onHitAreaTap, getActiveController]);
+        }, [modelUrl, modelPath, previewOnly, onModelError, usesPackageProfile, backgroundAlpha, handlePointerMove, onHitAreaTap, getActiveController]);
 
         useEffect(() => {
             if (!fixedSize) return;

@@ -126,6 +126,26 @@ describe("McpTab refresh", () => {
         await act(async () => button!.click());
     }
 
+    it("filters by source and tool name without changing permissions", async () => {
+        tools = [...initialTools, { ...initialTools[0], id: "builtin__get_time", name: "get_time", source: "builtin", server_name: undefined }];
+        await act(async () => root.render(<McpTab />));
+        expect(container.textContent).toContain("MCP · fixture");
+        const select = (source: string) => act(() => container.querySelector<HTMLButtonElement>(`[data-tool-source="${source}"]`)!.click());
+        select("builtin");
+        expect(container.querySelector('[aria-label="builtin__get_time"]')).toBeTruthy();
+        expect(container.querySelector('[aria-label="mcp__fixture__lookup"]')).toBeNull();
+        select("mcp");
+        const search = container.querySelector('input[type="search"]')!;
+        act(() => {
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search, "lookup");
+            search.dispatchEvent(new Event("input", { bubbles: true }));
+        });
+        expect(container.querySelector('[aria-label="mcp__fixture__lookup"]')).toBeTruthy();
+        expect(container.querySelector('[aria-label="mcp__fixture__search"]')).toBeNull();
+        expect(container.querySelector("details[open]")).toBeNull();
+        expect(invoke.mock.calls.some(([cmd]) => cmd === "save_tool_settings")).toBe(false);
+    });
+
     it("updates the server count and tool list and announces a refresh failure", async () => {
         await act(async () => root.render(<McpTab />));
         expect(container.textContent).toContain("2 tools");

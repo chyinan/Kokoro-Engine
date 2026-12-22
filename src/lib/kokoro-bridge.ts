@@ -134,6 +134,11 @@ export async function clearHistory(): Promise<void> {
 
 export async function setMemoryEnabled(enabled: boolean): Promise<void> {
     await withKokoroError(commands.setMemoryEnabled(enabled));
+    window.dispatchEvent(new Event("kokoro:calendar-changed"));
+}
+
+export async function setTodayAnniversaries(characterId: string, day: string, titles: string[]) {
+    await withKokoroError(commands.setTodayAnniversaries(characterId, day, titles));
 }
 
 export async function getMemoryEnabled(): Promise<boolean> {
@@ -519,6 +524,7 @@ export async function listMods(): Promise<ModManifest[]> {
 
 export async function loadMod(modId: string): Promise<void> {
     await withKokoroError(commands.loadMod(modId));
+    window.dispatchEvent(new Event("kokoro:mod-state-changed"));
 }
 
 export async function installMod(filePath: string): Promise<ModManifest> {
@@ -531,6 +537,7 @@ export async function installModFromUrl(url: string, confirmUntrustedCode: boole
 
 export async function removeMod(modId: string): Promise<void> {
     await withKokoroError(commands.removeMod(modId));
+    window.dispatchEvent(new Event("kokoro:mod-state-changed"));
 }
 
 export type RegistryModInstallRequest = {
@@ -597,8 +604,22 @@ function isJsonValue(value: unknown): value is JsonValue {
     return isRecord(value) && Object.values(value).every(isJsonValue);
 }
 
+export function companionAction(modId: string, input = ""): Promise<string> {
+    return withKokoroError(commands.companionAction(modId, input));
+}
+
+export function activeModIds(): Promise<string[]> {
+    return withKokoroError(commands.activeModIds());
+}
+
+export async function disableMod(id: string): Promise<void> {
+    await withKokoroError(commands.disableMod(id));
+    window.dispatchEvent(new Event("kokoro:mod-state-changed"));
+}
+
 export async function unloadMod(): Promise<void> {
     await withKokoroError(commands.unloadMod());
+    window.dispatchEvent(new Event("kokoro:mod-state-changed"));
 }
 
 export async function onModUnload(callback: () => void): Promise<UnlistenFn> {
@@ -661,6 +682,10 @@ export async function renameLive2dModel(modelPath: string, newName: string): Pro
 
 export async function getLive2dModelProfile(modelPath: string): Promise<Live2dModelProfile> {
     return withKokoroError(commands.getLive2dModelProfile(modelPath));
+}
+
+export async function suggestLive2dCues(modelPath: string, language: string): Promise<Live2dModelProfile["cue_map"]> {
+    return withKokoroError(commands.suggestLive2dCues(modelPath, language));
 }
 
 export async function saveLive2dModelProfile(profile: Live2dModelProfile): Promise<Live2dModelProfile> {
@@ -909,10 +934,12 @@ export async function listMemories(characterId: string, limit = 50, offset = 0):
 
 export async function updateMemory(characterId: string, id: number, content: string, importance: number): Promise<void> {
     await withKokoroError(commands.updateMemory({ character_id: characterId, id, content, importance }));
+    window.dispatchEvent(new Event("kokoro:calendar-changed"));
 }
 
 export async function deleteMemory(characterId: string, id: number): Promise<void> {
     await withKokoroError(commands.deleteMemory({ character_id: characterId, id }));
+    window.dispatchEvent(new Event("kokoro:calendar-changed"));
 }
 
 export async function updateMemoryTier(characterId: string, id: number, tier: string): Promise<void> {
@@ -1398,6 +1425,8 @@ export async function updateCharacter(record: Parameters<typeof commands.updateC
 
 export async function deleteCharacter(id: string): Promise<void> {
     await withKokoroError(commands.deleteCharacter(id));
+    localStorage.removeItem("kokoro.companions." + id);
+    localStorage.removeItem("kokoro.anniversaries." + id);
 }
 
 export async function duplicateCharacter(request: Readonly<DuplicateCharacterRequest>): Promise<void> {

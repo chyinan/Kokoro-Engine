@@ -24,7 +24,8 @@ describe("settings groups", () => {
     expect(getSettingsGroupForTab("backup")).toBe("application");
     expect(relatedSettingsTabs("pet")).toEqual(["bg", "pet"]);
     expect(relatedSettingsTabs("vision")).toEqual(["vision", "imagegen"]);
-    expect(relatedSettingsTabs("mods")).toEqual(["mcp", "mods"]);
+    expect(relatedSettingsTabs("mods")).toEqual(["mods", "mcp"]);
+    expect(relatedSettingsTabs("mcp")).toEqual(["mods", "mcp"]);
     const allTabs = getSettingsTabIds();
     const groupedTabs = Object.values(SETTINGS_GROUPS).flatMap(group => group.tabs);
     expect(groupedTabs).toHaveLength(allTabs.length);

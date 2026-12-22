@@ -116,9 +116,42 @@ describe("OnboardingOverlay workflow", () => {
     const onLanguageSelect = vi.fn();
     const { container, unmount } = renderOverlay({ onLanguageSelect });
 
-    click(container, '[data-onboarding-language="en"]');
+    click(container, '[data-intro="local"]');
 
     expect(onLanguageSelect).toHaveBeenCalledWith("en");
+    unmount();
+  });
+
+  test("keeps the scripted greeting separate from provider setup and persisted chat", () => {
+    const onChatSubmit = vi.fn();
+    const onFirstReplySucceeded = vi.fn();
+    const onLanguageSelect = vi.fn();
+    const onProviderChange = vi.fn();
+    const { container, unmount } = renderOverlay({ onChatSubmit, onFirstReplySucceeded, onLanguageSelect, onProviderChange });
+    click(container, '[data-intro="demo"]');
+    expect(container.textContent).toContain("onboarding.intro.scripted");
+    click(container, '[data-intro="hello"]');
+    expect(container.textContent).toContain("onboarding.intro.reply");
+    click(container, '[data-intro="ask"]');
+    expect(container.textContent).toContain("onboarding.intro.answer");
+    expect(onChatSubmit).not.toHaveBeenCalled();
+    expect(onFirstReplySucceeded).not.toHaveBeenCalled();
+    expect(onProviderChange).not.toHaveBeenCalled();
+    expect(onLanguageSelect).not.toHaveBeenCalled();
+    click(container, '[data-intro="cloud"]');
+    expect(onProviderChange).toHaveBeenCalledWith(expect.objectContaining({ providerType: "openai", apiKey: null }));
+    unmount();
+  });
+
+  test("skips the optional message without sending or claiming a reply", () => {
+    const onSkipChat = vi.fn();
+    const onChatSubmit = vi.fn();
+    const onFirstReplySucceeded = vi.fn();
+    const { container, unmount } = renderOverlay({ draft: createDraft("chat"), onSkipChat, onChatSubmit, onFirstReplySucceeded });
+    click(container, '[data-onboarding-action="skip-chat"]');
+    expect(onSkipChat).toHaveBeenCalledOnce();
+    expect(onChatSubmit).not.toHaveBeenCalled();
+    expect(onFirstReplySucceeded).not.toHaveBeenCalled();
     unmount();
   });
 
@@ -223,7 +256,8 @@ describe("OnboardingOverlay workflow", () => {
     await act(async () => click(container, '[data-onboarding-action="retry-provider"]'));
     expect(onDiscoverModels).toHaveBeenCalledTimes(2);
     expect(onProviderSave).not.toHaveBeenCalled();
-    expect(container.querySelector('option[value="qwen2.5"]')).not.toBeNull();
+    click(container, "#onboarding-provider-model");
+    expect(document.querySelector('[role="listbox"]')?.textContent).toContain("qwen2.5");
     expect(container.querySelector('[role="alert"]')).toBeNull();
     await act(async () => click(container, '[data-onboarding-action="save-provider"]'));
     expect(onProviderSave).toHaveBeenCalledOnce();
@@ -244,8 +278,10 @@ describe("OnboardingOverlay workflow", () => {
     rerender({ providerSetup: { ...providerSetup, endpoint: "http://localhost:11435" } });
     await act(async () => click(container, discover));
     await act(async () => finish());
-    expect(container.querySelector('option[value="current"]')).not.toBeNull();
-    expect(container.querySelector('option[value="stale"]')).toBeNull();
+    click(container, "#onboarding-provider-model");
+    const list = document.querySelector('[role="listbox"]');
+    expect(list?.textContent).toContain("current");
+    expect(list?.textContent).not.toContain("stale");
     expect(container.querySelector('[role="alert"]')).toBeNull();
     unmount();
   });

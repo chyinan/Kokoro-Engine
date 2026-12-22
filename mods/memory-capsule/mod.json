@@ -1,0 +1,36 @@
+{
+  "id": "memory-capsule",
+  "name": "记忆胶囊",
+  "description": "给未来的自己留一段话，到约定的日期再开启。",
+  "version": "1.0.2",
+  "engine_version": ">=0.4.6, <0.6.0",
+  "layout": "companion.json",
+  "scripts": [],
+  "permissions": [],
+  "locales": {
+    "zh": {
+      "name": "记忆胶囊",
+      "description": "给未来的自己留一段话，到约定的日期再开启。"
+    },
+    "zh-TW": {
+      "name": "記憶膠囊",
+      "description": "給未來的自己留一段話，到約定的日子再開啟。"
+    },
+    "en": {
+      "name": "Time capsule",
+      "description": "Leave a message for your future self and open it on the date you choose."
+    },
+    "ja": {
+      "name": "タイムカプセル",
+      "description": "未来の自分にメッセージを残し、指定した日に開きます。"
+    },
+    "ko": {
+      "name": "기억 캡슐",
+      "description": "미래의 나에게 메시지를 남기고 정해진 날에 열어 보세요."
+    },
+    "ru": {
+      "name": "Капсула времени",
+      "description": "Напишите послание себе в будущее и откройте его в выбранную дату."
+    }
+  }
+}

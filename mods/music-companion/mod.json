@@ -1,0 +1,36 @@
+{
+  "id": "music-companion",
+  "name": "音乐陪听",
+  "description": "读取当前曲名和歌手，邀请角色聊聊这首歌。",
+  "version": "1.0.2",
+  "engine_version": ">=0.4.6, <0.6.0",
+  "layout": "companion.json",
+  "scripts": [],
+  "permissions": [],
+  "locales": {
+    "zh": {
+      "name": "音乐陪听",
+      "description": "读取当前曲名和歌手，邀请角色聊聊这首歌。"
+    },
+    "zh-TW": {
+      "name": "音樂陪聽",
+      "description": "讀取正在播放的曲名和歌手，邀請角色聊聊這首歌。"
+    },
+    "en": {
+      "name": "Listen together",
+      "description": "See the current track and artist, then ask your companion about the song."
+    },
+    "ja": {
+      "name": "一緒に聴く",
+      "description": "再生中の曲名とアーティストを取得し、その曲について一緒に話します。"
+    },
+    "ko": {
+      "name": "함께 듣기",
+      "description": "재생 중인 곡명과 가수를 확인하고 캐릭터와 음악 이야기를 나눠요."
+    },
+    "ru": {
+      "name": "Слушаем вместе",
+      "description": "Узнайте название и исполнителя текущего трека и обсудите его с персонажем."
+    }
+  }
+}

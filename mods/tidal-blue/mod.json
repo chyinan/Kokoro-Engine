@@ -1,0 +1,36 @@
+{
+  "id": "tidal-blue",
+  "name": "潮汐蓝",
+  "version": "1.0.2",
+  "description": "深海蓝底色与清透的冰蓝色按钮。",
+  "engine_version": ">=0.4.6, <0.6.0",
+  "theme": "theme.json",
+  "permissions": [],
+  "scripts": [],
+  "locales": {
+    "zh": {
+      "name": "潮汐蓝",
+      "description": "深海蓝底色与清透的冰蓝色按钮。"
+    },
+    "zh-TW": {
+      "name": "潮汐藍",
+      "description": "深海藍底色與淺藍色按鈕。"
+    },
+    "en": {
+      "name": "Tidal Blue",
+      "description": "Deep blue panels with light blue buttons."
+    },
+    "ja": {
+      "name": "潮騒ブルー",
+      "description": "深い海の青と明るい水色のボタン。"
+    },
+    "ko": {
+      "name": "바다빛 블루",
+      "description": "깊은 바다색 배경과 하늘색 버튼을 조합했어요."
+    },
+    "ru": {
+      "name": "Морской прилив",
+      "description": "Глубокий синий фон и голубые кнопки."
+    }
+  }
+}

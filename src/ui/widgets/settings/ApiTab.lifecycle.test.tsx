@@ -326,3 +326,26 @@ it("preserves a saved rolling window until explicitly switched", async () => {
   expect(write).toHaveBeenLastCalledWith({ strategy: "summary", max_message_chars: 3000 });
   expect(container.textContent).not.toContain("settings.api.context.legacy_enable_summary");
 });
+
+it.each([
+  ["xAI (Grok)", "https://api.x.ai/v1"],
+  ["Google Gemini", "https://generativelanguage.googleapis.com/v1beta/openai"],
+  ["Qwen · CN", "https://dashscope.aliyuncs.com/compatible-mode/v1"],
+  ["Qwen · Global", "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"],
+  ["SiliconFlow · CN", "https://api.siliconflow.cn/v1"],
+  ["SiliconFlow · Global", "https://api.siliconflow.com/v1"],
+  ["Kimi · CN", "https://api.moonshot.cn/v1"],
+  ["Kimi · Global", "https://api.moonshot.ai/v1"],
+  ["Anthropic (Claude)", "https://api.anthropic.com/v1"],
+])("adds %s without copying keys or a model from the selected account", async (label, url) => {
+  const original = { ...createProvider("openai", []), api_key: "previous-key" };
+  const { onConfigChange } = await render({ active_provider: original.id, providers: [original] });
+  await click(label);
+  const draft = onConfigChange.mock.lastCall?.[0];
+  const added = draft.providers[1];
+  expect(added.base_url).toBe(url);
+  expect(added.api_key).toBeUndefined();
+  expect(added.model).toBeUndefined();
+  expect(added.api_key_env).toBe(label.startsWith("Anthropic") ? "ANTHROPIC_API_KEY" : undefined);
+  expect(added.provider_type).toBe(label.startsWith("Anthropic") ? "anthropic" : "openai");
+});

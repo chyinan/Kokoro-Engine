@@ -1055,6 +1055,28 @@ async fn consumed_or_deleted_greetings_are_not_staged() {
 }
 
 #[tokio::test]
+async fn legacy_greeting_survives_missing_consumption_marker() {
+    let pool = pool().await;
+    insert_character(&pool, "next", "Hello once", json!({})).await;
+    sqlx::query("INSERT INTO conversations (id, character_id, title, created_at, updated_at) VALUES ('chat', 'next', 'Chat', '1', '1')")
+        .execute(&pool).await.unwrap();
+    let insert = "INSERT INTO conversation_messages (conversation_id, role, content, created_at) VALUES ('chat', 'assistant', 'Hello once', '1')";
+    sqlx::query(insert).execute(&pool).await.unwrap();
+    let token = ActivationCoordinator::default()
+        .prepare(&pool, "next", &config(vec![], None), &[], &TestBackend::default())
+        .await
+        .unwrap();
+    assert_eq!(token.greeting_action, GreetingAction::ConsumeWithoutEmit);
+
+    let tracked = sqlx::query(insert).execute(&pool).await.unwrap().last_insert_rowid();
+    sqlx::query("UPDATE characters SET greeting_message_id = ? WHERE id = 'next'")
+        .bind(tracked).execute(&pool).await.unwrap();
+    let ids: Vec<i64> = sqlx::query_scalar(crate::chat::persistence::CONVERSATION_HISTORY)
+        .bind("chat").fetch_all(&pool).await.unwrap();
+    assert_eq!(ids, vec![tracked]);
+}
+
+#[tokio::test]
 async fn greeting_is_committed_exactly_once_to_the_owned_conversation() {
     let pool = pool().await;
     insert_character(&pool, "next", "Hello once", json!({})).await;

@@ -1,3 +1,4 @@
+import { endpointRegion } from "@/features/onboarding/provider-setup-core";
 // pattern: Imperative Shell
 import { useEffect, useRef, useState } from "react";
 import { connectionHint, uniqueModels, validEndpoint } from "@/features/onboarding/connection-feedback";
@@ -163,6 +164,7 @@ export function LlmProviderEditor({ activeProvider, onChange: updateActiveProvid
   const showApiKey = activeProvider.provider_type === "openai" || isOpenAIResponses || isAnthropic;
   const configuredContextLength = getProviderExtraNumber(activeProvider, LLAMA_CPP_CONTEXT_LENGTH_KEY);
   const detectedCurrentModel = getProviderExtraString(activeProvider, LLAMA_CPP_CURRENT_MODEL_KEY);
+  const region = endpointRegion(activeProvider.base_url);
   const modelFetchDisabled = isLoadingModels || (showApiKey && !activeProvider.api_key);
 
   return (
@@ -235,6 +237,7 @@ export function LlmProviderEditor({ activeProvider, onChange: updateActiveProvid
           }
           className={clsx(inputClasses, "font-mono")}
         />
+        {region && <p className="mt-1.5 text-xs text-[var(--color-text-secondary)]">{t("connectionHelp." + region)}</p>}
       </div>}
 
       {/* Model */}
@@ -259,19 +262,9 @@ export function LlmProviderEditor({ activeProvider, onChange: updateActiveProvid
             type="text"
             value={activeProvider.model || ""}
             onChange={(e) => updateActiveProvider({ model: e.target.value })}
-            placeholder={
-              isOllama
-                ? "llama3"
-                : isLlamaCpp
-                  ? "Qwen2.5-7B-Instruct"
-                  : isAnthropic
-                    ? "claude-sonnet-4-20250514"
-                    : isOpenAIResponses
-                      ? "gpt-4o"
-                      : isCodexRuntime
-                        ? t("settings.api.codex_runtime.model_placeholder", { defaultValue: "Use Codex configuration" })
-                      : "gpt-4"
-            }
+            placeholder={isCodexRuntime
+              ? t("settings.api.codex_runtime.model_placeholder", { defaultValue: "Use Codex configuration" })
+              : t("connectionHelp.pick")}
             list="model-list"
             className={clsx(inputClasses, "font-mono")}
           />

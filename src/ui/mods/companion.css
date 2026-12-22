@@ -1,0 +1,53 @@
+.companion-panel, .companion-notice {
+  background: var(--color-bg-primary);
+  color: var(--color-text-primary);
+  border: 1px solid var(--color-border-accent);
+  border-radius: 18px;
+  box-shadow: 0 12px 40px #0005;
+  font-size: 14px;
+}
+.companion-panel {
+  margin: auto;
+  width: min(480px, 92vw);
+  max-height: 78vh;
+  padding: 22px;
+  overflow-y: auto;
+}
+.companion-panel::backdrop { background: #04061999; }
+.companion-panel[open], .companion-panel form { display: grid; gap: 14px; }
+.companion-panel header, .companion-panel article, .companion-panel label, .companion-notice {
+  display: flex; gap: 12px; align-items: center; justify-content: space-between;
+}
+.companion-panel h2 { font-size: 18px; font-weight: 600; }
+.companion-panel input, .companion-panel button:not([role]), .companion-reading, .companion-panel output {
+  padding: 10px 12px; border-radius: 10px; background: #ffffff09; border: 1px solid var(--color-border);
+}
+.companion-panel input { min-width: 0; color-scheme: dark; }
+.companion-panel small { color: var(--color-text-secondary); }
+.companion-panel article { padding-block: 10px; border-top: 1px solid var(--color-border); }
+.companion-panel article div { flex: 1; white-space: pre-wrap; overflow-wrap: anywhere; }
+.companion-panel button:hover, .companion-panel button[aria-pressed=true], .companion-panel a, .companion-panel output {
+  color: var(--color-accent); border-color: var(--color-border-accent);
+}
+.companion-panel progress { width: 100%; accent-color: var(--color-accent); }
+.companion-panel [role=alert] { color: #ffaba4; }
+.companion-notice { position: fixed; top: 125px; right: 22px; z-index: 90; padding: 14px; max-width: min(340px, 85vw); }
+.companion-notice button { text-align: left; overflow-wrap: anywhere; }
+.companion-notice span { display: block; max-height: 8em; overflow: auto; }
+.companion-panel input:focus-visible { outline: 1px solid var(--color-accent); }
+.companion-panel button:disabled { opacity: .5; }
+.companion-panel button, .companion-notice button { cursor: pointer; }
+.companion-panel form button, .companion-panel > button { background: var(--color-accent-subtle); color: var(--color-accent); }
+.companion-panel article p { white-space: pre-wrap; line-height: 1.65; }
+.companion-panel small { font-size: 12px; line-height: 1.6; }
+.companion-panel output { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+
+.companion-automatic {
+  --settings-accent: color-mix(in srgb, var(--color-accent) 74%, white);
+  cursor: pointer;
+  padding-block: 4px;
+}
+.companion-automatic .settings-switch:focus-visible {
+  outline: 2px solid var(--settings-accent);
+  outline-offset: 3px;
+}

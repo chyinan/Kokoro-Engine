@@ -107,6 +107,7 @@ fn checksum(bytes: &[u8]) -> String {
 
 fn registry_entry(bytes: &[u8], engine_version: &str) -> RegistryEntry {
     RegistryEntry {
+        locales: Default::default(),
         content_type: "character".to_string(),
         id: "remote-character".to_string(),
         name: "Remote Character".to_string(),
@@ -263,14 +264,14 @@ fn custom_registry_and_url_installs_cannot_claim_official() {
     );
     assert_eq!(
         install_trust(
-            "https://raw.githubusercontent.com/chyinan/Kokoro-Engine/main/registry/v1/index.json",
+            "https://raw.githubusercontent.com/chyinan/Kokoro-Registry/main/registry/v1/index.json",
             false
         ),
         InstallTrust::Community
     );
     assert_eq!(
         install_trust(
-            "https://raw.githubusercontent.com/chyinan/Kokoro-Engine/main/registry/v1/index.json",
+            "https://raw.githubusercontent.com/chyinan/Kokoro-Registry/main/registry/v1/index.json",
             true
         ),
         InstallTrust::Official
@@ -284,7 +285,7 @@ fn official_install_trust_requires_canonical_source_and_entry_identity() {
     entry.trust = "official".to_string();
     entry.trust_source = OFFICIAL_REGISTRY_URL.to_string();
     entry.download_url =
-        "https://raw.githubusercontent.com/chyinan/Kokoro-Engine/main/registry/packages/remote-character-1.0.0.zip".to_string();
+        "https://github.com/chyinan/Kokoro-Registry/releases/download/packages/remote-character-1.0.0.zip".to_string();
 
     assert_eq!(
         trust_for_registry_entry(OFFICIAL_REGISTRY_URL, &entry),
@@ -300,7 +301,7 @@ fn official_install_trust_requires_canonical_source_and_entry_identity() {
 
     assert_eq!(
         trust_for_registry_entry(
-            "https://raw.githubusercontent.com/chyinan/Kokoro-Engine/main/registry/v1/index.json?redirect=evil",
+            "https://raw.githubusercontent.com/chyinan/Kokoro-Registry/main/registry/v1/index.json?redirect=evil",
             &entry,
         ),
         InstallTrust::Community,
@@ -363,7 +364,7 @@ fn official_trust_requires_the_canonical_package_origin_and_exact_path() {
     );
 
     entry.download_url =
-        "https://raw.githubusercontent.com/chyinan/Kokoro-Engine/main/registry/packages/remote-character-1.0.0.zip?redirect=evil".to_string();
+        "https://github.com/chyinan/Kokoro-Registry/releases/download/packages/remote-character-1.0.0.zip?redirect=evil".to_string();
     assert_eq!(
         trust_for_registry_entry(OFFICIAL_REGISTRY_URL, &entry),
         InstallTrust::Community
@@ -502,4 +503,41 @@ fn active_package_removal_keeps_the_active_instance_and_uses_presentation_fallba
     );
     assert_eq!(removal_activation_target(Some("instance-1"), false), None);
     assert_eq!(removal_activation_target(None, true), None);
+}
+
+#[test]
+fn only_official_release_archives_can_follow_one_github_asset_redirect() {
+    use super::registry::release_redirect;
+    let url = |s: &str| reqwest::Url::parse(s).unwrap();
+    let source = url(&format!("{}/mio-1.0.0.zip", crate::registry::manifest::OFFICIAL_PACKAGE_BASE_URL));
+    let cdn = url("https://release-assets.githubusercontent.com/blob?sig=example");
+    assert!(release_redirect(std::slice::from_ref(&source), &cdn));
+    assert!(!release_redirect(&[url(OFFICIAL_REGISTRY_URL)], &cdn));
+    assert!(!release_redirect(&[url("https://example.org/mio.zip")], &cdn));
+    assert!(!release_redirect(&[source.clone(), cdn.clone()], &cdn));
+    for destination in ["http://release-assets.githubusercontent.com/blob",
+        "https://release-assets.githubusercontent.com.example.org/blob",
+        "https://user@release-assets.githubusercontent.com/blob"] {
+        assert!(!release_redirect(std::slice::from_ref(&source), &url(destination)));
+    }
+}
+
+#[tokio::test]
+#[ignore = "Live check against the published GitHub market"]
+async fn published_market_installs_in_a_clean_directory() {
+    let index = super::registry::fetch_index(OFFICIAL_REGISTRY_URL).await.unwrap();
+    assert!(!index.entries.is_empty());
+    let dir = tempfile::tempdir().unwrap();
+    let version = Version::parse(env!("CARGO_PKG_VERSION")).unwrap();
+    for entry in index.entries {
+        assert_eq!(trust_for_registry_entry(OFFICIAL_REGISTRY_URL, &entry), InstallTrust::Official);
+        let bytes = super::registry::fetch_bytes(&entry.download_url).await.unwrap();
+        if entry.content_type == "character" {
+            verify_registry_entry_archive(&bytes, &entry, &version).unwrap();
+        } else {
+            super::mods::install_registry_mod_archive(&bytes, &entry, dir.path(), &version, true).unwrap();
+            super::mods::remove_installed_mod(dir.path(), &entry.id).unwrap();
+        }
+        println!("Verified {}", entry.id);
+    }
 }

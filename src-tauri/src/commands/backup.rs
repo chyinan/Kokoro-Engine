@@ -4950,6 +4950,7 @@ mod tests {
             generated_at: None,
             entries: vec![
                 RegistryEntry {
+                    locales: Default::default(),
                     content_type: "character".to_string(),
                     id: "kokoro".to_string(),
                     name: "Kokoro".to_string(),
@@ -4973,6 +4974,7 @@ mod tests {
                     },
                 },
                 RegistryEntry {
+                    locales: Default::default(),
                     content_type: "character".to_string(),
                     id: "kokoro".to_string(),
                     name: "Kokoro".to_string(),

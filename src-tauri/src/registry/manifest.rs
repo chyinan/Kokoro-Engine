@@ -8,14 +8,14 @@ use thiserror::Error;
 pub const REGISTRY_SCHEMA_VERSION: u32 = 1;
 pub const REGISTRY_VERSION: u32 = 1;
 pub const OFFICIAL_REGISTRY_URL: &str =
-    "https://raw.githubusercontent.com/chyinan/Kokoro-Engine/main/registry/v1/index.json";
+    "https://raw.githubusercontent.com/chyinan/Kokoro-Registry/main/registry/v1/index.json";
 pub const OFFICIAL_PACKAGE_BASE_URL: &str =
-    "https://raw.githubusercontent.com/chyinan/Kokoro-Engine/main/registry/packages";
-pub const OFFICIAL_REGISTRY_IDENTITY: &str = "github.com/chyinan/Kokoro-Engine/registry-v1";
+    "https://github.com/chyinan/Kokoro-Registry/releases/download/packages";
+pub const OFFICIAL_REGISTRY_IDENTITY: &str = "github.com/chyinan/Kokoro-Registry/registry-v1";
 /// URI sentinel for entries fetched from the canonical endpoint whose
 /// self-asserted trust metadata was incomplete or inconsistent.
 pub const OFFICIAL_REGISTRY_METADATA_UNVERIFIED_SOURCE: &str =
-    "https://raw.githubusercontent.com/chyinan/Kokoro-Engine/main/registry/v1/index.json#metadata-unverified";
+    "https://raw.githubusercontent.com/chyinan/Kokoro-Registry/main/registry/v1/index.json#metadata-unverified";
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum RegistryManifestError {
@@ -33,6 +33,8 @@ pub enum RegistryManifestError {
     MissingField(&'static str),
     #[error("invalid registry content type `{0}`")]
     InvalidContentType(String),
+    #[error("invalid content translations")]
+    InvalidLocales,
     #[error("invalid registry id `{0}`")]
     InvalidId(String),
     #[error("invalid semantic version `{value}`: {reason}")]
@@ -78,6 +80,8 @@ pub struct RegistryEntry {
     pub version: String,
     pub author: String,
     pub description: String,
+    #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
+    pub locales: std::collections::HashMap<String, ContentLocale>,
     #[serde(default)]
     pub preview: Vec<String>,
     pub engine_version: String,
@@ -143,6 +147,9 @@ impl RegistryIndex {
 
 impl RegistryEntry {
     pub fn validate(&self) -> Result<(), RegistryManifestError> {
+        if !valid_locales(&self.locales, self.content_type == "character") {
+            return Err(RegistryManifestError::InvalidLocales);
+        }
         for (field, value) in [
             ("content_type", self.content_type.as_str()),
             ("id", self.id.as_str()),
@@ -377,6 +384,7 @@ mod tests {
 
     fn valid_entry() -> RegistryEntry {
         RegistryEntry {
+            locales: Default::default(),
             content_type: "character".to_string(),
             id: "kokoro".to_string(),
             name: "Kokoro".to_string(),
@@ -579,4 +587,33 @@ mod tests {
             Err(RegistryManifestError::InvalidRecommendation(_))
         ));
     }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, specta::Type)]
+#[serde(deny_unknown_fields)]
+pub struct ContentLocale {
+    pub name: String,
+    pub description: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub greeting: Option<String>,
+}
+
+pub(crate) fn valid_locales(
+    locales: &std::collections::HashMap<String, ContentLocale>,
+    character: bool,
+) -> bool {
+    locales.len() <= 64
+        && locales.iter().all(|(tag, copy)| {
+            (2..=35).contains(&tag.len())
+                && tag
+                    .split('-')
+                    .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric()))
+                && copy.greeting.as_ref().is_none_or(|text| {
+                    character && !text.trim().is_empty() && text.chars().count() <= 4096
+                })
+                && !copy.name.trim().is_empty()
+                && copy.name.chars().count() <= 128
+                && !copy.description.trim().is_empty()
+                && copy.description.chars().count() <= 4096
+        })
 }

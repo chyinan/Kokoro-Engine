@@ -1,0 +1,36 @@
+{
+  "id": "water-reminders",
+  "name": "喝水提醒",
+  "description": "按间隔提醒喝水，记录当天喝水次数。",
+  "version": "1.0.2",
+  "engine_version": ">=0.4.6, <0.6.0",
+  "layout": "companion.json",
+  "scripts": [],
+  "permissions": [],
+  "locales": {
+    "zh": {
+      "name": "喝水提醒",
+      "description": "按间隔提醒喝水，记录当天喝水次数。"
+    },
+    "zh-TW": {
+      "name": "喝水提醒",
+      "description": "定時提醒喝水，記錄今天喝了幾杯。"
+    },
+    "en": {
+      "name": "Water breaks",
+      "description": "Schedule water breaks and count the glasses you drink today."
+    },
+    "ja": {
+      "name": "水分補給",
+      "description": "水分補給を定期的に知らせ、今日飲んだ杯数を記録します。"
+    },
+    "ko": {
+      "name": "물 마시기",
+      "description": "물 마실 시간을 알려 주고 오늘 마신 잔 수를 기록해요."
+    },
+    "ru": {
+      "name": "Пить воду",
+      "description": "Получайте напоминания и отмечайте, сколько стаканов воды выпили сегодня."
+    }
+  }
+}

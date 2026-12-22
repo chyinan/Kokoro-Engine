@@ -3,8 +3,8 @@
 import type { RegistryEntry } from "@/lib/kokoro-bridge";
 
 export const CONTENT_LIBRARY_OFFICIAL_REGISTRY =
-  "https://raw.githubusercontent.com/chyinan/Kokoro-Engine/main/registry/v1/index.json";
-export const CONTENT_LIBRARY_OFFICIAL_IDENTITY = "github.com/chyinan/Kokoro-Engine/registry-v1";
+  "https://raw.githubusercontent.com/chyinan/Kokoro-Registry/main/registry/v1/index.json";
+export const CONTENT_LIBRARY_OFFICIAL_IDENTITY = "github.com/chyinan/Kokoro-Registry/registry-v1";
 
 export type ContentLibraryTab = "character" | "mod";
 export type ContentLibraryEntry = RegistryEntry & { content_type: ContentLibraryTab };
@@ -303,4 +303,33 @@ export function getActionableContentError(error: unknown): ContentActionableErro
     messageKey: "contentLibrary.errors.generic",
     action: "retry",
   };
+}
+
+const modSections = {
+  companion: ["joint-diary", "companion-letters", "memory-capsule", "daily-greetings", "music-companion", "daily-fortune"],
+  planning: ["focus-timer", "todo-list", "smart-reminders", "water-reminders"],
+  utilities: ["weather-assistant", "system-monitor"],
+  themes: ["pine-study", "amber-break", "lunar-desk", "rose-mist", "tidal-blue"],
+};
+
+export type ModFilter = "all" | "extensions" | "themes";
+type ModSection = keyof typeof modSections;
+
+export function groupMods<T extends { id: string; name: string; theme?: string | null }>(
+  items: readonly T[], filter: ModFilter,
+) {
+  const sections = Object.keys(modSections) as ModSection[];
+  const buckets = new Map(sections.map(section => [section, [] as T[]]));
+  for (const item of items) {
+    const section = item.theme ? "themes" : sections.find(key => modSections[key].includes(item.id))
+      ?? (/(^|-)theme(-|$)/.test(item.id) ? "themes" : "utilities");
+    if (filter !== "all" && (filter === "themes") !== (section === "themes")) continue;
+    buckets.get(section)!.push(item);
+  }
+  return [...buckets].filter(([, entries]) => entries.length).map(([section, entries]) => {
+    const order = modSections[section];
+    const rank = (id: string) => order.includes(id) ? order.indexOf(id) : order.length;
+    entries.sort((a, b) => rank(a.id) - rank(b.id) || a.name.localeCompare(b.name));
+    return { section, entries };
+  });
 }

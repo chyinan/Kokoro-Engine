@@ -1,3 +1,4 @@
+import { characterAvatarPath } from "./character-avatar-url";
 import { SettingsSwitchRow } from "@/ui/widgets/settings/SettingsSwitch";
 // pattern: Imperative Shell
 /**
@@ -765,7 +766,7 @@ const CharacterManager = forwardRef<CharacterManagerRef, CharacterManagerProps>(
                                 className="w-full flex items-center gap-3 px-4 py-2.5 text-left text-[var(--color-text-secondary)] hover:bg-white/5 transition-colors"
                             >
                                 <AvatarPreview
-                                    path={char.avatar_path ?? null}
+                                    path={characterAvatarPath(char)}
                                     resolveAvatarUrl={resolveAvatarUrl}
                                     version={char.updated_at}
                                     alt={drafts.get(char.id)?.name ?? char.name}
@@ -815,7 +816,7 @@ const CharacterManager = forwardRef<CharacterManagerRef, CharacterManagerProps>(
                             </label>
                             <div className="flex items-center gap-3 rounded-md border border-[var(--color-border)] bg-black/20 p-3">
                                 <AvatarPreview
-                                    path={editChar.avatar_path ?? null}
+                                    path={characterAvatarPath(editChar)}
                                     resolveAvatarUrl={resolveAvatarUrl}
                                     version={editChar.updated_at}
                                     alt={editChar.name}

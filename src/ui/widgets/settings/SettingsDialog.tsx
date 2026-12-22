@@ -13,7 +13,7 @@ import "./settings-dialog.css";
 
 const icons = {
     persona: UserRound, model: Box, tts: AudioLines, stt: Mic, bg: Monitor, imagegen: Sparkles,
-    vision: ScanEye, memory: BrainCircuit, mcp: Blocks, mods: Server, bot: Bot, api: Plug,
+    vision: ScanEye, memory: BrainCircuit, mcp: Server, mods: Blocks, bot: Bot, api: Plug,
     privacy: Shield, jailbreak: Shield, pet: Ghost, backup: DatabaseBackup, about: Info,
 } satisfies Record<SettingsTabId, typeof Box>;
 
@@ -29,7 +29,7 @@ const searchableLabels: Partial<Record<SettingsTabId, string[]>> = {
     api: ["api.api_key", "api.provider_label", "api.endpoint_url"],
     bot: ["sidebar.bot_terms"],
     persona: ["sidebar.profile_terms", "persona.proactive.label", "persona.user_profile.title", "persona.edit.avatar"],
-    model: ["sidebar.model_terms", "model.preview.display", "model.gaze_tracking.label", "model.render_fps.label", "model.preview.library"],
+    model: ["sidebar.model_terms", "model.preview.display", "model.gaze_tracking.label", "model.render_fps.label", "model.preview.library", "model.preview.cueManagement"],
     memory: ["memory.toggle.label", "memory.dream.title", "memory.tabs.timeline"],
     tts: ["sidebar.voice_terms", "tts.active_settings.voice", "tts.active_settings.speed", "tts.active_settings.pitch", "tts.alignment.title"],
     stt: ["stt.voice_input.title", "stt.voice_interrupt.title", "stt.wake_word.title"],
@@ -80,6 +80,7 @@ export function SettingsDialog({
     const matches = (id: SettingsTabId) => {
         if (!term) return id !== "about" && relatedSettingsTabs(id)[0] === id;
         const controls = searchableLabels[id]?.map(key => t(`settings.${key}`)) ?? [];
+        if (id === "mods") controls.push(t("contentLibrary.browse"), t("contentLibrary.installedMods"), t("contentLibrary.mods"));
         return [label(id), heading(id), keywords[id], id, t(`settings.sidebar.${getSettingsGroupForTab(id)}`), ...controls]
             .join(" ").toLowerCase().includes(term);
     };

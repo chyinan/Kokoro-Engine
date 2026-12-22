@@ -1,0 +1,36 @@
+{
+  "id": "companion-letters",
+  "name": "来自TA的信",
+  "description": "挑选一段共同记忆，请角色写信，保存在本地信箱。",
+  "version": "1.0.3",
+  "engine_version": ">=0.4.6, <0.6.0",
+  "layout": "companion.json",
+  "scripts": [],
+  "permissions": [],
+  "locales": {
+    "zh": {
+      "name": "来自TA的信",
+      "description": "挑选一段共同记忆，请角色写信，保存在本地信箱。"
+    },
+    "zh-TW": {
+      "name": "來自TA的信",
+      "description": "選一段共同記憶，請角色寫信，收藏在本機信箱。"
+    },
+    "en": {
+      "name": "A letter from your companion",
+      "description": "Choose a shared memory and save a personal letter from your companion in your local inbox."
+    },
+    "ja": {
+      "name": "あの人からの手紙",
+      "description": "思い出を一つ選び、キャラクターからの手紙を端末の受信箱に保存します。"
+    },
+    "ko": {
+      "name": "그 사람의 편지",
+      "description": "추억을 고르면 캐릭터가 편지를 써서 기기의 편지함에 저장해요."
+    },
+    "ru": {
+      "name": "Письма от персонажа",
+      "description": "Выберите общее воспоминание и сохраните письмо персонажа на устройстве."
+    }
+  }
+}

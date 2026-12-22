@@ -1,3 +1,4 @@
+import { providerErrorText } from "@/features/onboarding/connection-feedback";
 import { useChatView } from "@/ui/hooks/useChatView";
 import { useState, useRef, useEffect, useLayoutEffect, useCallback, type SyntheticEvent } from "react";
 import { motion, AnimatePresence } from "framer-motion";
@@ -48,7 +49,7 @@ function ErrorToast({ message, requestId, onDismiss }: { message: string; reques
         >
             <AlertCircle size={14} strokeWidth={1.5} className="mt-0.5 shrink-0" />
             <span className="min-w-0 flex-1 break-words leading-relaxed [overflow-wrap:anywhere]">
-                {moderationMessage(message, t) ?? message}
+                {moderationMessage(message, t) ?? providerErrorText(message, t)}
             </span>
         </motion.div>
     );

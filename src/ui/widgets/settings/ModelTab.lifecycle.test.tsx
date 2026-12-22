@@ -11,6 +11,7 @@ import * as vrm from "@/lib/vrm";
 import { DEFAULT_VRM_MODEL_ID } from "@/lib/generated/ipc";
 import ModelTab from "./ModelTab";
 import { previewArt } from "@/features/avatar/preview-art";
+import zh from "@/ui/locales/zh.json";
 import type { AvatarDisplayMode } from "@/features/avatar/AvatarStage";
 
 // This fixture exercises the community Live2D library (custom paths, import,
@@ -20,8 +21,15 @@ vi.hoisted(() => Object.defineProperty(window, "__KOKORO_DISTRIBUTION__", {
 }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn(), save: vi.fn() }));
 vi.mock("react-i18next", () => ({ useTranslation: () => ({
-    t: (key: string, args?: { name?: string; error?: string }) => args?.name
-        ? [key, args.name, args.error].filter(Boolean).join(":") : args?.error ? [key, args.error].join(":") : key,
+    i18n: { resolvedLanguage: "zh", language: "zh-CN" },
+    t: (key: string, args?: { name?: string; error?: string; defaultValue?: string }) => {
+        const [, group, value] = /^settings\.model\.mapping\.(gestures|areas)\.(.+)$/.exec(key) ?? [];
+        if (group === "gestures" || group === "areas") {
+            const labels: Record<string, string> = zh.settings.model.mapping[group];
+            return labels[value] ?? args?.defaultValue ?? key;
+        }
+        return args?.name ? [key, args.name, args.error].filter(Boolean).join(":") : args?.error ? [key, args.error].join(":") : key;
+    },
 }) }));
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -163,6 +171,95 @@ it("reports the original model's failed export and confirms a real retry only af
 const edit = "common.actions.edit";
 const save = "settings.model.mapping.actions.save_cue";
 const saveInteraction = "settings.model.mapping.actions.save_interaction";
+const generate = "settings.model.mapping.ai.generate";
+const apply = "settings.model.mapping.ai.apply";
+const suggestedCues = {
+  shy: { expression: null, motion_group: "FlickDown", exclude_from_prompt: false },
+  smile: { expression: "Smile", motion_group: null, exclude_from_prompt: false },
+  wave: { expression: null, motion_group: "Wave", exclude_from_prompt: false },
+};
+const cueProfile = {
+  ...profile(a, true), available_expressions: ["Smile"], available_motion_groups: { Tap: 2, Wave: 1, FlickDown: 1 },
+  semantic_cue_map: { "interaction:tap_face": "alpha" },
+};
+
+it("reviews AI suggestions and adds the selection in one write without replacing manual work", async () => {
+  vi.mocked(bridge.getLive2dModelProfile).mockResolvedValueOnce(cueProfile);
+  const suggest = vi.spyOn(bridge, "suggestLive2dCues").mockResolvedValue(suggestedCues);
+  await render();
+  await typeCue("unfinished");
+  await click(generate);
+  expect(suggest).toHaveBeenCalledExactlyOnceWith(a, "zh");
+  expect(bridge.saveLive2dModelProfile).not.toHaveBeenCalled();
+  const toggles = container.querySelectorAll<HTMLInputElement>('fieldset input[type="checkbox"]');
+  expect(toggles).toHaveLength(3);
+  await act(async () => toggles[2].click());
+  await click(apply);
+  expect(bridge.saveLive2dModelProfile).toHaveBeenCalledExactlyOnceWith({
+    ...cueProfile, cue_map: { ...cueProfile.cue_map, shy: suggestedCues.shy, smile: suggestedCues.smile },
+  });
+  expect(cue()?.value).toBe("unfinished");
+  expect(container.textContent).toContain("settings.model.mapping.ai.success");
+});
+
+it("respects a manual rename and its prompt flag while AI is generating", async () => {
+  vi.mocked(bridge.getLive2dModelProfile).mockResolvedValueOnce(cueProfile);
+  const pending = deferred<typeof suggestedCues>();
+  vi.spyOn(bridge, "suggestLive2dCues").mockReturnValueOnce(pending.promise);
+  await render();
+  await click(generate);
+  await editMappingRow("alpha");
+  await typeCue("Wave");
+  await click(save);
+  await act(async () => pending.resolve(suggestedCues));
+  await click(apply);
+  expect(vi.mocked(bridge.saveLive2dModelProfile).mock.calls[1][0]).toEqual({
+    ...cueProfile,
+    cue_map: { Wave: cueProfile.cue_map.alpha, shy: suggestedCues.shy, smile: suggestedCues.smile },
+    semantic_cue_map: { "interaction:tap_face": "Wave" },
+  });
+});
+
+it("keeps suggestions for retry after a failed write and allows discarding without saving", async () => {
+  vi.mocked(bridge.getLive2dModelProfile).mockResolvedValueOnce(cueProfile);
+  vi.spyOn(bridge, "suggestLive2dCues").mockResolvedValue(suggestedCues);
+  vi.mocked(bridge.saveLive2dModelProfile).mockRejectedValueOnce(new Error("Disk full"));
+  await render();
+  await click(generate);
+  await click("settings.model.mapping.ai.discard");
+  expect(bridge.saveLive2dModelProfile).not.toHaveBeenCalled();
+  await click(generate);
+  await click(apply);
+  expect(container.textContent).toContain("Disk full");
+  await click(apply);
+  expect(bridge.saveLive2dModelProfile).toHaveBeenCalledTimes(2);
+  expect(container.textContent).toContain("settings.model.mapping.ai.success");
+});
+
+it("ignores a late AI result after switching away and back", async () => {
+  vi.mocked(bridge.getLive2dModelProfile).mockImplementation(async path => path === a ? cueProfile : profile(path));
+  const pending = deferred<typeof suggestedCues>();
+  const suggest = vi.spyOn(bridge, "suggestLive2dCues").mockReturnValueOnce(pending.promise);
+  await render();
+  const trigger = button(generate);
+  await act(async () => { trigger.click(); trigger.click(); });
+  expect(suggest).toHaveBeenCalledOnce();
+  await click("Beta");
+  await click("Anna");
+  await act(async () => pending.resolve(suggestedCues));
+  expect(button(apply)).toBeUndefined();
+  expect(bridge.saveLive2dModelProfile).not.toHaveBeenCalled();
+});
+
+it("keeps an actionable error and never writes when generation fails or yields no additions", async () => {
+  vi.spyOn(bridge, "suggestLive2dCues").mockRejectedValueOnce("unavailable").mockResolvedValueOnce({});
+  await render();
+  await click(generate);
+  expect(container.querySelector('[role="alert"]')?.textContent).toBe("settings.model.mapping.ai.unavailable");
+  await click(generate);
+  expect(container.textContent).toContain("settings.model.mapping.ai.empty");
+  expect(bridge.saveLive2dModelProfile).not.toHaveBeenCalled();
+});
 
 function typeCue(value: string) {
   return act(async () => {
@@ -262,7 +359,7 @@ it.each([false, true])("keeps unsaved selections valid after a cue rename (unrel
 
   const interactionKey = unrelated ? "interaction:tap_head" : "interaction:tap_face";
   const nextCue = unrelated ? "greet" : "wave";
-  await editMappingRow(interactionKey);
+  await editMappingRow(unrelated ? "轻点 · 头部" : "轻点 · 脸部");
   await selectPromptCue(unrelated ? "greet" : "alpha");
   await act(async () => pending.resolve(writes.mock.calls[0][0]));
 
@@ -282,7 +379,7 @@ it("blocks a second full-profile write but lets the next mapping be drafted", as
   const submit = button(save);
   await act(async () => { submit.click(); submit.click(); });
   expect(writes).toHaveBeenCalledOnce();
-  await editMappingRow("interaction:tap_face");
+  await editMappingRow("轻点 · 脸部");
   expect(button(saveInteraction).disabled).toBe(true);
   expect(button("settings.model.mapping.actions.include_in_prompt").disabled).toBe(true);
   expect(button("common.actions.delete").disabled).toBe(true);
@@ -291,20 +388,31 @@ it("blocks a second full-profile write but lets the next mapping be drafted", as
   expect(writes).toHaveBeenCalledTimes(2);
 });
 
+it("localizes interaction rules and preserves custom hit areas on edit", async () => {
+  const semantic_cue_map = { "interaction:*_*": "alpha", "interaction:long_press_left_hand": "alpha" };
+  vi.mocked(bridge.getLive2dModelProfile).mockResolvedValueOnce({ ...profile(a), semantic_cue_map });
+  await render();
+  expect(container.textContent).toContain("任意手势 · 任意部位");
+  expect(container.textContent).not.toContain("interaction:");
+  await editMappingRow("长按 · left_hand");
+  await click(saveInteraction);
+  expect(bridge.saveLive2dModelProfile).toHaveBeenCalledWith(expect.objectContaining({ semantic_cue_map }));
+});
+
 it("keeps an interaction retryable and preserves the next interaction draft", async () => {
   const pending = deferred<bridge.Live2dModelProfile>();
   const current = { ...profile(a), semantic_cue_map: { "interaction:tap_face": "alpha", "interaction:rapid_tap_body": "alpha" } };
   vi.mocked(bridge.getLive2dModelProfile).mockResolvedValueOnce(current);
   vi.mocked(bridge.saveLive2dModelProfile).mockRejectedValueOnce(new Error("Busy")).mockReturnValueOnce(pending.promise);
   await render();
-  await editMappingRow("interaction:tap_face");
+  await editMappingRow("轻点 · 脸部");
   await click(saveInteraction);
   expect(button(saveInteraction).disabled).toBe(false);
   await click(saveInteraction);
-  await editMappingRow("interaction:rapid_tap_body");
+  await editMappingRow("快速连点 · 身体");
   await act(async () => pending.resolve(current));
   expect(button(saveInteraction).disabled).toBe(false);
-  expect(button("settings.model.mapping.gestures.rapid_tap")).toBeDefined();
+  expect(button("快速连点")).toBeDefined();
 });
 
 it("loads other models independently and waits for a pending write before reopening the same model", async () => {
@@ -559,4 +667,19 @@ it.skipIf(import.meta.env.KOKORO_HAS_HIYORI || import.meta.env.KOKORO_HAS_DEFAUL
     const format = container.querySelector<HTMLButtonElement>('.model-card[data-format="vrm"] button')!;
     await act(async () => { format.focus(); format.click(); });
     expect(document.activeElement === button("settings.model.preview.select")).toBe(true);
+});
+
+it("edits a cue in its own row, previews the draft locally and cancels without a write", async () => {
+  const broadcast = vi.spyOn(bridge, "playCue");
+  await render();
+  await editMappingRow("alpha");
+  expect(cue()?.closest('[data-editing="true"]')).toBeTruthy();
+  expect(document.activeElement).toBe(cue());
+  await typeCue("test draft");
+  await click("settings.model.mapping.tryDraft");
+  expect(broadcast).not.toHaveBeenCalled();
+  expect(bridge.saveLive2dModelProfile).not.toHaveBeenCalled();
+  await click("common.actions.cancel");
+  expect(container.querySelector('[data-editing="true"]')).toBeNull();
+  expect(cue()?.value).toBe("");
 });

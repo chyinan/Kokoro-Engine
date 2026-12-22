@@ -97,7 +97,7 @@ function SenseVoiceLocalPanel({ config, onUpdate }: {
         <div className="space-y-4">
             {/* Model Install Card */}
             <div className="rounded-xl border border-[var(--color-border)] bg-[var(--color-bg-surface)] overflow-hidden">
-                <div className="flex items-center justify-between px-4 py-3 border-b border-[var(--color-border)]/60">
+                <div className="flex items-center justify-between px-4 py-3">
                     <div className="flex items-center gap-2">
                         <Server size={14} strokeWidth={1.5} className="text-[var(--color-accent)]" />
                         <span className="text-sm font-semibold text-[var(--color-text-primary)]">
@@ -117,49 +117,45 @@ function SenseVoiceLocalPanel({ config, onUpdate }: {
                     )}
                 </div>
 
-                <div className="px-4 py-3 space-y-3">
-                    {/* Progress bar or download button */}
-                    {installation ? (
-                        <div className="space-y-2">
-                            <div className="w-full h-1.5 bg-[var(--color-border)] rounded-full overflow-hidden">
-                                <motion.div
-                                    className="h-full bg-[var(--color-accent)] rounded-full"
-                                    animate={{ width: progressPercent != null ? `${progressPercent}%` : "40%" }}
-                                    transition={{ ease: "linear", duration: 0.3 }}
-                                    style={{ width: progressPercent != null ? `${progressPercent}%` : undefined }}
-                                />
+                {!modelStatus?.installed && (
+                    <div className="border-t border-[var(--color-border)]/60 px-4 py-3 space-y-3">
+                        {/* Progress bar or download button */}
+                        {installation ? (
+                            <div className="space-y-2">
+                                <div className="w-full h-1.5 bg-[var(--color-border)] rounded-full overflow-hidden">
+                                    <motion.div
+                                        className="h-full bg-[var(--color-accent)] rounded-full"
+                                        animate={{ width: progressPercent != null ? `${progressPercent}%` : "40%" }}
+                                        transition={{ ease: "linear", duration: 0.3 }}
+                                        style={{ width: progressPercent != null ? `${progressPercent}%` : undefined }}
+                                    />
+                                </div>
+                                <p className="text-xs text-[var(--color-text-muted)]">
+                                    {progress?.stage === "extracting"
+                                        ? t("settings.stt.sensevoice_local.extracting")
+                                        : progress?.stage === "complete"
+                                            ? t("settings.stt.sensevoice_local.complete")
+                                            : t("settings.stt.sensevoice_local.downloading", {
+                                                downloaded: formatBytes(progress?.downloaded_bytes ?? 0),
+                                                total: progress?.total_bytes ? formatBytes(progress.total_bytes) : "…",
+                                            })
+                                    }
+                                </p>
                             </div>
-                            <p className="text-xs text-[var(--color-text-muted)]">
-                                {progress?.stage === "extracting"
-                                    ? t("settings.stt.sensevoice_local.extracting")
-                                    : progress?.stage === "complete"
-                                        ? t("settings.stt.sensevoice_local.complete")
-                                        : t("settings.stt.sensevoice_local.downloading", {
-                                            downloaded: formatBytes(progress?.downloaded_bytes ?? 0),
-                                            total: progress?.total_bytes ? formatBytes(progress.total_bytes) : "…",
-                                        })
-                                }
-                            </p>
-                        </div>
-                    ) : (
-                        <button
-                            onClick={startDownload}
-                            disabled={modelStatus?.installed}
-                            className={clsx(
-                                "flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors",
-                                modelStatus?.installed
-                                    ? "text-[var(--color-text-muted)] bg-[var(--color-bg-elevated)] cursor-not-allowed opacity-50"
-                                    : "text-black bg-[var(--color-accent)] hover:opacity-90 active:scale-95"
-                            )}
-                        >
-                            <Download size={12} />
-                            {t("settings.stt.sensevoice_local.download")}
-                        </button>
-                    )}
+                        ) : (
+                            <button
+                                onClick={startDownload}
+                                className="flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors text-black bg-[var(--color-accent)] hover:opacity-90 active:scale-95"
+                            >
+                                <Download size={12} />
+                                {t("settings.stt.sensevoice_local.download")}
+                            </button>
+                        )}
 
-                    {error && <p role="alert" className="text-xs text-red-400 break-words">{error}</p>}
+                        {error && <p role="alert" className="text-xs text-red-400 break-words">{error}</p>}
 
-                </div>
+                    </div>
+                )}
             </div>
 
             <details className="settings-fold stt-advanced" data-stt-advanced>
@@ -293,7 +289,7 @@ export default function SttTab({
         return label !== key ? label : type;
     };
 
-    const getInfoText = () => {
+    const infoText = (() => {
         if (!activeProvider) return "";
         switch (activeProvider.provider_type) {
             case "openai_whisper":
@@ -301,11 +297,11 @@ export default function SttTab({
             case "whisper_cpp":
                 return t("settings.stt.info.whisper_cpp", { url: activeProvider.base_url || "default URL" });
             case "sensevoice_local":
-                return t("settings.stt.info.sensevoice_local");
+                return null;
             default:
                 return t("settings.stt.info.generic");
         }
-    };
+    })();
 
     return (
         <div className="settings-stack">
@@ -489,13 +485,14 @@ export default function SttTab({
                         />
                     </section>
 
-                    {/* Info note */}
-                    <div className="rounded-lg bg-[var(--color-bg-surface)] border border-[var(--color-border)] p-3">
-                        <p className="text-xs text-[var(--color-text-muted)] leading-relaxed flex gap-2">
-                            <span className="shrink-0 pt-0.5">ℹ️</span>
-                            <span>{getInfoText()}</span>
-                        </p>
-                    </div>
+                    {infoText && (
+                        <div className="rounded-lg bg-[var(--color-bg-surface)] border border-[var(--color-border)] p-3">
+                            <p className="text-xs text-[var(--color-text-muted)] leading-relaxed flex gap-2">
+                                <span className="shrink-0 pt-0.5">ℹ️</span>
+                                <span>{infoText}</span>
+                            </p>
+                        </div>
+                    )}
                 </motion.div>
             )}
         </div>

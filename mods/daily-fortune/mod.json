@@ -1,0 +1,36 @@
+{
+  "id": "daily-fortune",
+  "name": "每日抽签",
+  "description": "每天抽一支签，收下角色给你的小建议。",
+  "version": "1.0.2",
+  "engine_version": ">=0.4.6, <0.6.0",
+  "layout": "companion.json",
+  "scripts": [],
+  "permissions": [],
+  "locales": {
+    "zh": {
+      "name": "每日抽签",
+      "description": "每天抽一支签，收下角色给你的小建议。"
+    },
+    "zh-TW": {
+      "name": "每日抽籤",
+      "description": "每天抽一支籤，收下角色的小建議。"
+    },
+    "en": {
+      "name": "Daily fortune",
+      "description": "Draw a daily fortune with a suggestion from your companion."
+    },
+    "ja": {
+      "name": "今日のおみくじ",
+      "description": "毎日おみくじを引いて、キャラクターから一言アドバイスをもらえます。"
+    },
+    "ko": {
+      "name": "오늘의 운세",
+      "description": "매일 운세를 뽑고 캐릭터의 조언을 받아 보세요."
+    },
+    "ru": {
+      "name": "Удача дня",
+      "description": "Получайте предсказание и совет от персонажа каждый день."
+    }
+  }
+}

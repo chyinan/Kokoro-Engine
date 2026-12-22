@@ -16,6 +16,8 @@ export interface SelectGroup {
 }
 
 export interface SelectProps {
+    id?: string;
+    ariaLabel?: string;
     value: string;
     onChange: (value: string) => void;
     options: SelectOption[] | SelectGroup[];
@@ -106,6 +108,7 @@ function positionMenu(
 const Select = React.forwardRef<HTMLDivElement, SelectProps>(
     (
         {
+            id, ariaLabel,
             value,
             onChange,
             options,
@@ -344,7 +347,7 @@ const Select = React.forwardRef<HTMLDivElement, SelectProps>(
                 )}
 
                 <div ref={optionListRef} id={listId} role="listbox" aria-label={displayLabel || searchPlaceholder}
-                    className="overflow-y-auto py-1 scrollbar-thin">
+                    className="overflow-y-auto py-1 scrollable">
                     {totalFilteredCount === 0 ? (
                         <div className="px-4 py-8 text-center">
                             <p className="text-xs text-[var(--color-text-muted)]">
@@ -439,6 +442,8 @@ const Select = React.forwardRef<HTMLDivElement, SelectProps>(
             >
                 <button
                     type="button"
+                    id={id}
+                    aria-label={ariaLabel}
                     data-select-trigger=""
                     aria-haspopup="listbox"
                     aria-expanded={open}
@@ -468,7 +473,7 @@ const Select = React.forwardRef<HTMLDivElement, SelectProps>(
                     />
                 </button>
 
-                {(open || menuMounted) && createPortal(dropdownContent, document.body)}
+                {(open || menuMounted) && createPortal(dropdownContent, triggerRef.current?.closest("dialog[open]") ?? document.body)}
             </div>
         );
     }

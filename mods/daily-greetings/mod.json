@@ -1,0 +1,36 @@
+{
+  "id": "daily-greetings",
+  "name": "早安与晚安",
+  "description": "按本地时间送上问候，自定义早晚时段。",
+  "version": "1.0.2",
+  "engine_version": ">=0.4.6, <0.6.0",
+  "layout": "companion.json",
+  "scripts": [],
+  "permissions": [],
+  "locales": {
+    "zh": {
+      "name": "早安与晚安",
+      "description": "按本地时间送上问候，自定义早晚时段。"
+    },
+    "zh-TW": {
+      "name": "早安與晚安",
+      "description": "自訂早晚問候的時間，以當地時間為準。"
+    },
+    "en": {
+      "name": "Morning & night",
+      "description": "Set local times for morning greetings and goodnight messages."
+    },
+    "ja": {
+      "name": "朝と夜の挨拶",
+      "description": "朝と夜の挨拶を届ける時刻を現地時間で設定できます。"
+    },
+    "ko": {
+      "name": "아침과 저녁 인사",
+      "description": "현지 시간에 맞춰 아침과 저녁 인사 시간을 정해요."
+    },
+    "ru": {
+      "name": "Утро и вечер",
+      "description": "Выберите местное время для утренних и вечерних приветствий."
+    }
+  }
+}

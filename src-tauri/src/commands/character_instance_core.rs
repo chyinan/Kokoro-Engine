@@ -112,6 +112,8 @@ pub struct RestoreCharacterDefaultsRequest {
 
 #[derive(Debug, Clone, Deserialize, specta::Type)]
 pub struct InstantiateCharacterTemplateRequest {
+    #[serde(default)]
+    pub language: Option<String>,
     pub template_id: String,
     pub template_version: String,
     pub instance_id: String,
@@ -221,6 +223,32 @@ pub fn create_request_from_manifest(
     if manifest.id != request.template_id || manifest.version != request.template_version {
         return Err("selected template does not match the requested id and version".to_string());
     }
+    let mut localized = manifest.clone();
+    if let Some(language) = request.language.as_deref() {
+        let tag = language.replace('_', "-");
+        let base = tag.split('-').next().unwrap_or_default();
+        if let Some((key, copy)) = [tag.as_str(), base].into_iter().find_map(|candidate| {
+            manifest
+                .locales
+                .iter()
+                .find(|(key, _)| key.eq_ignore_ascii_case(candidate))
+        }) {
+            localized.name.clone_from(&copy.name);
+            localized.description.clone_from(&copy.description);
+            if let Some(greeting) = &copy.greeting {
+                localized.greeting.clone_from(greeting);
+            }
+            if let Some(runtime) = localized.runtime.as_mut() {
+                if runtime.response_language.is_some()
+                    && runtime.response_language == manifest.locale
+                {
+                    runtime.response_language = Some(key.clone());
+                }
+            }
+            localized.locale = Some(key.clone());
+        };
+    }
+    let manifest = &localized;
     let template_snapshot_json = serde_json::to_string(manifest)
         .map_err(|error| format!("failed to serialize template snapshot: {error}"))?;
     let runtime_profile_json = serde_json::to_string(&manifest.runtime.clone().unwrap_or_default())

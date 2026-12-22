@@ -1,3 +1,4 @@
+import { extractKeywords, hasKana } from "./graph-keywords";
 import { useRef, useEffect, useState, useMemo, type MouseEvent as ReactMouseEvent } from "react";
 import type { MemoryRecord } from "../../../lib/kokoro-bridge";
 import { stripStructuredMemoryPrefix } from "./memory-display-content";
@@ -53,70 +54,6 @@ function normalizedVector(dx: number, dy: number, fallbackAngle: number) {
     };
 }
 
-// Common stopwords to filter out
-const STOPWORDS = new Set([
-    "the", "be", "to", "of", "and", "a", "in", "that", "have", "i", "it", "for", "not", "on", "with", "he", "as", "you", "do", "at",
-    "this", "but", "his", "by", "from", "they", "we", "say", "her", "she", "or", "an", "will", "my", "one", "all", "would", "there",
-    "their", "what", "so", "up", "out", "if", "about", "who", "get", "which", "go", "me", "when", "make", "can", "like", "time", "no",
-    "just", "know", "take", "people", "into", "year", "your", "good", "some", "could", "them", "see", "other", "than", "then", "now",
-    "look", "only", "come", "its", "over", "think", "also", "back", "after", "use", "two", "how", "our", "work", "first", "well", "way",
-    "even", "new", "want", "because", "any", "these", "give", "day", "most", "us", "is", "am", "are", "was", "were",
-    // 日语助词、助动词、接续词、无实意词
-    "の", "は", "が", "を", "に", "で", "と", "も", "な", "だ", "です", "ます", "する", "した", "して", "から", "まで", "より",
-    "ない", "ある", "いる", "れる", "られる", "こと", "もの", "ため", "よう", "など", "それ", "これ", "あの", "その",
-    "って", "てる", "てた", "てて", "ても", "ては", "たら", "たり", "ので", "のに", "けど", "けれど", "でも", "しか",
-    "だけ", "ほど", "くらい", "ぐらい", "さえ", "すら", "こそ", "でも", "しも", "ばかり", "だって", "って", "かな",
-    "ね", "よ", "わ", "ぞ", "ぜ", "か", "な", "さ", "や", "ぬ", "ん", "っ", "て", "で", "に", "を", "は", "が",
-    "いう", "なる", "くる", "いく", "みる", "おく", "しまう", "あげる", "くれる", "もらう",
-    // 活用語尾・接続形
-    "しく", "しい", "てい", "てき", "にし", "にな", "にも", "べた", "べき", "べく",
-    "とても", "とって", "という", "といえ", "とは", "とも", "とき", "ところ", "ながら",
-    "なので", "なのに", "なのか", "なって", "なり", "なら", "ならば", "なく", "なけれ",
-    "まして", "まずは", "まだ", "また", "ました", "ません", "ましょ", "まま",
-    "れて", "られて", "せて", "させて", "ていた", "ている", "ていく", "てから", "てしまっ",
-    "ことが", "ことは", "ことも", "ことで", "ことに", "ことを", "ものの", "ものが", "ものは",
-    "ように", "ような", "ようで", "ようが", "ようと", "ほうが", "ほうは", "ほうで",
-    "できる", "できた", "できて", "よく", "よくて", "よくも", "てく", "てくれ", "てくる",
-    "かって", "かった", "かっては", "かっても",
-    // 复合助词
-    "にとって", "について", "において", "によって", "に対して", "として", "とともに", "をめぐって",
-    "に関して", "に対する", "による", "にわたって", "をはじめ", "をつうじて", "にもかかわらず",
-    // 中文停用词
-    "的", "了", "是", "在", "我", "有", "和", "就", "不", "人", "都", "一", "个", "上", "也", "很", "到", "说", "要",
-    "去", "你", "会", "着", "没有", "看", "好", "自己", "这", "他", "她", "吗", "什么", "那", "里", "吧", "啊", "呢",
-    "哦", "嗯", "嘿", "哈", "呀", "哇", "唉", "哎", "喔", "嗨", "哟", "咦", "嗯嗯", "嘿嘿",
-    "因为", "所以", "但是", "然后", "如果", "虽然", "已经", "可以", "这个", "那个", "一个", "没有", "知道",
-]);
-
-/** Check if a string contains CJK characters */
-function hasCJK(text: string): boolean {
-    return /[\u3000-\u9fff\uac00-\ud7af\uff00-\uffef]/.test(text);
-}
-
-/** Extract keywords from text, supporting both CJK and Latin scripts */
-function extractKeywords(text: string): string[] {
-    // 先把分隔符（/、|、·等）替换成空格，再清除其他标点
-    const cleaned = text.toLowerCase()
-        .replace(/[/|·•–—]/g, " ")
-        .replace(/[.,#!$%^&*;:{}=\-_`~()[\]"'?!？！。、，…～☺️]/g, "");
-
-    if (hasCJK(cleaned) && typeof Intl !== "undefined" && "Segmenter" in Intl) {
-        // Use Intl.Segmenter for CJK-aware word segmentation
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const segmenter = new (Intl as any).Segmenter(undefined, { granularity: "word" });
-        const segments = Array.from(segmenter.segment(cleaned)) as Array<{ segment: string; isWordLike: boolean }>;
-        return segments
-            .filter(s => s.isWordLike)
-            .map(s => s.segment.trim())
-            .filter(w => w.length >= 2 && !STOPWORDS.has(w));
-    }
-
-    // Fallback: whitespace split for Latin scripts
-    return cleaned
-        .split(/\s+/)
-        .filter(w => w.length > 3 && !STOPWORDS.has(w));
-}
-
 export function MemoryGraph({ memories, onSelectKeyword }: MemoryGraphProps) {
     const canvasRef = useRef<HTMLCanvasElement>(null);
     const containerRef = useRef<HTMLDivElement>(null);
@@ -162,51 +99,63 @@ export function MemoryGraph({ memories, onSelectKeyword }: MemoryGraphProps) {
         };
     }, []);
 
-    // Process data into graph
+    const texts = useMemo(() => memories.map(mem => stripStructuredMemoryPrefix(mem.content)), [memories]);
+    const needsJapanese = texts.some(hasKana);
+    const [analysis, setAnalysis] = useState<{ texts: string[]; words: string[][] }>();
+    const worker = useRef<Worker | null>(null);
+    useEffect(() => {
+        if (!needsJapanese || typeof Worker === "undefined") return;
+        try {
+            worker.current = new Worker(new URL("./graph-keywords.worker.ts", import.meta.url), { type: "module" });
+        } catch { return; }
+        return () => {
+            worker.current?.terminate();
+            worker.current = null;
+        };
+    }, [needsJapanese]);
+    useEffect(() => {
+        const current = worker.current;
+        if (!current) return;
+        const request = crypto.randomUUID();
+        current.onmessage = ({ data }) => {
+            if (data.request === request) setAnalysis({ texts, words: data.words });
+        };
+        current.postMessage({ request, texts });
+        return () => { current.onmessage = null; };
+    }, [texts]);
+
     const { nodes, links } = useMemo(() => {
-        const keywordCounts: Record<string, number> = {};
-        const cooccurrences: Record<string, number> = {}; // "key1|key2" -> count
-
-        memories.forEach(mem => {
-            // Keyword extraction with CJK support
-            const words = extractKeywords(stripStructuredMemoryPrefix(mem.content));
-
-            const uniqueWords = Array.from(new Set(words));
-
-            uniqueWords.forEach(w => {
-                keywordCounts[w] = (keywordCounts[w] || 0) + 1;
-            });
-
-            // Links for co-occurrence
-            for (let i = 0; i < uniqueWords.length; i++) {
-                for (let j = i + 1; j < uniqueWords.length; j++) {
-                    const w1 = uniqueWords[i];
-                    const w2 = uniqueWords[j];
-                    const key = w1 < w2 ? `${w1}|${w2}` : `${w2}|${w1}`;
-                    cooccurrences[key] = (cooccurrences[key] || 0) + 1;
+        const counts = new Map<string, number>();
+        const cooccurrences: Record<string, number> = {};
+        const rows = analysis?.texts === texts ? analysis.words : texts.map(text => extractKeywords(text));
+        const documents = rows.map(row => [...new Set(row)]);
+        for (const words of documents) {
+            for (const word of words) counts.set(word, (counts.get(word) ?? 0) + 1);
+        }
+        const topKeywords = [...counts].sort(([, a], [, b]) => b - a).slice(0, 50).map(([key]) => key);
+        const topSet = new Set(topKeywords);
+        // Bound pair generation to nodes that can actually reach the canvas.
+        for (const words of documents) {
+            const visible = words.filter(word => topSet.has(word)).sort();
+            for (let i = 0; i < visible.length; i++) {
+                for (let j = i + 1; j < visible.length; j++) {
+                    const key = visible[i] + "|" + visible[j];
+                    cooccurrences[key] = (cooccurrences[key] ?? 0) + 1;
                 }
             }
-        });
-
-        // Filter: only top 50 keywords to prevent clutter
-        const topKeywords = Object.entries(keywordCounts)
-            .sort(([, a], [, b]) => b - a)
-            .slice(0, 50)
-            .map(([k]) => k);
-
-        const topSet = new Set(topKeywords);
+        }
 
         const nodes: Node[] = topKeywords.map((k, index) => {
             const angle = (index / Math.max(topKeywords.length, 1)) * Math.PI * 2;
             const ring = 120 + (index % 5) * 12;
             return {
                 id: k,
-                count: keywordCounts[k],
+                count: counts.get(k)!,
                 x: 300 + Math.cos(angle) * ring,
                 y: 200 + Math.sin(angle) * ring,
                 vx: 0,
                 vy: 0,
-                radius: Math.min(Math.max(keywordCounts[k] * 3, 5), 25),
+                radius: Math.min(Math.max(counts.get(k)! * 3, 5), 25),
             };
         });
 
@@ -219,7 +168,7 @@ export function MemoryGraph({ memories, onSelectKeyword }: MemoryGraphProps) {
         });
 
         return { nodes, links };
-    }, [memories]);
+    }, [texts, analysis]);
 
     // Force simulation loop
     useEffect(() => {

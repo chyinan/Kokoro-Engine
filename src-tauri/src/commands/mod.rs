@@ -10,6 +10,7 @@ pub mod character;
 mod character_instance_core;
 pub mod characters;
 pub mod chat;
+pub mod companion;
 pub mod context;
 pub mod conversation;
 pub mod database;

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+    hasDistinctTranslation,
     ensureTurnMessage,
     getApprovalErrorMessage,
     getStreamingVisibleText,
@@ -112,4 +113,11 @@ describe("chat turn state", () => {
             message: "tool approval has expired",
         })).toBe("tool approval has expired");
     });
+});
+
+it("hides repeated translations while keeping distinct historical translations", () => {
+    expect(hasDistinctTranslation("当然听说过，《Lemon》嘛。", "当然听说过，《Lemon》嘛。")).toBe(false);
+    expect(hasDistinctTranslation("Hello world", " Hello\nworld ")).toBe(false);
+    expect(hasDistinctTranslation("你好", "こんにちは")).toBe(true);
+    expect(hasDistinctTranslation("你好", " ")).toBe(false);
 });

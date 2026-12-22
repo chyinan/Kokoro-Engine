@@ -1,0 +1,36 @@
+{
+  "id": "amber-break",
+  "name": "琥珀午后",
+  "version": "1.1.2",
+  "description": "琥珀色高光与暖棕色面板。",
+  "engine_version": ">=0.4.6, <0.6.0",
+  "theme": "theme.json",
+  "permissions": [],
+  "scripts": [],
+  "locales": {
+    "zh": {
+      "name": "琥珀午后",
+      "description": "琥珀色高光与暖棕色面板。"
+    },
+    "zh-TW": {
+      "name": "琥珀午後",
+      "description": "琥珀色亮點搭配暖棕色面板。"
+    },
+    "en": {
+      "name": "Amber Afternoon",
+      "description": "Amber highlights and warm brown panels."
+    },
+    "ja": {
+      "name": "琥珀の午後",
+      "description": "琥珀色のアクセントと温かみのある茶色のパネル。"
+    },
+    "ko": {
+      "name": "호박빛 오후",
+      "description": "호박빛 강조색과 따뜻한 갈색 패널을 조합했어요."
+    },
+    "ru": {
+      "name": "Янтарный полдень",
+      "description": "Янтарные акценты на тёплых коричневых панелях."
+    }
+  }
+}

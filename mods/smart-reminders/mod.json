@@ -1,0 +1,36 @@
+{
+  "id": "smart-reminders",
+  "name": "智能提醒",
+  "description": "用“明天 9:00 开会”或“20分钟后取快递”设置提醒。",
+  "version": "1.0.2",
+  "engine_version": ">=0.4.6, <0.6.0",
+  "layout": "companion.json",
+  "scripts": [],
+  "permissions": [],
+  "locales": {
+    "zh": {
+      "name": "智能提醒",
+      "description": "用“明天 9:00 开会”或“20分钟后取快递”设置提醒。"
+    },
+    "zh-TW": {
+      "name": "智慧提醒",
+      "description": "輸入提醒內容，指定日期和時間。"
+    },
+    "en": {
+      "name": "Smart reminders",
+      "description": "Set reminders like “tomorrow 9:00 meeting” or “in 20 minutes pick up mail”."
+    },
+    "ja": {
+      "name": "リマインダー",
+      "description": "用件と日時を指定してリマインダーを設定します。"
+    },
+    "ko": {
+      "name": "스마트 알림",
+      "description": "일정과 시간을 입력해 알림을 설정해요."
+    },
+    "ru": {
+      "name": "Напоминания",
+      "description": "Укажите событие и время напоминания."
+    }
+  }
+}

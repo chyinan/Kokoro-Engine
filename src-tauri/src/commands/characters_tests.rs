@@ -160,6 +160,7 @@ async fn instantiate_creates_user_owned_instance_with_unconsumed_greeting() {
         &pool,
         &catalog,
         InstantiateCharacterTemplateRequest {
+            language: None,
             template_id: "kokoro".to_string(),
             template_version: "1.1.0".to_string(),
             instance_id: "catalog-instance".to_string(),
@@ -2621,4 +2622,26 @@ async fn test_activation_early_return_when_stage_greeting_or_db_fails_releases_g
         .enter_chat_turn()
         .expect("chat turn guard must be available after early exit");
     drop(guard);
+}
+
+#[test]
+fn localized_market_character_uses_the_requested_language_and_keeps_the_source_intact() {
+    let manifest = crate::characters::manifest::CharacterTemplateManifest::from_json(
+        include_str!("../../../characters/quill/character.json"),
+    ).unwrap();
+    let request = InstantiateCharacterTemplateRequest {
+        language: Some("en-US".into()),
+        template_id: manifest.id.clone(),
+        template_version: manifest.version.clone(),
+        instance_id: "story".into(),
+        user_nickname: "Reader".into(),
+        created_at: 1,
+        updated_at: 1,
+    };
+    let instance = crate::commands::character_instance_core::create_request_from_manifest(&manifest, &request).unwrap();
+    assert_eq!(instance.name, "Quill");
+    assert_eq!(instance.description, manifest.locales["en"].description);
+    assert_eq!(Some(instance.greeting), manifest.locales["en"].greeting);
+    assert_eq!(manifest.name, "墨羽");
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&instance.runtime_profile_json).unwrap()["response_language"], "en");
 }

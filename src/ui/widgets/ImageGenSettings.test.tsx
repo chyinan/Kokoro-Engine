@@ -154,3 +154,15 @@ it("continues to use the default URL when no address is set", async () => {
     await click(prefix + "fields.select_checkpoint");
     expect(document.body.textContent).toContain("first.safetensors");
 });
+
+it("shows one readable title per image provider", async () => {
+    const providers = [
+        { id: "sd_local", provider_type: "stable_diffusion", enabled: true },
+        { id: "google", provider_type: "google", enabled: false },
+    ];
+    await act(async () => root.render(<ImageGenSettings config={{ enabled: true, providers }} onChange={vi.fn()} />));
+    for (const title of ["Stable Diffusion", "Google"]) {
+        const toggle = host.querySelector(`[role="switch"][aria-label="${title}"]`);
+        expect(toggle?.parentElement?.textContent?.trim()).toBe(title);
+    }
+});

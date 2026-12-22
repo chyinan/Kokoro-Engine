@@ -1,0 +1,36 @@
+{
+  "id": "rose-mist",
+  "name": "蔷薇薄雾",
+  "version": "1.0.2",
+  "description": "雾粉色高光与暗莓色面板，给夜晚的对话一点暖意。",
+  "engine_version": ">=0.4.6, <0.6.0",
+  "theme": "theme.json",
+  "permissions": [],
+  "scripts": [],
+  "locales": {
+    "zh": {
+      "name": "蔷薇薄雾",
+      "description": "雾粉色高光与暗莓色面板，给夜晚的对话一点暖意。"
+    },
+    "zh-TW": {
+      "name": "薔薇薄霧",
+      "description": "霧粉色與深莓色面板，為夜晚的對話增添暖意。"
+    },
+    "en": {
+      "name": "Rose Mist",
+      "description": "Soft pink highlights and dark berry tones for evening conversations."
+    },
+    "ja": {
+      "name": "薔薇の霞",
+      "description": "淡いピンクと深いベリー色で夜の会話を温かく彩ります。"
+    },
+    "ko": {
+      "name": "장미 안개",
+      "description": "차분한 분홍색과 짙은 베리색으로 저녁 대화에 온기를 더해요."
+    },
+    "ru": {
+      "name": "Розовая дымка",
+      "description": "Мягкие розовые акценты и тёмные ягодные тона для вечерних бесед."
+    }
+  }
+}

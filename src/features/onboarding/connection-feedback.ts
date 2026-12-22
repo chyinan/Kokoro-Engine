@@ -23,3 +23,7 @@ export function validEndpoint(value: string) {
 export function uniqueModels(models: readonly string[]) {
     return [...new Set(models.map(model => model.trim()).filter(Boolean))];
 }
+
+export function providerErrorText(message: string, t: (key: string) => string): string {
+    return connectionHint(message) === "auth" ? t("connectionHelp.auth") : message;
+}

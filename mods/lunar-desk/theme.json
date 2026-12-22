@@ -1,0 +1,14 @@
+{
+  "id": "lunar-desk",
+  "name": "月海书桌",
+  "variables": {
+    "--color-accent": "#c4b4ff",
+    "--color-bg-primary": "#1c1a35",
+    "--color-bg-surface": "#1c1a35e8",
+    "--color-bg-elevated": "#1c1a35",
+    "--color-text-secondary": "#c4b4ff",
+    "--color-border": "#c4b4ff38",
+    "--color-border-accent": "#c4b4ff88",
+    "--color-accent-subtle": "#c4b4ff18"
+  }
+}

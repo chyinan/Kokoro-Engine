@@ -311,7 +311,23 @@ impl ActivationCoordinator {
         ) {
             (None, false) if crate::moderation::is_blocked(&greeting) => GreetingAction::None,
             (None, true) => GreetingAction::ConsumeWithoutEmit,
-            (None, false) => GreetingAction::Emit { content: greeting },
+            (None, false) => {
+                let already_sent: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM conversations c
+                     JOIN conversation_messages m ON m.conversation_id = c.id
+                     WHERE c.character_id = ? AND m.role = 'assistant'
+                     AND m.metadata IS NULL AND m.content = ?)",
+                )
+                .bind(character_id)
+                .bind(&greeting)
+                .fetch_one(pool)
+                .await?;
+                if already_sent {
+                    GreetingAction::ConsumeWithoutEmit
+                } else {
+                    GreetingAction::Emit { content: greeting }
+                }
+            }
             (Some(_), _) => GreetingAction::None,
         };
         let mut token = CharacterActivationToken {

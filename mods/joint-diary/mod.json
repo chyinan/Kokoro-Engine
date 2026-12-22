@@ -1,0 +1,36 @@
+{
+  "id": "joint-diary",
+  "name": "共同日记",
+  "description": "把本次对话写成角色视角的日记，按日期收藏。",
+  "version": "1.0.2",
+  "engine_version": ">=0.4.6, <0.6.0",
+  "layout": "companion.json",
+  "scripts": [],
+  "permissions": [],
+  "locales": {
+    "zh": {
+      "name": "共同日记",
+      "description": "把本次对话写成角色视角的日记，按日期收藏。"
+    },
+    "zh-TW": {
+      "name": "共同日記",
+      "description": "由角色記錄這次對話，按日期收藏日記。"
+    },
+    "en": {
+      "name": "Shared journal",
+      "description": "Save dated journal entries written from your companion’s perspective about your conversation."
+    },
+    "ja": {
+      "name": "ふたりの日記",
+      "description": "会話をキャラクターの視点で日記にまとめ、日付ごとに保存します。"
+    },
+    "ko": {
+      "name": "공동 일기",
+      "description": "대화를 캐릭터의 시선으로 일기에 담아 날짜별로 저장해요."
+    },
+    "ru": {
+      "name": "Общий дневник",
+      "description": "Сохраняйте записи о разговорах от лица персонажа по датам."
+    }
+  }
+}

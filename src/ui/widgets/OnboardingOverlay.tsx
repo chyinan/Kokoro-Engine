@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { moderationCode, moderationMessage } from "@/lib/moderation";
 import { connectionHint } from "@/features/onboarding/connection-feedback";
-import { Check, ChevronRight, Languages, Loader2, MessageCircle, RotateCcw, Sparkles, X } from "lucide-react";
+import { Check, ChevronRight, Languages, Loader2, RotateCcw, Sparkles, X } from "lucide-react";
 
 import {
   type OnboardingDraft,
@@ -13,6 +13,8 @@ import {
 } from "../../features/onboarding/onboarding-flow";
 import type { ProviderSetup } from "../../features/onboarding/provider-setup";
 import type { LlmConnectionTestResult } from "../../lib/kokoro-bridge";
+import { Select } from "@/components/ui/select";
+import { normalizeProviderSetup } from "@/features/onboarding/provider-setup-core";
 import { ProviderSetupStep } from "./onboarding/ProviderSetupStep";
 
 export type OnboardingLanguageCode = "en" | "zh" | "zh-TW" | "ja" | "ko" | "ru";
@@ -43,6 +45,7 @@ export type OnboardingOverlayProps = Readonly<{
   onInstallMemoryModel?: () => void;
   onChatSubmit: (message: string) => Promise<string>;
   onFirstReplySucceeded: (reply: string) => void;
+  onSkipChat?: () => void;
   onDismiss: () => void;
   onResume: () => void;
 }>;
@@ -70,6 +73,71 @@ function initials(name: string): string {
 
 function stepLabel(step: OnboardingStep, t: (key: string, options?: { defaultValue?: string }) => string): string {
   return t(`onboarding.workflow.steps.${step}`, { defaultValue: step === "connection-test" ? "Test connection" : step });
+}
+
+function Welcome({ onLanguageSelect, onProviderChange, providerSetup, onDismiss }: OnboardingOverlayProps) {
+  const { t, i18n } = useTranslation();
+  const [step, setStep] = useState<"welcome" | "hello" | "ask" | "done">("welcome");
+  const language = LANGUAGE_OPTIONS.find(option => option.code === i18n?.resolvedLanguage)?.code ??
+    LANGUAGE_OPTIONS.find(option => option.code === i18n?.language?.split("-")[0])?.code ?? "en";
+  const label = (name: string) => t("onboarding.intro." + name);
+  const primary = "w-full rounded-xl bg-[var(--color-accent)] px-4 py-3 font-semibold text-black transition hover:brightness-110";
+  const secondary = "w-full rounded-xl border border-[var(--color-border)] px-4 py-3 transition hover:border-[var(--color-accent)]";
+  const bubble = "ml-auto w-fit rounded-2xl rounded-br-sm bg-[var(--color-accent-subtle)] px-4 py-2 text-[var(--color-accent)]";
+
+  useEffect(() => {
+    window.dispatchEvent(new Event("kokoro:welcome-wave"));
+  }, []);
+
+  function connect(local: boolean) {
+    const isLocal = ["ollama", "llama_cpp"].includes(providerSetup.providerType);
+    const setup = local === isLocal ? providerSetup : normalizeProviderSetup({
+      providerType: local ? "ollama" : "openai", presetId: local ? null : "openai",
+      endpoint: "", model: "", apiKey: null,
+    });
+    const fresh = local !== isLocal || (!setup.apiKey && ["openai", "openai_responses"].includes(setup.providerType) &&
+      setup.endpoint === "https://api.openai.com/v1" && /^gpt-4(o(-mini)?)?$/.test(setup.model));
+    onProviderChange(fresh ? { ...setup, model: "", presetId: setup.providerType === "openai" ? "openai" : null } : setup);
+    onLanguageSelect(language);
+  }
+
+  return (
+    <div data-welcome className="pointer-events-none fixed inset-0 z-[140] flex items-end p-4 md:items-center md:pl-[4vw]">
+      <section className="pointer-events-auto max-h-[88dvh] w-full overflow-y-auto rounded-3xl border border-[var(--color-border)] bg-[var(--color-bg-elevated)] p-6 text-sm text-[var(--color-text-primary)] shadow-2xl md:w-[31vw] md:max-w-sm">
+        <div className="flex items-center justify-between gap-2 text-xs text-[var(--color-text-secondary)]">
+          <span className="flex items-center gap-2"><Sparkles size={15} />Kokoro</span>
+          <label className="flex min-w-0 items-center gap-1"><Languages size={14} />
+            <Select ariaLabel={label("language")} value={language} className="min-w-32"
+              onChange={value => void i18n.changeLanguage(value)}
+              options={LANGUAGE_OPTIONS.map(({ code, label }) => ({ value: code, label }))} />
+          </label>
+        </div>
+        <div className="my-6 space-y-3 leading-relaxed" aria-live="polite">
+          {step === "welcome" ? <h2 className="text-xl font-semibold">{label("welcome")}</h2> : <>
+            <p className="text-xs text-[var(--color-text-muted)]">{label("scripted")}</p>
+            {step === "hello" ? <p>{label("prompt")}</p> : <>
+              <p className={bubble}>{label("hello")}</p>
+              <p>{label("reply")}</p>
+            </>}
+            {step === "done" && <><p className={bubble}>{label("ask")}</p><p>{label("answer")}</p></>}
+          </>}
+        </div>
+        <div className="space-y-2">
+          {step === "welcome" && <button className={primary} data-intro="demo" onClick={() => setStep("hello")}>{label("demo")}</button>}
+          {step === "hello" && <button className={primary} data-intro="hello" onClick={() => {
+            setStep("ask");
+            window.dispatchEvent(new Event("kokoro:welcome-wave"));
+          }}>{label("hello")}</button>}
+          {step === "ask" && <button className={primary} data-intro="ask" onClick={() => setStep("done")}>{label("ask")}</button>}
+          {(step === "welcome" || step === "done") && <>
+            <button className={secondary} data-intro="local" onClick={() => connect(true)}>{label("local")}</button>
+            <button className={secondary} data-intro="cloud" onClick={() => connect(false)}>{label("cloud")}</button>
+          </>}
+          <button className="w-full py-2 text-xs text-[var(--color-text-secondary)]" data-onboarding-action="dismiss" onClick={onDismiss}>{label("later")}</button>
+        </div>
+      </section>
+    </div>
+  );
 }
 
 /**
@@ -130,9 +198,11 @@ export default function OnboardingOverlay(props: OnboardingOverlayProps) {
     }
   };
 
+  if (activeStep === "language" && !isDismissed) return <Welcome {...props} />;
+
   return (
     <div className="pointer-events-none fixed inset-0 z-[140] flex items-center justify-center p-4">
-      <div className="pointer-events-auto w-full max-w-[520px] max-h-[calc(100dvh-2rem)] overflow-y-auto rounded-3xl border border-[var(--color-border-accent)]/60 bg-[var(--color-bg-elevated)]/95 shadow-[0_24px_100px_rgba(0,0,0,0.6)] backdrop-blur-2xl">
+      <div className="pointer-events-auto w-full max-w-[520px] max-h-[calc(100dvh-2rem)] overflow-y-auto rounded-3xl border border-[var(--color-border-accent)]/60 bg-[color-mix(in_srgb,var(--color-bg-elevated)_40%,var(--color-bg-primary))] shadow-[0_8px_18px_rgba(0,0,0,0.26)]">
         <header className="flex items-start justify-between gap-4 border-b border-[var(--color-border)] px-6 py-5">
           <div>
             <div className="flex items-center gap-2 text-[10px] font-semibold uppercase tracking-[0.24em] text-[var(--color-accent)]">
@@ -148,7 +218,7 @@ export default function OnboardingOverlay(props: OnboardingOverlayProps) {
             <p className="mt-1 text-sm leading-5 text-[var(--color-text-secondary)]">
               {isDismissed
                 ? t("onboarding.workflow.resume_description", { defaultValue: "Your choices are saved. Resume whenever you are ready." })
-                : t(`onboarding.workflow.descriptions.${activeStep}`, { defaultValue: "A few focused steps are all it takes to start chatting." })}
+                : activeStep === "chat" ? t("onboarding.intro.optional") : t(`onboarding.workflow.descriptions.${activeStep}`, { defaultValue: "A few focused steps are all it takes to start chatting." })}
             </p>
           </div>
           <button
@@ -191,28 +261,6 @@ export default function OnboardingOverlay(props: OnboardingOverlayProps) {
           </div>
         ) : (
           <div className="space-y-5 px-6 py-6">
-            {activeStep === "language" && (
-              <div className="space-y-3">
-                <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.16em] text-[var(--color-text-muted)]">
-                  <Languages size={14} aria-hidden="true" />
-                  {t("onboarding.workflow.language_label", { defaultValue: "Interface language" })}
-                </div>
-                <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-                  {LANGUAGE_OPTIONS.map((option) => (
-                    <button
-                      key={option.code}
-                      type="button"
-                      data-onboarding-language={option.code}
-                      onClick={() => props.onLanguageSelect(option.code)}
-                      className={`rounded-xl border px-3 py-3 text-left text-sm transition ${props.draft.language === option.code ? "border-[var(--color-accent)] bg-[var(--color-accent)]/15 text-[var(--color-accent)]" : "border-[var(--color-border)] bg-black/15 text-[var(--color-text-secondary)] hover:border-[var(--color-border-accent)] hover:text-[var(--color-text-primary)]"}`}
-                    >
-                      {option.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-
             {activeStep === "character" && (
               <div className="grid gap-2 sm:grid-cols-2">
                 {props.characters.map((character) => (
@@ -283,10 +331,6 @@ export default function OnboardingOverlay(props: OnboardingOverlayProps) {
 
             {activeStep === "chat" && (
               <div className="space-y-4">
-                <div className="flex items-start gap-3 rounded-2xl border border-[var(--color-border)] bg-black/15 px-4 py-4">
-                  <MessageCircle size={17} className="mt-0.5 shrink-0 text-[var(--color-accent)]" aria-hidden="true" />
-                  <p className="text-sm leading-6 text-[var(--color-text-secondary)]">{t("onboarding.workflow.chat_description", { defaultValue: "Send one message so your companion can answer. On that first successful reply, onboarding is complete." })}</p>
-                </div>
                 <div className="flex gap-2">
                   <input
                     data-onboarding-chat-input
@@ -322,10 +366,15 @@ export default function OnboardingOverlay(props: OnboardingOverlayProps) {
             )}
 
             <div className="flex items-center justify-between gap-3 border-t border-[var(--color-border)] pt-4">
-              <button type="button" data-onboarding-action="dismiss" onClick={props.onDismiss} className="rounded-xl border border-[var(--color-border)] px-4 py-2 text-xs font-semibold uppercase tracking-[0.13em] text-[var(--color-text-secondary)] transition hover:border-[var(--color-border-accent)]">
-                {t("onboarding.workflow.dismiss", { defaultValue: "Save and close" })}
-              </button>
-              <span className="text-right text-[10px] uppercase tracking-[0.12em] text-[var(--color-text-muted)]">{t("onboarding.workflow.keep_primary_surface", { defaultValue: "Live2D + chat stay visible" })}</span>
+              {activeStep === "chat" ? (
+                <button type="button" data-onboarding-action="skip-chat" onClick={props.onSkipChat ?? props.onDismiss}
+                  className="w-full rounded-xl border border-[var(--color-border-accent)] px-4 py-3 text-sm text-[var(--color-accent)] hover:bg-[var(--color-accent-subtle)]">
+                  {t("onboarding.intro.skip")}
+                </button>
+              ) : (
+                <button type="button" data-onboarding-action="dismiss" onClick={props.onDismiss}
+                  className="rounded-xl border border-[var(--color-border)] px-4 py-2 text-sm">{t("onboarding.intro.later")}</button>
+              )}
             </div>
           </div>
         )}

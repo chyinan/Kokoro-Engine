@@ -243,6 +243,9 @@ pub fn verify_registry_entry_archive(
             entry.id, entry.version, package.manifest.id, package.manifest.version
         )));
     }
+    if package.manifest.locales != entry.locales {
+        return Err(RegistryClientError::MetadataMismatch("character translations differ".into()));
+    }
     if package.manifest.engine_version != entry.engine_version {
         return Err(RegistryClientError::MetadataMismatch(format!(
             "entry engine range `{}` does not match manifest engine range `{}`",

@@ -1,0 +1,36 @@
+{
+  "id": "lunar-desk",
+  "name": "月海书桌",
+  "version": "1.1.2",
+  "description": "淡紫色高光与深蓝紫色面板。",
+  "engine_version": ">=0.4.6, <0.6.0",
+  "theme": "theme.json",
+  "permissions": [],
+  "scripts": [],
+  "locales": {
+    "zh": {
+      "name": "月海书桌",
+      "description": "淡紫色高光与深蓝紫色面板。"
+    },
+    "zh-TW": {
+      "name": "月海書桌",
+      "description": "淡紫色亮點搭配深藍紫色面板。"
+    },
+    "en": {
+      "name": "Lunar Desk",
+      "description": "Pale violet accents on deep indigo panels."
+    },
+    "ja": {
+      "name": "月の海の机",
+      "description": "濃い藍色のパネルに淡い紫のアクセント。"
+    },
+    "ko": {
+      "name": "달빛 책상",
+      "description": "짙은 남보라색 패널에 연보라색으로 포인트를 줬어요."
+    },
+    "ru": {
+      "name": "Лунное море",
+      "description": "Сиреневые акценты на тёмно-синих панелях."
+    }
+  }
+}

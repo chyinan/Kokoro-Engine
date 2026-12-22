@@ -89,7 +89,8 @@ const modelRow = (id: string) => host.querySelector<HTMLButtonElement>(`[data-vr
 it("retains the Steam privacy page and excludes community-only entries even during search", async () => {
   await render("model");
   expect(host.querySelector("[data-settings-tab=privacy]")).toBeTruthy();
-  await click("settings.model.preview.library");
+  await click("settings.model.preview.cueManagement");
+  expect(host.querySelector(".model-library h3")?.textContent).toBe("Live2D · settings.model.preview.cueManagement");
   expect(host.querySelector(".model-library")?.hasAttribute("hidden")).toBe(false);
   expect(host.querySelector(".model-library")?.textContent).not.toContain("settings.model.import");
   const search = host.querySelector<HTMLInputElement>('input[type="search"]')!;
@@ -159,6 +160,7 @@ it("preserves a missing selection and allows a fresh import if listing fails", a
   await render("model", aki.id);
   expect(host.querySelector(".model-options [role=alert]")?.textContent).toContain("Library unavailable");
   await click("settings.model.preview.library");
+  expect(host.querySelector(".model-library h3")?.textContent).toBe("VRM · settings.model.preview.library");
   expect(modelRow(builtin.id).getAttribute("aria-pressed")).toBe("false");
   await act(async () => save().click());
   expect(saveRuntime).not.toHaveBeenCalled();

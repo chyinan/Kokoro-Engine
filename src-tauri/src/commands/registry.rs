@@ -73,14 +73,34 @@ pub(crate) fn normalize_registry_url(url: Option<String>) -> Result<String, Koko
     Ok(value)
 }
 
-/// Registry and package downloads never follow redirects.  The registry
-/// identity is derived from the requested endpoint, so silently following a
-/// redirect could otherwise turn an official URL into an untrusted origin.
-fn registry_http_client() -> Result<reqwest::Client, KokoroError> {
+// The index and third-party downloads stay pinned to the requested URL.
+// GitHub delegates release blobs to its signed HTTPS asset host in one hop.
+pub(super) fn release_redirect(previous: &[reqwest::Url], next: &reqwest::Url) -> bool {
+    let [source] = previous else { return false };
+    let Some(name) = source.as_str().strip_prefix(OFFICIAL_PACKAGE_BASE_URL)
+        .and_then(|path| path.strip_prefix('/')) else { return false };
+    name.ends_with(".zip")
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._+".contains(&b))
+        && next.scheme() == "https"
+        && next.host_str() == Some("release-assets.githubusercontent.com")
+        && next.port().is_none()
+        && next.username().is_empty()
+        && next.password().is_none()
+        && next.fragment().is_none()
+}
+
+fn registry_http_client(archive: bool) -> Result<reqwest::Client, KokoroError> {
     reqwest::Client::builder()
         .connect_timeout(REGISTRY_CONNECT_TIMEOUT)
         .timeout(REGISTRY_REQUEST_TIMEOUT)
-        .redirect(reqwest::redirect::Policy::none())
+        .referer(false)
+        .redirect(reqwest::redirect::Policy::custom(move |attempt| {
+            if archive && release_redirect(attempt.previous(), attempt.url()) {
+                attempt.follow()
+            } else {
+                attempt.stop()
+            }
+        }))
         .build()
         .map_err(|error| {
             KokoroError::ExternalService(format!("failed to configure registry client: {error}"))
@@ -95,12 +115,12 @@ pub(crate) async fn fetch_bytes(url: &str) -> Result<Vec<u8>, KokoroError> {
             "registry downloads must use HTTPS without credentials".to_string(),
         ));
     }
-    let response = registry_http_client()?
+    let response = registry_http_client(true)?
         .get(parsed)
         .send()
         .await
         .map_err(|error| {
-            KokoroError::ExternalService(format!("failed to download registry content: {error}"))
+            KokoroError::ExternalService(format!("failed to download registry content: {}", error.without_url()))
         })?;
     require_success_status(response.status(), "registry download")?;
     if response
@@ -127,7 +147,7 @@ async fn fetch_text(url: &str) -> Result<String, KokoroError> {
             "registry URL must use HTTPS without credentials".to_string(),
         ));
     }
-    let response = registry_http_client()?
+    let response = registry_http_client(false)?
         .get(parsed)
         .send()
         .await

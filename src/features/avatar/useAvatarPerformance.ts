@@ -14,8 +14,9 @@ export interface AvatarPerformer {
 }
 
 /** Bind inputs for the lifetime of the mounted renderer in either window. */
-export function useAvatarPerformance(current: () => AvatarPerformer | null, visemes = false) {
+export function useAvatarPerformance(current: () => AvatarPerformer | null, visemes = false, enabled = true) {
   useEffect(() => {
+    if (!enabled) return;
     const subscriptions = createEventSubscriptions();
     subscriptions.listen(onChatCue, data => {
       if (chatEventMatchesView(chatApplication.getSnapshot(), data)) {
@@ -35,5 +36,5 @@ export function useAvatarPerformance(current: () => AvatarPerformer | null, vise
             releaseVisemes?.();
       audioPlayer.removeAmplitudeListener(onSpeech);
     };
-    }, [current, visemes]);
+    }, [current, visemes, enabled]);
 }

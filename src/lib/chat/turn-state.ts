@@ -12,6 +12,11 @@ export interface ChatFailureScope {
     user_message_id?: number | null;
 }
 
+export function hasDistinctTranslation(text: string, translation?: string): boolean {
+    const normalize = (value: string) => value.trim().replace(/\s+/gu, " ");
+    return !!translation?.trim() && normalize(text) !== normalize(translation);
+}
+
 export interface ChatPanelMessage {
     id?: number;
     role: "user" | "kokoro" | "tool" | "context";

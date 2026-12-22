@@ -314,6 +314,7 @@ describe("SettingsPanel persona lifecycle and isolation", () => {
       switch (command) {
         case "list_registry_entries": return { entries: [mod, second] };
         case "list_character_templates": return [];
+        case "active_mod_ids": return [];
         case "list_mods": return scan();
         case "install_mod":
         case "install_mod_from_registry": {
@@ -334,8 +335,7 @@ describe("SettingsPanel persona lifecycle and isolation", () => {
     const click = (selector: string) => act(async () => container.querySelector<HTMLButtonElement>(selector)!.click());
     await click('[data-content-tab="mod"]');
     const action = (name: string) => click(`[data-content-action="${name}"]`);
-    const loadAvailable = () => Array.from(container.querySelectorAll("button"))
-      .some(button => button.textContent === "mods.actions.load");
+    const loadAvailable = () => container.querySelector('[data-installed-action^="load:"]') !== null;
     return { action, scan, remove, loadAvailable, click, snapshot };
   }
 
@@ -358,7 +358,7 @@ describe("SettingsPanel persona lifecycle and isolation", () => {
     expect(container.querySelector('[data-content-action="manage:night-theme"]')).not.toBeNull();
   });
 
-  it("confirms removal only in Installed MODs and keeps it visible after a failed attempt", async () => {
+  it("confirms removal in Installed MODs and keeps it visible after a failed attempt", async () => {
     const { action, click, scan, remove, loadAvailable } = await openModCatalog(true);
     await action("manage:night-theme");
     expect(loadAvailable()).toBe(true);
@@ -378,7 +378,7 @@ describe("SettingsPanel persona lifecycle and isolation", () => {
     expect(container.querySelector('[data-content-action="install:night-theme"]')).not.toBeNull();
   });
 
-  it("keeps ZIP imports in the shared inventory and does not fetch the registry while refreshing local MODs", async () => {
+  it("keeps ZIP imports in the shared inventory while checking for updates", async () => {
     const { action, click, scan, snapshot, loadAvailable } = await openModCatalog();
     await action("import-zip");
     expect(loadAvailable()).toBe(true);
@@ -395,7 +395,7 @@ describe("SettingsPanel persona lifecycle and isolation", () => {
     await act(async () => release());
     await action("manage:night-theme");
     expect(container.querySelectorAll("[data-installed-mod]")).toHaveLength(2);
-    expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === "list_registry_entries")).toHaveLength(1);
+    expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === "list_registry_entries")).toHaveLength(2);
     expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === "list_character_templates")).toHaveLength(1);
   });
 

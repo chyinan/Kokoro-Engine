@@ -1,9 +1,11 @@
+import { endpointRegion } from "@/features/onboarding/provider-setup-core";
 // pattern: Imperative Shell
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { connectionHint, uniqueModels, validEndpoint } from "@/features/onboarding/connection-feedback";
 import { Check, RefreshCw, RotateCcw, Save, Wifi } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { Select } from "@/components/ui/select";
 import { clsx } from "clsx";
 import {
     OPENAI_COMPATIBLE_PRESETS,
@@ -25,6 +27,9 @@ export type ProviderSetupStepProps = Readonly<{
     onSave?: () => Promise<void> | void;
 }>;
 
+// Discovered names are trimmed and non-empty. Keep "" for the unselected placeholder.
+const manualModelOption = " ";
+
 function requiresApiKey(setup: Readonly<ProviderSetup>): boolean {
     if (setup.providerType === "ollama" || setup.providerType === "llama_cpp" || setup.providerType === "codex_runtime") return false;
     const preset = OPENAI_COMPATIBLE_PRESETS.find((candidate) => candidate.id === setup.presetId);
@@ -42,7 +47,7 @@ export function ProviderSetupStep({
     onTestConnection,
     onSave,
 }: ProviderSetupStepProps) {
-    const { t } = useTranslation();
+    const { t, i18n } = useTranslation();
     const normalized = useMemo(() => normalizeProviderSetup(setup), [setup]);
     const keyRequired = requiresApiKey(normalized);
     const [discoveredModels, setDiscoveredModels] = useState<readonly string[]>([]);
@@ -52,6 +57,7 @@ export function ProviderSetupStep({
     const [hint, setHint] = useState<string>();
     const managed = setup.providerType === "codex_runtime";
     const canDiscover = ["openai", "openai_responses", "ollama"].includes(setup.providerType);
+    const region = endpointRegion(setup.endpoint);
     const invalid = !managed && !validEndpoint(setup.endpoint);
     const needsKey = keyRequired && !normalized.apiKey;
     const missingModel = !managed && setup.providerType !== "llama_cpp" && !setup.model.trim();
@@ -74,6 +80,10 @@ export function ProviderSetupStep({
             if (current !== request.current) return;
             const choices = uniqueModels(models);
             setDiscoveredModels(choices);
+            if (choices.length && !choices.includes(setup.model)) {
+                const chatModels = choices.filter(name => !/embed|rerank/i.test(name));
+                onChange({ ...setup, model: chatModels.length === 1 ? chatModels[0] : "" });
+            }
             if (!choices.length) setHint("empty");
             setStatus(choices.length ? null : "discovery-error");
         } catch (error) {
@@ -106,7 +116,7 @@ export function ProviderSetupStep({
     const presetOptions = useMemo(
         () => [
             { id: "", label: t("onboarding.workflow.provider.custom", { defaultValue: "Custom endpoint" }) },
-            ...OPENAI_COMPATIBLE_PRESETS.map((preset) => ({ id: preset.id, label: preset.label })),
+            ...OPENAI_COMPATIBLE_PRESETS.map((preset) => ({ id: preset.id, label: i18n?.exists("providerNames." + preset.id) ? t("providerNames." + preset.id) : preset.label })),
         ],
         [t],
     );
@@ -115,7 +125,8 @@ export function ProviderSetupStep({
         // Keep the editable fields as typed. Discovery, testing, and saving
         // normalize their request; doing so here prevents clearing defaults or
         // typing the first slash of a new URL.
-        if (error) setStatus(null);
+        if (updates.model !== undefined && isDiscovering) request.current++;
+        if (error || isDiscovering) setStatus(null);
         onChange({ ...setup, ...updates });
     };
 
@@ -130,13 +141,13 @@ export function ProviderSetupStep({
             presetId: selected.id,
             providerType: selected.providerType,
             endpoint: selected.baseUrl,
-            model: selected.model,
+            model: "",
         });
     };
 
     const handleProviderTypeChange = (providerType: SupportedProviderType): void => {
         const preset = providerType === "openai" ? OPENAI_COMPATIBLE_PRESETS[0] : null;
-        onChange(normalizeProviderSetup({ providerType, presetId: preset?.id ?? null, endpoint: "", model: "", apiKey: null }));
+        onChange({ ...normalizeProviderSetup({ providerType, presetId: preset?.id ?? null, endpoint: "", model: "", apiKey: null }), model: "" });
     };
 
     return (
@@ -145,22 +156,20 @@ export function ProviderSetupStep({
                 <label className={labelClasses} htmlFor="onboarding-provider-type">
                     {t("onboarding.workflow.provider.provider_type", { defaultValue: "Provider" })}
                 </label>
-                <select
-                    id="onboarding-provider-type"
-                    value={normalized.providerType}
-                    onChange={(event) => handleProviderTypeChange(event.target.value as SupportedProviderType)}
-                    className={clsx(inputClasses, "font-mono")}
-                >
-                    <option value="openai">{t("onboarding.workflow.provider.openai", { defaultValue: "OpenAI-Compatible" })}</option>
-                    <option value="openai_responses">OpenAI Responses</option>
-                    <option value="anthropic">Anthropic</option>
-                    <option value="llama_cpp">llama.cpp</option>
-                    {managed && <option value="codex_runtime">Codex Runtime</option>}
-                    <option value="ollama">{t("onboarding.workflow.provider.ollama", { defaultValue: "Ollama (local)" })}</option>
-                </select>
-                {!managed && <p className="mt-1.5 text-xs leading-5 text-[var(--color-text-muted)]">
-                    {t(normalized.providerType === "openai" ? "connectionHelp.preset" : keyRequired ? "connectionHelp.key" : "connectionHelp.local")}
-                </p>}
+                <Select id="onboarding-provider-type" value={normalized.providerType}
+                    disabled={isSaving} onChange={value => handleProviderTypeChange(value as SupportedProviderType)}
+                    options={[
+                        { value: "openai", label: t("onboarding.workflow.provider.openai") },
+                        { value: "openai_responses", label: "OpenAI Responses" },
+                        { value: "anthropic", label: "Anthropic (Claude)" },
+                        { value: "llama_cpp", label: "llama.cpp" },
+                        ...(managed ? [{ value: "codex_runtime", label: "Codex Runtime" }] : []),
+                        { value: "ollama", label: t("onboarding.workflow.provider.ollama") },
+                    ]} />
+                {!managed && !keyRequired &&
+                    <p className="mt-1.5 text-xs leading-5 text-[var(--color-text-muted)]">
+                        {t("connectionHelp.local")}
+                    </p>}
             </div>
 
             {normalized.providerType === "openai" && (
@@ -168,14 +177,9 @@ export function ProviderSetupStep({
                     <label className={labelClasses} htmlFor="onboarding-provider-preset">
                         {t("onboarding.workflow.provider.preset", { defaultValue: "Preset" })}
                     </label>
-                    <select
-                        id="onboarding-provider-preset"
-                        value={normalized.presetId ?? ""}
-                        onChange={(event) => handlePresetChange(event.target.value)}
-                        className={clsx(inputClasses, "font-mono")}
-                    >
-                        {presetOptions.map((preset) => <option key={preset.id} value={preset.id}>{preset.label}</option>)}
-                    </select>
+                    <Select searchable searchPlaceholder={t("onboarding.workflow.provider.preset")} id="onboarding-provider-preset" value={normalized.presetId ?? ""}
+                        disabled={isSaving} onChange={handlePresetChange}
+                        options={presetOptions.map(({ id, label }) => ({ value: id, label }))} />
                 </div>
             )}
 
@@ -193,6 +197,7 @@ export function ProviderSetupStep({
                     placeholder={normalized.endpoint}
                     required
                 />
+        {region && <p className="mt-1.5 text-xs text-[var(--color-text-secondary)]">{t("connectionHelp." + region)}</p>}
             </div>}
 
             {keyRequired && (
@@ -230,25 +235,28 @@ export function ProviderSetupStep({
                             : t("onboarding.workflow.provider.discover", { defaultValue: "Discover models" })}
                     </button>}
                 </div>
-                <input
-                    id="onboarding-provider-model"
-                    type="text"
-                    value={setup.model}
-                    placeholder={normalized.model}
-                    onChange={(event) => update({ model: event.target.value })}
-                    className={clsx(inputClasses, "font-mono")}
-                    required={missingModel}
-                />
-                {discoveredModels.length > 0 && <select aria-label={t("connectionHelp.pick")}
-                    value={discoveredModels.includes(setup.model) ? setup.model : ""}
-                    className={clsx(inputClasses, "mt-2")} onChange={e => update({ model: e.target.value })}>
-                    <option value="" disabled>{t("connectionHelp.pick")} ({discoveredModels.length})</option>
-                    {discoveredModels.map(model => <option key={model} value={model}>{model}</option>)}
-                </select>}
+                {discoveredModels.length ? (
+                    <Select id="onboarding-provider-model" value={setup.model} disabled={isSaving}
+                        searchable searchPlaceholder={t("connectionHelp.pick")} placeholder={t("connectionHelp.pick")}
+                        onChange={model => {
+                            if (model === manualModelOption) {
+                                setDiscoveredModels([]);
+                                update({ model: "" });
+                            } else update({ model });
+                        }}
+                        options={[
+                            ...discoveredModels.map(value => ({ value, label: value })),
+                            { value: manualModelOption, label: t("onboarding.intro.manual") },
+                        ]} />
+                ) : (
+                    <input id="onboarding-provider-model" type="text" value={setup.model}
+                        placeholder={t("connectionHelp.pick")} onChange={event => update({ model: event.target.value })}
+                        className={clsx(inputClasses, "font-mono")} required={missingModel} />
+                )}
             </div>
 
-            {!error && blocked && <p role="status" className="text-xs text-[var(--color-text-muted)]">
-                {t(invalid ? "connectionHelp.address" : needsKey ? "connectionHelp.key" : "connectionHelp.pick")}
+            {!error && (invalid || needsKey) && <p role="status" className="text-xs text-[var(--color-text-muted)]">
+                {t(invalid ? "connectionHelp.address" : "connectionHelp.key")}
             </p>}
             {error && <p role="alert" className="rounded-lg bg-red-400/10 px-3 py-2 text-xs text-red-300">{error}</p>}
             {connectionResult && (

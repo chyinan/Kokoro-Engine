@@ -1,0 +1,14 @@
+{
+  "id": "pine-study",
+  "name": "松间自习室",
+  "variables": {
+    "--color-accent": "#91e8c1",
+    "--color-bg-primary": "#102726",
+    "--color-bg-surface": "#102726e8",
+    "--color-bg-elevated": "#102726",
+    "--color-text-secondary": "#91e8c1",
+    "--color-border": "#91e8c138",
+    "--color-border-accent": "#91e8c188",
+    "--color-accent-subtle": "#91e8c118"
+  }
+}

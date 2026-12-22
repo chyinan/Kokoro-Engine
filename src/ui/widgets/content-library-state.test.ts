@@ -31,7 +31,7 @@ const character: RegistryEntry = {
   sha256: "a".repeat(64),
   trust: "official",
   trust_source: CONTENT_LIBRARY_OFFICIAL_REGISTRY,
-  registry_identity: "github.com/chyinan/Kokoro-Engine/registry-v1",
+  registry_identity: "github.com/chyinan/Kokoro-Registry/registry-v1",
   permissions: [],
   recommendations: { vision: false, memory: true, mcp_servers: [], bot_platforms: [] },
 };

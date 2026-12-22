@@ -134,16 +134,11 @@ export default function BackgroundTab({
 
             {/* ── Section 1: Image Asset Library (Direct storage, immediate effect) ── */}
             <div className="settings-section space-y-4">
-                <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2">
-                        <Database size={15} className="text-[var(--color-accent)]" />
-                        <h3 className={sectionHeadingClasses}>
-                            {t("settings.background.library.title")}
-                        </h3>
-                    </div>
-                    <span className="text-[10px] px-2 py-0.5 rounded-full font-mono font-medium tracking-wide bg-[var(--color-accent)]/10 text-[var(--color-accent)] border border-[var(--color-accent)]/20">
-                        {t("settings.background.library.badge")}
-                    </span>
+                <div className="flex items-center gap-2">
+                    <Database size={15} className="text-[var(--color-accent)]" />
+                    <h3 className={sectionHeadingClasses}>
+                        {t("settings.background.library.title")}
+                    </h3>
                 </div>
 
                 <p className="text-xs text-[var(--color-text-muted)] leading-relaxed">

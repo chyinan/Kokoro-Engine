@@ -38,7 +38,7 @@ following is a complete minimal manifest with explicit optional fields:
   "name": "My MOD",
   "version": "0.1.0",
   "description": "A small interface enhancement.",
-  "engine_version": ">=0.3.1, <0.5.0",
+  "engine_version": ">=0.3.1, <0.6.0",
   "layout": "layout.json",
   "theme": "theme.json",
   "components": {
@@ -125,3 +125,24 @@ or bundled asset requires a new version and checksum.
 The maintainer reviews the source, archive paths, permissions, compatibility,
 and license terms before merging. A passing checksum is necessary for
 publication but is never a substitute for reviewing executable code.
+
+## Localized names and descriptions
+
+Keep the required top-level `name` and `description` as defaults. An optional
+`locales` object in `mod.json` contains pairs of plain strings indexed by
+language tag. The market reads the same metadata from the generated index.
+Installed mods resolve their own metadata offline. Exact locale takes precedence
+over the base language and the manifest defaults.
+
+```json
+{
+  "name": "Lunar Desk",
+  "description": "Pale violet accents on deep indigo panels.",
+  "locales": {
+    "zh": { "name": "月海书桌", "description": "淡紫色高光与深蓝紫色面板。" },
+    "zh-TW": { "name": "月海書桌", "description": "淡紫色亮點搭配深藍紫色面板。" }
+  }
+}
+```
+
+Bump the mod version when updating translations. IDs and permission names stay stable.

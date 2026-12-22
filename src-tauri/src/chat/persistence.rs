@@ -6,6 +6,22 @@ use sqlx::{Sqlite, SqlitePool, Transaction};
 /// preparation. The per-message context budget is applied separately.
 pub(crate) const MAX_USER_INPUT_BYTES: usize = 256 * 1024;
 
+// Keep the tracked greeting when a legacy copy also occupies the first row.
+pub(crate) const CONVERSATION_HISTORY: &str = "
+    SELECT id, role, content, metadata, created_at FROM conversation_messages
+    WHERE conversation_id = ?1 AND id NOT IN (
+        SELECT first.id FROM conversation_messages first
+        JOIN conversations c ON c.id = first.conversation_id
+        JOIN characters ch ON ch.id = c.character_id
+        JOIN conversation_messages tracked ON tracked.id = ch.greeting_message_id
+        WHERE first.id = (SELECT MIN(id) FROM conversation_messages WHERE conversation_id = ?1)
+          AND tracked.id = (SELECT MIN(id) FROM conversation_messages WHERE conversation_id = ?1 AND id > first.id)
+          AND first.role = 'assistant' AND tracked.role = 'assistant'
+          AND first.metadata IS NULL AND tracked.metadata IS NULL
+          AND first.content = ch.greeting AND tracked.content = ch.greeting
+    ) ORDER BY id ASC";
+
+
 /// Original PR2 transport identity, before main's length-prefixed identity was
 /// adopted. Only trusted adapters can derive this alias from a platform message.
 pub(crate) fn legacy_external_identity(platform: &str, peer: &str, message: &str) -> String {

@@ -3,7 +3,7 @@ import { useState, useEffect, useId, useLayoutEffect, useRef } from "react";
 import { useActionDialog } from "@/ui/widgets/ActionDialog";
 import { clsx } from "clsx";
 import { useTranslation } from "react-i18next";
-import { EyeOff, Eye, FolderOpen, RefreshCw, Trash2, Check, Download, Pencil, Globe2, ChevronLeft } from "lucide-react";
+import { EyeOff, Eye, FolderOpen, SlidersHorizontal, RefreshCw, Trash2, Check, Download, Pencil, Globe2, ChevronLeft } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { labelClasses } from "../../styles/settings-primitives";
@@ -11,6 +11,8 @@ import { Select } from "@/components/ui/select";
 import { distribution } from "@/lib/distribution";
 import { DEFAULT_VRM_MODEL_ID, DEFAULT_VRM_MODEL_NAME } from "@/lib/generated/ipc";
 import { ModelCard, ModelPreview, type PreviewModel } from "./ModelPreview";
+import { Live2dCuePreview, type CuePreviewRequest } from "./Live2dCuePreview";
+import { Live2dCueSuggestions } from "./Live2dCueSuggestions";
 import VrmModelPicker, { type VrmMutation } from "./VrmModelPicker";
 import {
     importLive2dZip,
@@ -22,7 +24,6 @@ import {
     renameLive2dModel,
     getLive2dModelProfile,
     saveLive2dModelProfile,
-    playCue,
     BUILTIN_LIVE2D_MODEL_PATH,
 } from "../../../lib/kokoro-bridge";
 import type { Live2dCueBinding, Live2dModelInfo, Live2dModelProfile } from "../../../lib/kokoro-bridge";
@@ -80,9 +81,11 @@ const buildInteractionSemanticKey = (gesture: string, area: string) =>
 
 const parseInteractionSemanticKey = (key: string) => {
     const suffix = key.startsWith("interaction:") ? key.slice("interaction:".length) : key;
-    const lastUnderscore = suffix.lastIndexOf("_");
-    if (lastUnderscore === -1) return { gesture: suffix || "tap", area: "face" };
-    return { gesture: suffix.slice(0, lastUnderscore) || "tap", area: suffix.slice(lastUnderscore + 1) || "face" };
+    // Both the gesture and a model-defined hit area can contain underscores.
+    const gesture = INTERACTION_GESTURES.find(({ value }) => suffix.startsWith(`${value}_`));
+    const separator = gesture?.value.length ?? suffix.lastIndexOf("_");
+    if (separator === -1) return { gesture: suffix || "tap", area: "face" };
+    return { gesture: suffix.slice(0, separator) || "tap", area: suffix.slice(separator + 1) || "face" };
 };
 
 export interface ModelTabProps {
@@ -125,6 +128,10 @@ export default function ModelTab(props: ModelTabProps) {
     const lastVrm = useRef<string | null>(null);
     const [choosingVrm, setChoosingVrm] = useState(false);
     const showVrm = choosingVrm || vrmModel !== null || !import.meta.env.KOKORO_HAS_HIYORI;
+
+    const cueOnly = !showVrm && !distribution.allowCustomLive2d;
+    const editorLabel = t(cueOnly ? "settings.model.preview.cueManagement" : "settings.model.preview.library");
+    const EditorIcon = cueOnly ? SlidersHorizontal : FolderOpen;
 
     const switchModelType = (vrm: boolean) => {
         if (vrm === showVrm) {
@@ -171,7 +178,7 @@ export default function ModelTab(props: ModelTabProps) {
                             <h3>{t("settings.model.preview.select")}</h3>
                             <button ref={openLibraryButton} type="button" className="model-library-toggle" aria-controls={libraryId}
                                 onClick={() => setLibraryOpen(true)}>
-                                <FolderOpen size={16} />{t("settings.model.preview.library")}
+                                <EditorIcon size={16} aria-hidden="true" />{editorLabel}
                             </button>
                         </div>
                         <div role="group" aria-label={t("settings.model.type")} className="model-cards">
@@ -194,7 +201,7 @@ export default function ModelTab(props: ModelTabProps) {
                         }}>
                         <ChevronLeft size={17} />{t("settings.model.preview.select")}
                     </button>
-                    <h3>{showVrm ? "VRM" : "Live2D"} · {t("settings.model.preview.library")}</h3>
+                    <h3>{showVrm ? "VRM" : "Live2D"} · {editorLabel}</h3>
                 </div>
                 {showVrm && onVrmModelChange && (
                     <VrmModelPicker
@@ -209,7 +216,7 @@ export default function ModelTab(props: ModelTabProps) {
                         deleteDisabled={props.settingsWritePending}
                     />
                 )}
-                {!showVrm && <Live2DModelEditor {...props} onSelectedName={setLiveName} />}
+                {!showVrm && <Live2DModelEditor {...props} isActive={libraryOpen && isActive} onSelectedName={setLiveName} />}
             </section>
         </div>
     );
@@ -293,16 +300,18 @@ function ModelDisplayControls({
     );
 }
 
-function Live2DModelEditor({ customModelPath, onCustomModelPathChange, onSelectedName }: ModelTabProps & {
+function Live2DModelEditor({ isActive, customModelPath, onCustomModelPathChange, onSelectedName }: ModelTabProps & {
     onSelectedName: (name?: string) => void;
 }) {
     const { t } = useTranslation();
     const { ask, dialog } = useActionDialog();
-    const interactionGestureLabel = (value: string) => t(`settings.model.mapping.gestures.${value === "*" ? "any" : value}`);
-    const interactionAreaLabel = (value: string) => {
-        const key = value === "*" ? "any" : value;
-        const translated = t(`settings.model.mapping.areas.${key}`);
-        return translated === `settings.model.mapping.areas.${key}` ? value : translated;
+    const interactionGestureLabel = (value: string) =>
+        t(`settings.model.mapping.gestures.${value === "*" ? "any" : value}`, { defaultValue: value });
+    const interactionAreaLabel = (value: string) =>
+        t(`settings.model.mapping.areas.${value === "*" ? "any" : value}`, { defaultValue: value });
+    const interactionLabel = (key: string) => {
+        const { gesture, area } = parseInteractionSemanticKey(key);
+        return `${interactionGestureLabel(gesture)} · ${interactionAreaLabel(area)}`;
     };
     const [isImporting, setIsImporting] = useState(false);
     const exportInFlight = useRef(false);
@@ -328,6 +337,9 @@ function Live2DModelEditor({ customModelPath, onCustomModelPathChange, onSelecte
     const [isProfileLoading, setIsProfileLoading] = useState(false);
     const [isProfileSaving, setIsProfileSaving] = useState(false);
     const [profileSaveError, setProfileSaveError] = useState<string | null>(null);
+    const [preview, setPreview] = useState<CuePreviewRequest | null>(null);
+    const cueEditorRef = useRef<HTMLDivElement>(null);
+    const interactionEditorRef = useRef<HTMLDivElement>(null);
     const [cueDraft, setCueDraft] = useState(emptyCueDraft);
     const [excludedPromptCue, setExcludedPromptCue] = useState("");
     const [interactionDraft, setInteractionDraft] = useState(emptyInteractionDraft);
@@ -367,6 +379,7 @@ function Live2DModelEditor({ customModelPath, onCustomModelPathChange, onSelecte
         setModelProfile(null);
         setProfileSaveError(null);
         setIsProfileSaving(false);
+        setPreview(null);
         setCueDraft(emptyCueDraft);
         setInteractionDraft(emptyInteractionDraft);
         setExcludedPromptCue("");
@@ -553,7 +566,7 @@ function Live2DModelEditor({ customModelPath, onCustomModelPathChange, onSelecte
         const nextCueMap = { ...modelProfile.cue_map };
         delete nextCueMap[cue];
         await persistProfile({ ...modelProfile, cue_map: nextCueMap }, () => {
-            setCueDraft(current => current === cueDraft && current.name.trim() === cue ? emptyCueDraft : current);
+            setCueDraft(current => (current.key === cue || (current === cueDraft && current.name.trim() === cue)) ? emptyCueDraft : current);
         });
     };
 
@@ -570,15 +583,22 @@ function Live2DModelEditor({ customModelPath, onCustomModelPathChange, onSelecte
         });
     };
 
-    const handlePreviewCue = async (cue: string) => {
-        const trimmed = cue.trim();
-        if (!trimmed) return;
-        try {
-            await playCue(trimmed);
-        } catch (error) {
-            console.error("Failed to preview cue:", error);
-        }
+    const handlePreviewCue = (name: string) => {
+        const binding = modelProfile?.cue_map[name];
+        if (binding) setPreview({ name, expression: binding.expression, motion: binding.motion_group });
     };
+
+    useLayoutEffect(() => {
+        if (cueDraft.key === null || !isActive) return;
+        cueEditorRef.current?.querySelector("input")?.focus({ preventScroll: true });
+        cueEditorRef.current?.scrollIntoView?.({ block: "nearest" });
+    }, [cueDraft.key, isActive]);
+
+    useLayoutEffect(() => {
+        if (interactionDraft.key === null || !isActive) return;
+        interactionEditorRef.current?.querySelector("button")?.focus({ preventScroll: true });
+        interactionEditorRef.current?.scrollIntoView?.({ block: "nearest" });
+    }, [interactionDraft.key, isActive]);
 
     const handleSaveInteractionMapping = async () => {
         if (!modelProfile) return;
@@ -607,7 +627,9 @@ function Live2DModelEditor({ customModelPath, onCustomModelPathChange, onSelecte
         if (!modelProfile) return;
         const nextMap = { ...modelProfile.semantic_cue_map };
         delete nextMap[key];
-        await persistProfile({ ...modelProfile, semantic_cue_map: nextMap });
+        await persistProfile({ ...modelProfile, semantic_cue_map: nextMap }, () => {
+            setInteractionDraft(current => current.key === key ? emptyInteractionDraft : current);
+        });
     };
 
     const interactionEntries = modelProfile
@@ -631,6 +653,102 @@ function Live2DModelEditor({ customModelPath, onCustomModelPathChange, onSelecte
     const includablePromptCueNames = modelProfile
         ? availableCueNames.filter((cue) => !modelProfile.cue_map[cue]?.exclude_from_prompt)
         : [];
+
+    const cueEditor = modelProfile && (
+        <div className="cue-editor" ref={cueEditorRef}>
+            <div className="cue-fields">
+                <input
+                    aria-label={t("settings.model.mapping.placeholders.cue_name")}
+                    value={cueDraft.name}
+                    onChange={(e) => setCueDraft({ ...cueDraft, name: e.target.value })}
+                    placeholder={t("settings.model.mapping.placeholders.cue_name")}
+                    className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-surface-soft)] px-3 py-2 text-sm text-[var(--color-text-primary)] outline-none"
+                />
+                <Select
+                    ariaLabel={t("settings.model.mapping.expressionLabel")}
+                    value={cueDraft.expression}
+                    onChange={expression => setCueDraft({ ...cueDraft, expression })}
+                    options={[
+                        { value: "", label: t("settings.model.mapping.options.no_expression") },
+                        ...modelProfile.available_expressions.map((expression) => ({ value: expression, label: expression })),
+                    ]}
+                />
+                <Select
+                    ariaLabel={t("settings.model.mapping.motionLabel")}
+                    value={cueDraft.motionGroup}
+                    onChange={motionGroup => setCueDraft({ ...cueDraft, motionGroup })}
+                    options={[
+                        { value: "", label: t("settings.model.mapping.options.no_motion_group") },
+                        ...Object.entries(modelProfile.available_motion_groups).map(([group, count]) => ({ value: group, label: `${group} (${count})` })),
+                    ]}
+                />
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+                <button type="button" className="cue-try" disabled={!cueDraft.expression && !cueDraft.motionGroup}
+                    onClick={() => setPreview({ name: [cueDraft.name.trim(), cueDraft.expression, cueDraft.motionGroup].filter(Boolean).join(" · "),
+                        motion: cueDraft.motionGroup, expression: cueDraft.expression })}>
+                    {t("settings.model.mapping.tryDraft")}
+                </button>
+                <button
+                    onClick={handleSaveCue}
+                    disabled={isProfileSaving || !cueDraft.name.trim() || (!cueDraft.expression && !cueDraft.motionGroup)}
+                    className="rounded-lg bg-[var(--color-accent)] px-3 py-2 text-sm font-medium text-black disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                    {t("settings.model.mapping.actions.save_cue")}
+                </button>
+                <button
+                    onClick={() => setCueDraft(emptyCueDraft)}
+                    className="rounded-lg border border-[var(--color-border)] px-3 py-2 text-sm text-[var(--color-text-secondary)]"
+                >
+                    {t(cueDraft.key ? "common.actions.cancel" : "settings.model.mapping.actions.clear")}
+                </button>
+            </div>
+        </div>
+    );
+
+    const interactionEditor = modelProfile && (
+        <div className="cue-editor" ref={interactionEditorRef}>
+            <div className="cue-fields">
+                <Select
+                    value={interactionDraft.gesture}
+                    onChange={gesture => setInteractionDraft({ ...interactionDraft, gesture })}
+                    options={INTERACTION_GESTURES.map((gesture) => ({ value: gesture.value, label: interactionGestureLabel(gesture.value) }))}
+                />
+                <Select
+                    value={interactionDraft.area}
+                    onChange={area => setInteractionDraft({ ...interactionDraft, area })}
+                    options={interactionAreaOptions.map((area) => ({ value: area, label: interactionAreaLabel(area) }))}
+                />
+                <Select
+                    value={interactionDraft.cue}
+                    onChange={cue => setInteractionDraft({ ...interactionDraft, cue })}
+                    options={[
+                        { value: "", label: t("settings.model.mapping.options.select_cue") },
+                        ...availableCueNames.map((cue) => ({ value: cue, label: cue })),
+                    ]}
+                />
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+                <button type="button" className="cue-try" disabled={!modelProfile.cue_map[interactionDraft.cue]}
+                    onClick={() => handlePreviewCue(interactionDraft.cue)}>{t("settings.model.mapping.tryDraft")}</button>
+                <button
+                    onClick={handleSaveInteractionMapping}
+                    disabled={isProfileSaving || !interactionDraft.cue.trim()}
+                    className="rounded-lg bg-[var(--color-accent)] px-3 py-2 text-sm font-medium text-black disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                    {t("settings.model.mapping.actions.save_interaction")}
+                </button>
+                <button
+                    onClick={() => setInteractionDraft(emptyInteractionDraft)}
+                    className="rounded-lg border border-[var(--color-border)] px-3 py-2 text-sm text-[var(--color-text-secondary)]"
+                >
+                    {t(interactionDraft.key ? "common.actions.cancel" : "settings.model.mapping.actions.clear")}
+                </button>
+            </div>
+        </div>
+    );
 
     return (
         <div className="space-y-5">
@@ -836,12 +954,11 @@ function Live2DModelEditor({ customModelPath, onCustomModelPathChange, onSelecte
                 )}
             </div>}
 
-            <div className="space-y-3 rounded-xl border border-[var(--color-border)] bg-black/10 p-4">
+            <div className="cue-workspace">
+                {isActive && modelProfile && <Live2dCuePreview key={effectiveModelPath} path={effectiveModelPath} request={preview} />}
+                <div className="cue-mappings space-y-3 min-w-0">
                 <div>
-                    <label className={labelClasses}>{t("settings.model.mapping.cues.title")}</label>
-                    <p className="text-xs text-[var(--color-text-muted)] mt-1">
-                        {t("settings.model.mapping.cues.desc")}
-                    </p>
+                    <h3 className={labelClasses}>{t("settings.model.mapping.cues.title")}</h3>
                 </div>
 
                 {isProfileLoading && (
@@ -849,7 +966,7 @@ function Live2DModelEditor({ customModelPath, onCustomModelPathChange, onSelecte
                 )}
 
                 {profileSaveError !== null && (
-                    <p role="alert" className="break-words text-sm text-red-400">
+                    <p role="alert" className="sticky bottom-0 z-10 rounded-lg bg-[var(--color-bg-primary)] p-2 break-words text-sm text-red-400">
                         {t("settings.model.mapping.save_error", { error: profileSaveError })}
                     </p>
                 )}
@@ -862,49 +979,21 @@ function Live2DModelEditor({ customModelPath, onCustomModelPathChange, onSelecte
 
                 {modelProfile && (
                     <>
-                        <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-                            <input
-                                value={cueDraft.name}
-                                onChange={(e) => setCueDraft({ ...cueDraft, name: e.target.value })}
-                                placeholder={t("settings.model.mapping.placeholders.cue_name")}
-                                className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-surface-soft)] px-3 py-2 text-sm text-[var(--color-text-primary)] outline-none"
-                            />
-                            <Select
-                                value={cueDraft.expression}
-                                onChange={expression => setCueDraft({ ...cueDraft, expression })}
-                                options={[
-                                    { value: "", label: t("settings.model.mapping.options.no_expression") },
-                                    ...modelProfile.available_expressions.map((expression) => ({ value: expression, label: expression })),
-                                ]}
-                            />
-                            <Select
-                                value={cueDraft.motionGroup}
-                                onChange={motionGroup => setCueDraft({ ...cueDraft, motionGroup })}
-                                options={[
-                                    { value: "", label: t("settings.model.mapping.options.no_motion_group") },
-                                    ...Object.entries(modelProfile.available_motion_groups).map(([group, count]) => ({ value: group, label: `${group} (${count})` })),
-                                ]}
-                            />
-                        </div>
-
-                        <div className="flex items-center gap-2">
-                            <button
-                                onClick={handleSaveCue}
-                                disabled={isProfileSaving || !cueDraft.name.trim() || (!cueDraft.expression && !cueDraft.motionGroup)}
-                                className="rounded-lg bg-[var(--color-accent)] px-3 py-2 text-sm font-medium text-white disabled:cursor-not-allowed disabled:opacity-50"
-                            >
-                                {t("settings.model.mapping.actions.save_cue")}
-                            </button>
-                            <button
-                                onClick={() => setCueDraft(emptyCueDraft)}
-                                className="rounded-lg border border-[var(--color-border)] px-3 py-2 text-sm text-[var(--color-text-secondary)]"
-                            >
-                                {t("settings.model.mapping.actions.clear")}
-                            </button>
-                        </div>
-
-                        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-                            <div className="rounded-lg border border-[var(--color-border)] p-3">
+                        <Live2dCueSuggestions
+                            key={effectiveModelPath}
+                            profile={modelProfile}
+                            draftName={cueDraft.name}
+                            saving={isProfileSaving}
+                            onApply={(additions, onSaved) => persistProfile({
+                                ...modelProfile,
+                                cue_map: { ...additions, ...modelProfile.cue_map },
+                            }, onSaved)}
+                        />
+                        {cueDraft.key === null && cueEditor}
+                        <details className="settings-fold">
+                            <summary>{t("settings.model.mapping.resources")}</summary>
+                        <div className="grid grid-cols-1 gap-3 ">
+                            <div hidden={!modelProfile.available_expressions.length}>
                                 <p className="text-xs font-semibold uppercase tracking-wider text-[var(--color-text-muted)]">
                                     {t("settings.model.mapping.available_expressions", { count: modelProfile.available_expressions.length })}
                                 </p>
@@ -913,7 +1002,7 @@ function Live2DModelEditor({ customModelPath, onCustomModelPathChange, onSelecte
                                         <div key={expression} className="flex items-center gap-2 rounded-full bg-white/5 px-2 py-1 text-xs text-[var(--color-text-secondary)]">
                                             <span>{expression}</span>
                                             <button
-                                                onClick={() => handlePreviewCue(expression)}
+                                                onClick={() => setPreview({ name: expression, expression })}
                                                 className="rounded border border-[var(--color-border)] px-1.5 py-0.5 text-[10px] text-[var(--color-text-secondary)]"
                                             >
                                                 {t("common.actions.preview")}
@@ -931,7 +1020,7 @@ function Live2DModelEditor({ customModelPath, onCustomModelPathChange, onSelecte
                                         <div key={group} className="flex items-center gap-2 rounded-full bg-white/5 px-2 py-1 text-xs text-[var(--color-text-secondary)]">
                                             <span>{group} ({count})</span>
                                             <button
-                                                onClick={() => handlePreviewCue(group)}
+                                                onClick={() => setPreview({ name: group, motion: group })}
                                                 className="rounded border border-[var(--color-border)] px-1.5 py-0.5 text-[10px] text-[var(--color-text-secondary)]"
                                             >
                                                 {t("common.actions.preview")}
@@ -942,6 +1031,7 @@ function Live2DModelEditor({ customModelPath, onCustomModelPathChange, onSelecte
                             </div>
                         </div>
 
+                        </details>
                         <div className="space-y-2">
                             <p className="text-xs font-semibold uppercase tracking-wider text-[var(--color-text-muted)]">
                                 {t("settings.model.mapping.configured_cues", { count: Object.keys(modelProfile.cue_map).length })}
@@ -952,14 +1042,16 @@ function Live2DModelEditor({ customModelPath, onCustomModelPathChange, onSelecte
                             {Object.entries(modelProfile.cue_map).map(([cue, binding]) => (
                                 <div
                                     key={cue}
+                                    data-editing={cueDraft.key === cue}
                                     className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--color-border)] bg-black/10 px-3 py-2"
                                 >
                                     <div className="min-w-0">
-                                        <p className="font-mono text-sm text-[var(--color-text-primary)]">{cue}</p>
+                                        <p className="text-sm font-semibold text-[var(--color-text-primary)]">{cue}</p>
                                         <p className="text-xs text-[var(--color-text-muted)]">
-                                            {binding.expression ? t("settings.model.mapping.summary.expression", { value: binding.expression }) : t("settings.model.mapping.summary.expression_none")}
-                                            {" · "}
-                                            {binding.motion_group ? t("settings.model.mapping.summary.motion", { value: binding.motion_group }) : t("settings.model.mapping.summary.motion_none")}
+                                            {[
+                                                binding.expression && t("settings.model.mapping.summary.expression", { value: binding.expression }),
+                                                binding.motion_group && t("settings.model.mapping.summary.motion", { value: binding.motion_group }),
+                                            ].filter(Boolean).join(" · ") || t("settings.model.mapping.summary.motion_none")}
                                             {binding.exclude_from_prompt ? ` · ${t("settings.model.mapping.summary.prompt_hidden")}` : ""}
                                         </p>
                                     </div>
@@ -984,6 +1076,7 @@ function Live2DModelEditor({ customModelPath, onCustomModelPathChange, onSelecte
                                             {t("common.actions.delete")}
                                         </button>
                                     </div>
+                                    {cueDraft.key === cue && cueEditor}
                                 </div>
                             ))}
                         </div>
@@ -1056,43 +1149,7 @@ function Live2DModelEditor({ customModelPath, onCustomModelPathChange, onSelecte
                                 </p>
                             </div>
 
-                            <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-                                <Select
-                                    value={interactionDraft.gesture}
-                                    onChange={gesture => setInteractionDraft({ ...interactionDraft, gesture })}
-                                    options={INTERACTION_GESTURES.map((gesture) => ({ value: gesture.value, label: interactionGestureLabel(gesture.value) }))}
-                                />
-                                <Select
-                                    value={interactionDraft.area}
-                                    onChange={area => setInteractionDraft({ ...interactionDraft, area })}
-                                    options={interactionAreaOptions.map((area) => ({ value: area, label: interactionAreaLabel(area) }))}
-                                />
-                                <Select
-                                    value={interactionDraft.cue}
-                                    onChange={cue => setInteractionDraft({ ...interactionDraft, cue })}
-                                    options={[
-                                        { value: "", label: t("settings.model.mapping.options.select_cue") },
-                                        ...availableCueNames.map((cue) => ({ value: cue, label: cue })),
-                                    ]}
-                                />
-                            </div>
-
-                            <div className="flex items-center gap-2">
-                                <button
-                                    onClick={handleSaveInteractionMapping}
-                                    disabled={isProfileSaving || !interactionDraft.cue.trim()}
-                                    className="rounded-lg bg-[var(--color-accent)] px-3 py-2 text-sm font-medium text-white disabled:cursor-not-allowed disabled:opacity-50"
-                                >
-                                    {t("settings.model.mapping.actions.save_interaction")}
-                                </button>
-                                <button
-                                    onClick={() => setInteractionDraft(emptyInteractionDraft)}
-                                    className="rounded-lg border border-[var(--color-border)] px-3 py-2 text-sm text-[var(--color-text-secondary)]"
-                                >
-                                    {t("settings.model.mapping.actions.clear")}
-                                </button>
-                            </div>
-
+                            {interactionDraft.key === null && interactionEditor}
                             <div className="space-y-2">
                                 <p className="text-xs font-semibold uppercase tracking-wider text-[var(--color-text-muted)]">
                                     {t("settings.model.mapping.interactions.configured", { count: interactionEntries.length })}
@@ -1103,13 +1160,15 @@ function Live2DModelEditor({ customModelPath, onCustomModelPathChange, onSelecte
                                 {interactionEntries.map(([key, cue]) => (
                                     <div
                                         key={key}
-                                        className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--color-border)] bg-black/10 px-3 py-2"
+                                        data-editing={interactionDraft.key === key}
+                                    className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--color-border)] bg-black/10 px-3 py-2"
                                     >
                                         <div className="min-w-0">
-                                            <p className="font-mono text-sm text-[var(--color-text-primary)]">{key}</p>
+                                            <p className="break-words text-sm text-[var(--color-text-primary)]">{interactionLabel(key)}</p>
                                             <p className="text-xs text-[var(--color-text-muted)]">{t("settings.model.mapping.summary.cue", { value: cue })}</p>
                                         </div>
                                         <div className="flex items-center gap-2">
+                                            <button type="button" className="cue-try" onClick={() => handlePreviewCue(cue)}>{t("common.actions.preview")}</button>
                                             <button
                                                 onClick={() => handleEditInteractionMapping(key, cue)}
                                                 className="rounded-md border border-[var(--color-border)] px-2 py-1 text-xs text-[var(--color-text-secondary)]"
@@ -1124,6 +1183,7 @@ function Live2DModelEditor({ customModelPath, onCustomModelPathChange, onSelecte
                                                 {t("common.actions.delete")}
                                             </button>
                                         </div>
+                                    {interactionDraft.key === key && interactionEditor}
                                     </div>
                                 ))}
                             </div>
@@ -1131,6 +1191,7 @@ function Live2DModelEditor({ customModelPath, onCustomModelPathChange, onSelecte
 
                     </>
                 )}
+                </div>
             </div>
         </div>
     );

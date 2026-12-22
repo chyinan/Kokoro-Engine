@@ -98,6 +98,7 @@ fn create_directory_redirect(link: &std::path::Path, destination: &std::path::Pa
 fn registry_entry(id: &str, version: &str, bytes: &[u8]) -> RegistryEntry {
     use sha2::{Digest, Sha256};
     RegistryEntry {
+        locales: Default::default(),
         content_type: "mod".to_string(),
         id: id.to_string(),
         name: "Registry MOD".to_string(),
@@ -531,4 +532,36 @@ fn mod_install_rejects_a_redirected_parent_of_an_existing_managed_root() {
 
     assert!(error.to_string().contains("regular directory"), "{error}");
     assert!(!outside.join("mods/parent-redirect").exists());
+}
+
+#[test]
+fn shipped_companions_install_side_by_side_and_remove_independently() {
+    let root = TempDir::new().unwrap();
+    let version = Version::parse(env!("CARGO_PKG_VERSION")).unwrap();
+    let mods = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../mods");
+    let ids = [
+        "joint-diary", "music-companion", "daily-greetings",
+        "companion-letters", "smart-reminders", "weather-assistant", "water-reminders",
+        "todo-list", "system-monitor", "daily-fortune", "memory-capsule",
+    ];
+    for id in ids {
+        let source = mods.join(id);
+        let manifest = fs::read_to_string(source.join("mod.json")).unwrap();
+        let layout = fs::read(source.join("companion.json")).unwrap();
+        let bytes = archive(&manifest, Some(("companion.json", &layout)));
+        let result = install_mod_archive(
+            &bytes, root.path(), &version, true, ModInstallSource::Local,
+        ).unwrap();
+        assert_eq!(result.manifest.id, id);
+        assert!(result.manifest.allowed_in_distribution());
+        let layout: serde_json::Value = serde_json::from_slice(
+            &fs::read(root.path().join(id).join("companion.json")).unwrap(),
+        ).unwrap();
+        assert_eq!(layout["companion"], id);
+    }
+    for id in ids {
+        assert!(root.path().join(id).is_dir());
+        remove_installed_mod(root.path(), id).unwrap();
+        assert!(!root.path().join(id).exists());
+    }
 }

@@ -4,7 +4,7 @@ import { clsx } from "clsx";
 import { ChevronDown, Plus, Save, Trash2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Select } from "@/components/ui/select";
-import { createProvider, getProviderTypeLabel, OPENAI_COMPATIBLE_PRESETS } from "@/features/onboarding/provider-setup";
+import { createProvider, getProviderTypeLabel, QUICK_PROVIDER_PRESETS } from "@/features/onboarding/provider-setup";
 import { getKokoroErrorMessage, saveLlmConfig, type LlmConfig } from "@/lib/kokoro-bridge";
 import { labelClasses } from "../../styles/settings-primitives";
 import { useActionDialog } from "../ActionDialog";
@@ -32,7 +32,7 @@ interface LlmProviderSelectionProps {
 export function LlmProviderSelection({
   config, selectedPresetId, onSelectPreset, onChange, onError,
 }: LlmProviderSelectionProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const noProviders = config.providers.length === 0;
   const [addOpen, setAddOpen] = useState(noProviders);
   const [presetsOpen, setPresetsOpen] = useState(false);
@@ -52,7 +52,16 @@ export function LlmProviderSelection({
   const presets = config.presets ?? [];
   const selected = presets.find(preset => preset.id === selectedPresetId);
 
-  function chooseEndpoint(preset: typeof OPENAI_COMPATIBLE_PRESETS[number]) {
+  function presetName(preset: typeof QUICK_PROVIDER_PRESETS[number]) {
+    return i18n?.exists("providerNames." + preset.id) ? t("providerNames." + preset.id) : preset.label;
+  }
+
+  function providerName(id: string, url?: string | null) {
+    const preset = QUICK_PROVIDER_PRESETS.find(item => item.id === id && item.baseUrl === url?.replace(/\/+$/, ""));
+    return preset ? presetName(preset) : id;
+  }
+
+  function chooseEndpoint(preset: typeof QUICK_PROVIDER_PRESETS[number]) {
     const providers = availableProviders(config);
     const existing = providers.find(item => item.provider_type === preset.providerType
       && item.base_url?.trim().replace(/\/+$/, "") === preset.baseUrl);
@@ -64,8 +73,8 @@ export function LlmProviderSelection({
     for (let n = 2; providers.some(item => item.id === id); n++) id = preset.id + "-" + n;
     const provider = {
       ...createProvider(preset.providerType, providers), id,
-      base_url: preset.baseUrl, model: preset.model,
-      api_key_env: preset.id === "openai" ? "OPENAI_API_KEY" : undefined,
+      base_url: preset.baseUrl, model: preset.model || undefined,
+      api_key_env: preset.id === "openai" ? "OPENAI_API_KEY" : preset.id === "anthropic" ? "ANTHROPIC_API_KEY" : undefined,
     };
     onChange({ ...config, providers: [...providers, provider], active_provider: id });
   }
@@ -177,7 +186,7 @@ export function LlmProviderSelection({
                   : "border-[var(--color-border)] text-[var(--color-text-muted)] hover:border-[var(--color-text-muted)]"
               )}
             >
-              <div className="truncate font-medium capitalize">{provider.id}</div>
+              <div className="truncate font-medium">{providerName(provider.id, provider.base_url)}</div>
               <div className="provider-detail">
                 {t(`settings.api.provider_locations.${getProviderLocationLabel(provider.provider_type)}`, {
                   defaultValue: getProviderLocationLabel(provider.provider_type),
@@ -231,13 +240,13 @@ export function LlmProviderSelection({
               <div>
                 <div className={labelClasses}>{t("settings.workflow.quick")}</div>
                 <div className="flex flex-wrap gap-2">
-                  {OPENAI_COMPATIBLE_PRESETS.map(preset =>
-                    <button type="button" key={preset.id} onClick={() => {
+                  {QUICK_PROVIDER_PRESETS.map(preset =>
+                    <button type="button" key={preset.id} title={preset.baseUrl} onClick={() => {
                       chooseEndpoint(preset);
                       closeAddDisclosure();
                     }}
                       className="rounded-md border border-[var(--color-border)] px-2.5 py-1.5 text-xs hover:border-[var(--color-accent)]">
-                      {preset.label}
+                      {presetName(preset)}
                     </button>)}
                 </div>
               </div>

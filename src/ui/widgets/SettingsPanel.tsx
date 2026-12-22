@@ -128,7 +128,7 @@ interface SettingsPanelProps extends ProviderSettingsProps {
     onActivateCharacter: (characterId: string) => Promise<void>;
     onCharacterRuntimeChange: (overrides: Readonly<CharacterRuntimeOverrides>) => Promise<void>;
     onCharactersChanged?: (characters: ReadonlyArray<CharacterRecord>) => void;
-    onCharacterCatalogChanged?: () => Promise<void> | void;
+    onCharacterCatalogChanged?: (templateId?: string) => Promise<void> | void;
     characters?: CharacterRecord[];
     resolveAvatarUrl?: (path: string) => string;
     // User Profile
@@ -755,7 +755,7 @@ export default function SettingsPanel(props: SettingsPanelProps) {
                     />
                 ))}
                 {renderTab("imagegen", () => providers.imageGenProps && <ImageGenSettings {...providers.imageGenProps} />)}
-                {renderTab("mods", active => <ContentLibrary isActive={active} onCharacterCatalogChanged={onCharacterCatalogChanged} />)}
+                {renderTab("mods", active => <ContentLibrary isActive={active} characters={charactersProp} onCharacterCatalogChanged={onCharacterCatalogChanged} />)}
                 {renderTab("bg", () => (
                     <>
                     <AppLanguageSelect />

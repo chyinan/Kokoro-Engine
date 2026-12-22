@@ -1,0 +1,20 @@
+{
+  "focusTimer": {
+    "workMinutes": 25,
+    "breakMinutes": 5,
+    "presets": [
+      {
+        "workMinutes": 10,
+        "breakMinutes": 2
+      },
+      {
+        "workMinutes": 25,
+        "breakMinutes": 5
+      },
+      {
+        "workMinutes": 50,
+        "breakMinutes": 10
+      }
+    ]
+  }
+}

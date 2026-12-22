@@ -91,6 +91,14 @@ export default function ImageGenSettings({ config, onChange }: ImageGenSettingsP
         onChange({ ...config, providers: newProviders });
     };
 
+    function providerName(provider: ImageGenProviderConfig) {
+        const type = provider.provider_type;
+        const name = type === "stable_diffusion" ? "Stable Diffusion"
+            : type === "google" ? "Google" : type === "openai" ? "OpenAI" : provider.id;
+        return config.providers.some(other => other.id !== provider.id && other.provider_type === type)
+            && name !== provider.id ? name + " · " + provider.id : name;
+    }
+
     const addProvider = (type: string) => {
         // Generate a clean ID (e.g., "google", "google_2")
         let baseId = type.toLowerCase();
@@ -104,7 +112,7 @@ export default function ImageGenSettings({ config, onChange }: ImageGenSettingsP
         }
 
         const newProvider: ImageGenProviderConfig = {
-            id: newId, // The ID will be displayed in uppercase by CSS
+            id: newId,
             provider_type: type,
             enabled: true,
             api_key: "",
@@ -164,18 +172,13 @@ export default function ImageGenSettings({ config, onChange }: ImageGenSettingsP
                             {/* Header */}
                             <div className="flex items-center justify-between p-3">
                                 <div className="flex items-center gap-3">
-                                    <SettingsSwitch checked={provider.enabled} label={provider.id} onClick={() => updateProvider(index, { enabled: !provider.enabled })} />
-                                    <div className="flex flex-col">
-                                        <span className={clsx(
-                                            "text-sm font-heading font-bold uppercase",
-                                            editingId === provider.id ? "text-[var(--color-accent)]" : "text-[var(--color-text-primary)]"
-                                        )}>
-                                            {provider.id}
-                                        </span>
-                                        <span className="text-[10px] text-[var(--color-text-muted)] uppercase">
-                                            {provider.provider_type}
-                                        </span>
-                                    </div>
+                                    <SettingsSwitch checked={provider.enabled} label={providerName(provider)} onClick={() => updateProvider(index, { enabled: !provider.enabled })} />
+                                    <span className={clsx(
+                                        "text-sm font-heading font-bold",
+                                        editingId === provider.id ? "text-[var(--color-accent)]" : "text-[var(--color-text-primary)]"
+                                    )}>
+                                        {providerName(provider)}
+                                    </span>
                                 </div>
                                 <div className="flex items-center gap-2">
                                     <button

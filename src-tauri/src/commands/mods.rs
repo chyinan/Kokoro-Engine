@@ -368,7 +368,10 @@ pub fn install_registry_mod_archive(
         )));
     }
     let candidate = inspect_mod_archive(bytes, engine_version)?;
-    if candidate.id != entry.id || candidate.version != entry.version {
+    if candidate.id != entry.id || candidate.version != entry.version
+        || (!entry.locales.is_empty() && (candidate.locales != entry.locales
+            || candidate.name != entry.name || candidate.description != entry.description))
+    {
         return Err(KokoroError::Validation(format!(
             "registry MOD metadata does not match manifest {}@{}",
             candidate.id, candidate.version
@@ -712,7 +715,8 @@ pub async fn install_mod_from_registry(
                 entry.id, entry.version
             ))
         })?;
-    if authoritative.download_url != entry.download_url
+    if authoritative.locales != entry.locales
+        || authoritative.download_url != entry.download_url
         || authoritative.archive_size != entry.archive_size
         || authoritative.sha256 != entry.sha256
         || authoritative.engine_version != entry.engine_version
@@ -745,11 +749,11 @@ pub async fn remove_mod(
     mod_id: String,
 ) -> Result<(), KokoroError> {
     let _admission = crate::ipc::admit_operation(&app, "mods", "remove package")?;
-    let mods_dir = {
-        let manager = mod_manager.lock().await;
-        manager.mods_path.clone()
-    };
-    remove_installed_mod(&mods_dir, &mod_id)
+    let mut manager = mod_manager.lock().await;
+    manager.disable_mod(&app, Some(&mod_id)).await.map_err(KokoroError::Mod)?;
+    remove_installed_mod(&manager.mods_path, &mod_id)?;
+    manager.loaded_mods.remove(&mod_id);
+    Ok(())
 }
 
 #[command]
@@ -803,13 +807,31 @@ pub async fn dispatch_mod_event(
 
 #[command]
 #[specta::specta]
+pub async fn active_mod_ids(
+    mod_manager: State<'_, Mutex<ModManager>>,
+) -> Result<Vec<String>, KokoroError> {
+    Ok(mod_manager.lock().await.active_mod_ids())
+}
+
+#[command]
+#[specta::specta]
+pub async fn disable_mod(
+    mod_manager: State<'_, Mutex<ModManager>>,
+    app: AppHandle,
+    mod_id: String,
+) -> Result<(), KokoroError> {
+    mod_manager.lock().await.disable_mod(&app, Some(&mod_id)).await.map_err(KokoroError::Mod)
+}
+
+#[command]
+#[specta::specta]
 pub async fn unload_mod(
     mod_manager: State<'_, Mutex<ModManager>>,
     app_handle: AppHandle,
 ) -> Result<(), KokoroError> {
     let mut manager = mod_manager.lock().await;
     manager
-        .unload_mod(&app_handle)
+        .disable_mod(&app_handle, None)
         .await
         .map_err(KokoroError::Mod)
 }

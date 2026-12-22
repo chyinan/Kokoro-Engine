@@ -1,0 +1,36 @@
+{
+  "id": "todo-list",
+  "name": "待办清单",
+  "description": "记录计划、勾选完成事项，查看今日进度。",
+  "version": "1.0.2",
+  "engine_version": ">=0.4.6, <0.6.0",
+  "layout": "companion.json",
+  "scripts": [],
+  "permissions": [],
+  "locales": {
+    "zh": {
+      "name": "待办清单",
+      "description": "记录计划、勾选完成事项，查看今日进度。"
+    },
+    "zh-TW": {
+      "name": "待辦清單",
+      "description": "記下計畫、勾選完成事項，查看進度。"
+    },
+    "en": {
+      "name": "To-do list",
+      "description": "Add tasks, check them off and see your progress."
+    },
+    "ja": {
+      "name": "やること",
+      "description": "タスクを追加し、完了した項目をチェックして進み具合を確認します。"
+    },
+    "ko": {
+      "name": "할 일",
+      "description": "할 일을 기록하고 완료한 항목을 체크해 진행 상황을 확인해요."
+    },
+    "ru": {
+      "name": "Список дел",
+      "description": "Добавляйте задачи, отмечайте выполненные и следите за прогрессом."
+    }
+  }
+}

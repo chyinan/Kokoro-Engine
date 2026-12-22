@@ -1,0 +1,36 @@
+{
+  "id": "focus-timer",
+  "name": "专注钟",
+  "version": "1.0.2",
+  "description": "自由搭配主题，支持 10、25、50 分钟专注和短休息。",
+  "engine_version": ">=0.4.6, <0.6.0",
+  "layout": "layout.json",
+  "permissions": [],
+  "scripts": [],
+  "locales": {
+    "zh": {
+      "name": "专注钟",
+      "description": "自由搭配主题，支持 10、25、50 分钟专注和短休息。"
+    },
+    "zh-TW": {
+      "name": "專注鐘",
+      "description": "搭配任意主題，支援 10、25、50 分鐘專注和短暫休息。"
+    },
+    "en": {
+      "name": "Focus timer",
+      "description": "Choose a 10, 25 or 50 minute focus session with a short break. Works with any theme."
+    },
+    "ja": {
+      "name": "集中タイマー",
+      "description": "どのテーマでも使える、10・25・50分の集中タイマー。短い休憩も取れます。"
+    },
+    "ko": {
+      "name": "집중 타이머",
+      "description": "어떤 테마에서든 10분, 25분, 50분 집중과 짧은 휴식을 설정해요."
+    },
+    "ru": {
+      "name": "Таймер фокуса",
+      "description": "Сеансы на 10, 25 или 50 минут с короткими перерывами. Подходит к любой теме."
+    }
+  }
+}

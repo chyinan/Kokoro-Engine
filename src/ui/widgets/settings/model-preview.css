@@ -367,3 +367,65 @@
 @media (prefers-reduced-motion: reduce) {
     .model-card button img, .model-gaze-toggle, .model-gaze-toggle::after { transition: none; }
 }
+
+/* Cue editor: keep the live stage in view as the mapping list scrolls. */
+.cue-workspace {
+    display: grid;
+    grid-template-columns: minmax(196px, 32%) minmax(0, 1fr);
+    align-items: start;
+    gap: 18px;
+}
+.cue-mappings { grid-column: -2 / -1; }
+.cue-preview {
+    position: sticky;
+    top: 4px;
+    z-index: 3;
+    min-width: 0;
+    border: 1px solid var(--color-border);
+    border-radius: 16px;
+    overflow: hidden;
+    background: var(--color-bg-primary);
+}
+.cue-canvas {
+    height: clamp(200px, 48dvh, 460px);
+    pointer-events: none;
+    background: radial-gradient(ellipse at center, var(--model-highlight), transparent 78%);
+}
+.cue-caption {
+    display: flex;
+    justify-content: center;
+    gap: 10px;
+    padding: 10px;
+    font-size: 13px;
+    color: var(--settings-accent);
+    border-top: 1px solid var(--color-border);
+    overflow-wrap: anywhere;
+}
+.cue-editor {
+    display: grid;
+    gap: 12px;
+    width: 100%;
+    min-width: 0;
+    flex-basis: 100%;
+    scroll-margin-block: 20px;
+    padding: 12px;
+    border-radius: 10px;
+    background: var(--model-panel);
+}
+.cue-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.cue-fields > * { min-width: 0; }
+.cue-fields > :first-child { grid-column: 1 / -1; }
+.cue-try { padding: 6px 10px; border-radius: 7px; background: var(--model-highlight); color: var(--settings-accent); font-size: 13px; }
+.cue-try:disabled { opacity: .45; }
+.cue-mappings [data-editing=true] { border-color: var(--settings-accent); background: var(--model-highlight); }
+.cue-mappings [data-editing] > .min-w-0 { overflow-wrap: anywhere; }
+.cue-mappings .settings-fold summary { cursor: pointer; }
+@container model-workspace (max-width: 640px) {
+    .cue-workspace { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+    .cue-canvas { height: clamp(110px, 23dvh, 210px); }
+    .cue-caption { padding: 5px; }
+    .cue-editor { scroll-margin-top: calc(23dvh + 52px); }
+}
+@container model-workspace (max-width: 380px) {
+    .cue-fields { grid-template-columns: minmax(0, 1fr); }
+}

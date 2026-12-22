@@ -1,0 +1,36 @@
+{
+  "id": "weather-assistant",
+  "name": "天气助手",
+  "description": "手动输入城市，查看气温、风速与降雨概率。",
+  "version": "1.0.2",
+  "engine_version": ">=0.4.6, <0.6.0",
+  "layout": "companion.json",
+  "scripts": [],
+  "permissions": [],
+  "locales": {
+    "zh": {
+      "name": "天气助手",
+      "description": "手动输入城市，查看气温、风速与降雨概率。"
+    },
+    "zh-TW": {
+      "name": "天氣助手",
+      "description": "輸入城市名稱，查看氣溫、風速與降雨機率。"
+    },
+    "en": {
+      "name": "Weather",
+      "description": "Enter a city to see the temperature, wind speed and chance of rain."
+    },
+    "ja": {
+      "name": "天気",
+      "description": "都市名を入力して気温、風速、降水確率を確認します。"
+    },
+    "ko": {
+      "name": "날씨",
+      "description": "도시를 입력해 기온, 풍속, 강수 확률을 확인해요."
+    },
+    "ru": {
+      "name": "Погода",
+      "description": "Введите город, чтобы узнать температуру, скорость ветра и вероятность дождя."
+    }
+  }
+}

@@ -24,6 +24,7 @@ it("dismisses the focused select without letting a previous menu steal Escape", 
         // Tab between triggers, then keyboard activation: no outside mousedown.
         await act(async () => second.focus());
         await act(async () => second.click());
+        expect(document.querySelector('#select-portal-root [role="listbox"]')?.classList.contains("scrollable")).toBe(true);
         const search = document.querySelector<HTMLInputElement>("#select-portal-root input")!;
         await act(async () => {
             search.focus();

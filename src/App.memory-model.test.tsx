@@ -14,7 +14,7 @@ vi.mock("@tauri-apps/api/core", async original => ({ ...await original<typeof im
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}), emit: vi.fn(async () => {}) }));
 vi.mock("react-i18next", () => {
   const t = (key: string) => key;
-  return { useTranslation: () => ({ t, i18n: { language: "en", t } }) };
+  return { useTranslation: () => ({ t, i18n: { language: "en", t, exists: () => false } }) };
 });
 vi.mock("./ui/layout/LayoutRenderer", () => ({ LayoutRenderer: () => null }));
 vi.mock("./ui/widgets/SettingsPanel", () => ({ default: () => null, normalizeSettingsTabId: () => "general" }));

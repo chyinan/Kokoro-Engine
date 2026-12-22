@@ -1,4 +1,5 @@
 //! Live2D model profiles and active desktop model selection.
+pub(crate) mod cue_suggestions;
 mod library;
 
 pub use library::Live2dModelInfo;

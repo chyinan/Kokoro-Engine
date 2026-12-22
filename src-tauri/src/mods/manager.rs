@@ -425,6 +425,8 @@ pub struct ModManager {
     pub active_layout: Option<JsonValue>,
     /// Identity of the MOD whose scripts currently own the QuickJS listeners.
     active_mod_id: Option<String>,
+    timer_mod_id: Option<String>,
+    companions: std::collections::BTreeSet<String>,
 }
 
 impl ModManager {
@@ -449,6 +451,8 @@ impl ModManager {
             active_theme: None,
             active_layout: None,
             active_mod_id: None,
+            timer_mod_id: None,
+            companions: Default::default(),
         }
     }
 
@@ -605,6 +609,45 @@ impl ModManager {
         validate_manifest_capabilities(&manifest)?;
         let mod_dir = self.mods_path.join(mod_id);
 
+        if manifest.layout.as_deref() == Some("companion.json") {
+            let path = safe_join(&mod_dir, "companion.json")?;
+            let config: JsonValue =
+                serde_json::from_slice(&fs::read(path).map_err(|e| e.to_string())?)
+                    .map_err(|e| e.to_string())?;
+            if config["companion"].as_str() != Some(mod_id)
+                || !matches!(
+                    mod_id,
+                    "joint-diary"
+                        | "music-companion"
+                        | "daily-greetings"
+                        | "companion-letters"
+                        | "smart-reminders"
+                        | "weather-assistant"
+                        | "water-reminders"
+                        | "todo-list"
+                        | "system-monitor"
+                        | "daily-fortune"
+                        | "memory-capsule"
+                )
+                || manifest.theme.is_some()
+                || !manifest.components.is_empty()
+                || !manifest.scripts.is_empty()
+                || manifest.entry.is_some()
+                || manifest.ui_entry.is_some()
+                || !manifest.permissions.is_empty()
+                || !manifest.capabilities.is_empty()
+            {
+                return Err("Invalid companion package".into());
+            }
+            self.companions.insert(mod_id.to_owned());
+            return Ok(());
+        }
+
+        if manifest.theme.is_some() && self.active_mod_id.as_deref().is_some_and(|id| id != mod_id)
+        {
+            return Err("mod_conflict".into());
+        }
+
         // ── 1. Load theme.json ──
         if let Some(theme_path) = &manifest.theme {
             let full_path = match safe_join(&mod_dir, theme_path) {
@@ -658,7 +701,30 @@ impl ModManager {
             };
             match fs::read_to_string(&full_path) {
                 Ok(content) => match serde_json::from_str::<JsonValue>(&content) {
-                    Ok(layout) => {
+                    Ok(mut layout) => {
+                        // Older themes bundled a timer. Applying those themes should only change colors.
+                        if manifest.theme.is_some() {
+                            if let Some(fields) = layout.as_object_mut() {
+                                fields.remove("focusTimer");
+                            }
+                        }
+                        // A standalone timer never takes ownership of the theme or script listeners.
+                        if layout.get("focusTimer").is_some()
+                            && manifest.theme.is_none()
+                            && manifest.components.is_empty()
+                            && manifest.entry.is_none()
+                            && manifest.ui_entry.is_none()
+                            && manifest.scripts.is_empty()
+                        {
+                            if self.timer_mod_id.as_deref().is_some_and(|id| id != mod_id) {
+                                return Err("mod_conflict".into());
+                            }
+                            layout["timerModId"] = JsonValue::String(mod_id.to_owned());
+                            emit(app_handle, ModLayoutOverride(JsonPayload(layout)))
+                                .map_err(|error| error.to_string())?;
+                            self.timer_mod_id = Some(mod_id.to_owned());
+                            return Ok(());
+                        }
                         self.active_layout = Some(layout.clone());
                         let _ = emit(app_handle, ModLayoutOverride(JsonPayload(layout)));
                         tracing::info!(target: "mods", "[ModManager] Layout loaded for mod '{}'", mod_id);
@@ -791,6 +857,41 @@ impl ModManager {
 
     pub fn get_active_theme(&self) -> Option<&ModThemeJson> {
         self.active_theme.as_ref()
+    }
+
+    pub(crate) fn companion_enabled(&self, id: &str) -> bool {
+        self.companions.contains(id)
+    }
+
+    pub(crate) fn active_mod_ids(&self) -> Vec<String> {
+        self.active_mod_id
+            .iter()
+            .chain(&self.timer_mod_id)
+            .chain(&self.companions)
+            .cloned()
+            .collect()
+    }
+
+    pub(crate) async fn disable_mod<R: tauri::Runtime>(
+        &mut self,
+        app: &tauri::AppHandle<R>,
+        id: Option<&str>,
+    ) -> Result<(), String> {
+        if let Some(id) = id {
+            if self.companions.remove(id) {
+                return Ok(());
+            }
+        }
+        // Resetting the interface affects the theme and floating timer only.
+        if self.timer_mod_id.is_some() && (id.is_none() || self.timer_mod_id.as_deref() == id) {
+            emit(app, ModLayoutOverride(JsonPayload(JsonValue::Null)))
+                .map_err(|error| error.to_string())?;
+            self.timer_mod_id = None;
+        }
+        if id.is_none() || self.active_mod_id.as_deref() == id {
+            self.unload_mod(app).await?;
+        }
+        Ok(())
     }
 
     pub fn get_active_layout(&self) -> Option<&JsonValue> {
@@ -1137,6 +1238,7 @@ mod tests {
     #[test]
     fn build_mod_hook_payload_reflects_manifest_shape() {
         let manifest = ModManifest {
+            locales: Default::default(),
             id: "test-mod".to_string(),
             name: "Test Mod".to_string(),
             version: "0.1.0".to_string(),

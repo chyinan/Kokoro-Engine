@@ -5,7 +5,7 @@ import { motion, AnimatePresence } from "framer-motion";
 import { clsx } from "clsx";
 import {
     Server, Plus, Trash2, RefreshCw, CheckCircle2, XCircle,
-    Loader2, Wrench, AlertCircle, Copy, Power
+    Loader2, Wrench, AlertCircle, Copy, Power, ChevronDown, Search, SlidersHorizontal
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import {
@@ -16,37 +16,21 @@ import type { ActionInfo, McpServerConfig, McpServerStatus, ToolSettings } from 
 import {
     buildSortedToolGroups,
     getToolBadgeClass,
-    getToolBadgeRowClass,
-    getToolCardContainerClass,
-    getToolCardHeaderTitleClass,
-    getToolDescriptionClass,
     getToolDisplayDescription,
     getToolDisplayName,
     getToolEnabled,
-    getToolGroupDescription,
     getToolGroupTitle,
-    getToolMetaTextClass,
     getToolPermissionBadgeClass,
     getToolPermissionLevelLabel,
-    getToolRiskBadgeClass,
     getToolRiskTagsLabel,
-    getToolSourceBadgeClass,
-    getToolSourceLabel,
     getToolToggleTitle,
 } from "./mcpToolDisplay";
 import { parseMcpJson } from "@/lib/mcp-server-config";
 
 // ── Example placeholder ─────────────────────────────────
-const EXAMPLE_JSON = `"my-server": {
-  "command": "npx",
-  "args": ["-y", "@modelcontextprotocol/server-filesystem", "/path/to/dir"]
-}
-
-or just a URL (type is auto-detected):
-
-"remote-server": {
-  "url": "https://example.com/mcp"
-}`;
+const EXAMPLE_JSON = JSON.stringify({
+    mcpServers: { "remote-server": { url: "https://example.com/mcp" } },
+}, null, 2);
 
 // ── Component ───────────────────────────────────────────
 
@@ -59,6 +43,9 @@ interface McpTabProps {
 export default function McpTab({ initialServers, visionEnabled, isActive = false }: McpTabProps) {
     const { t } = useTranslation();
     const maxRoundsId = useId();
+    const [search, setSearch] = useState("");
+    const [source, setSource] = useState<"all" | "builtin" | "mcp">("all");
+    const label = (key: string) => t("settings.mcp.panel." + key);
     const { ask, dialog } = useActionDialog();
     const hasInitialServers = initialServers !== undefined;
     const [servers, setServers] = useState<McpServerStatus[]>(initialServers ?? []);
@@ -305,19 +292,28 @@ export default function McpTab({ initialServers, visionEnabled, isActive = false
         );
     }
 
+    const query = search.trim().toLowerCase();
+    const groups = buildSortedToolGroups(tools.filter(tool =>
+        (source === "all" || tool.source === source) &&
+        (!query || [getToolDisplayName(tool, t), getToolDisplayDescription(tool, t), tool.id, tool.server_name]
+            .some(value => value?.toLowerCase().includes(query)))
+    ));
+    const enabled = (tool: ActionInfo) => getToolEnabled(tool.id, toolSettings.enabled_tools);
+    const count = (items: ActionInfo[]) => t("settings.mcp.panel.count", {
+        enabled: items.filter(enabled).length, total: items.length,
+    });
+
     return (
         <div className="settings-stack">
             {dialog}
-            {/* Header row */}
+            <section className="settings-section space-y-3">
             <div className="flex items-center justify-between">
                 <div className="flex items-center gap-3">
                     <Server size={16} strokeWidth={1.5} className="text-[var(--color-accent)]" />
                     <div>
-                        <div className="text-sm font-heading font-semibold text-[var(--color-text-primary)]">
-                            {t("settings.mcp.title")}
-                        </div>
+                        <h3 className="settings-heading">{label("servers")}</h3>
                         <div className="text-xs text-[var(--color-text-muted)]">
-                            {t("settings.mcp.desc")}
+                            {label("serverHelp")}
                         </div>
                     </div>
                 </div>
@@ -414,7 +410,7 @@ export default function McpTab({ initialServers, visionEnabled, isActive = false
                         >
                             <div className="flex items-center gap-3 min-w-0">
                                 {/* Status indicator */}
-                                {srv.status === "connected" ? (
+                                {!srv.enabled ? <Power size={16} className="text-[var(--settings-muted)]" /> : srv.status === "connected" ? (
                                     <CheckCircle2 size={16} className="text-[var(--color-accent)] flex-shrink-0" />
                                 ) : srv.status === "connecting" ? (
                                     <Loader2 size={16} className="text-amber-400 animate-spin flex-shrink-0" />
@@ -426,8 +422,9 @@ export default function McpTab({ initialServers, visionEnabled, isActive = false
                                         {srv.name}
                                     </div>
                                     <div className="flex items-center gap-2 text-xs text-[var(--color-text-muted)]">
-                                        {srv.status === "connected" ? (
+                                        {!srv.enabled ? <span>{label("off")}</span> : srv.status === "connected" ? (
                                             <>
+                                                <span className="text-[var(--settings-accent)]">{label("connected")}</span>
                                                 <span className="flex items-center gap-1">
                                                     <Wrench size={10} /> {t("settings.mcp.status.tools", { count: srv.tool_count })}
                                                 </span>
@@ -446,20 +443,10 @@ export default function McpTab({ initialServers, visionEnabled, isActive = false
                                 </div>
                             </div>
                             <div className="flex items-center gap-1 flex-shrink-0">
-                                {/* Toggle enabled/disabled */}
-                                <motion.button
-                                    whileTap={{ scale: 0.9 }}
-                                    onClick={() => handleToggle(srv.name, srv.enabled)}
-                                    className={clsx(
-                                        "p-2 rounded-md transition-colors",
-                                        srv.enabled
-                                            ? "text-[var(--color-accent)] hover:text-[var(--color-accent)]"
-                                            : "text-[var(--color-text-muted)] hover:text-[var(--color-accent)]"
-                                    )}
-                                    title={srv.enabled ? t("settings.mcp.status.toggle_off") : t("settings.mcp.status.toggle_on")}
-                                >
-                                    <Power size={14} strokeWidth={1.5} />
-                                </motion.button>
+                                <SettingsSwitch checked={srv.enabled}
+                                    label={srv.name + " · " + label("servers")}
+                                    title={t(srv.enabled ? "settings.mcp.status.toggle_off" : "settings.mcp.status.toggle_on")}
+                                    onClick={() => void handleToggle(srv.name, srv.enabled)} />
                                 {/* Retry button — visible when disconnected and enabled */}
                                 {srv.status === "disconnected" && srv.enabled && (
                                     <motion.button
@@ -581,120 +568,91 @@ export default function McpTab({ initialServers, visionEnabled, isActive = false
                 )}
             </AnimatePresence>
 
-            <div className="settings-section space-y-4">
-                <div className="flex items-center justify-between gap-4 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface-1)]/80 px-3 py-3">
-                    <div className="min-w-0">
-                        <div className="text-sm font-heading font-semibold text-[var(--color-text-primary)]">
-                            {t("settings.mcp.native_loop.title")}
-                        </div>
-                        <div className="mt-1 text-xs text-[var(--color-text-muted)]">
-                            {t("settings.mcp.native_loop.desc")}
-                        </div>
+            </section>
+
+            <section className="settings-section space-y-4">
+                <div className="flex items-center justify-between gap-3">
+                    <h3 className="settings-heading flex items-center gap-2">
+                        <Wrench size={16} className="text-[var(--settings-accent)]" />{label("tools")}
+                    </h3>
+                    <span className="settings-description" role="status">
+                        {t(savingToolSettings ? "settings.mcp.builtin_tools.saving" : "settings.mcp.builtin_tools.saved_auto")}
+                    </span>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div role="group" aria-label={label("tools")} className="flex gap-1 rounded-lg bg-black/20 p-1">
+                        {(["all","builtin","mcp"] as const).map(key => (
+                            <button type="button" key={key} data-tool-source={key} aria-pressed={source === key}
+                                onClick={() => setSource(key)}
+                                className="rounded-md px-3 py-1.5 text-xs text-[var(--settings-muted)] hover:text-[var(--color-text-primary)] aria-pressed:bg-[var(--color-accent-subtle)] aria-pressed:text-[var(--settings-accent)]">
+                                {label(key)}
+                            </button>
+                        ))}
                     </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                        <label htmlFor={maxRoundsId} className="text-xs text-[var(--color-text-secondary)]">{t("settings.mcp.native_loop.max_rounds")}</label>
-                        <input
-                            id={maxRoundsId}
-                            type="number"
-                            min={1}
-                            max={20}
-                            value={toolSettings.max_tool_rounds}
-                            onChange={(e) => { void handleMaxToolRoundsChange(e.target.value); }}
-                            className="w-20 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-1)] px-3 py-2 text-sm text-[var(--color-text-primary)] outline-none focus:border-[var(--color-accent)]"
-                        />
+                    <div className="relative min-w-40 flex-1 max-w-xs">
+                        <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--settings-muted)] pointer-events-none" />
+                        <input type="search" value={search} aria-label={label("search")} placeholder={label("search")}
+                            onChange={event => setSearch(event.target.value)}
+                            className="w-full rounded-lg border border-[var(--color-border)] bg-black/20 py-2 pl-9 pr-3 text-sm" />
                     </div>
                 </div>
-
-                <div className="flex items-center justify-between gap-4">
-                    <div>
-                        <div className="text-sm font-heading font-semibold text-[var(--color-text-primary)]">
-                            {t("settings.mcp.builtin_tools.title")}
+                {toolListUnavailable ? <p role="status" className="settings-description">{t("settings.mcp.tool_list_unavailable")}</p>
+                    : !groups.length && <p className="settings-description py-3 text-center">{label("empty")}</p>}
+                {!toolListUnavailable && groups.map(group => (
+                    <section key={group.key}>
+                        <div className="flex items-center justify-between gap-2 border-b border-[var(--color-border)] pb-2">
+                            <h4 className="settings-caption truncate">
+                                {group.key === "builtin" || group.key === "mcp:unnamed"
+                                    ? getToolGroupTitle(group, t) : "MCP · " + group.title}
+                            </h4>
+                            <span className="shrink-0 text-xs text-[var(--settings-muted)]">{count(group.tools)}</span>
                         </div>
-                        <div className="text-xs text-[var(--color-text-muted)]">
-                            {t("settings.mcp.builtin_tools.desc")}
-                        </div>
-                    </div>
-                    <div className="text-[11px] uppercase tracking-wider text-[var(--color-text-muted)]">
-                        {savingToolSettings ? t("settings.mcp.builtin_tools.saving") : t("settings.mcp.builtin_tools.saved_auto")}
-                    </div>
-                </div>
-
-                <div className="space-y-4">
-                    {toolListUnavailable && (
-                        <p role="status" className="text-xs text-[var(--color-text-muted)]">
-                            {t("settings.mcp.tool_list_unavailable")}
-                        </p>
-                    )}
-                    {!toolListUnavailable && buildSortedToolGroups(tools).map((group) => (
-                        <div key={group.key} className="space-y-2">
-                            <div>
-                                <div className="text-xs font-heading font-semibold uppercase tracking-wider text-[var(--color-text-secondary)]">
-                                    {getToolGroupTitle(group, t)}
-                                </div>
-                                {getToolGroupDescription(group, t) && (
-                                    <div className="text-[11px] text-[var(--color-text-muted)]">
-                                        {getToolGroupDescription(group, t)}
-                                    </div>
-                                )}
-                            </div>
-
-                            {group.tools.map((tool) => {
-                                const enabled = getToolEnabled(tool.id, toolSettings.enabled_tools);
-                                const sourceLabel = getToolSourceLabel(tool, t);
-                                const riskTagsLabel = getToolRiskTagsLabel(tool, t);
-                                const permissionLabel = getToolPermissionLevelLabel(tool, t);
-                                const displayDescription = getToolDisplayDescription(tool, t);
-                                const displayName = getToolDisplayName(tool, t);
-                                return (
-                                    <div
-                                        key={tool.id}
-                                        className={getToolCardContainerClass()}
-                                    >
-                                        <div className="flex items-start justify-between gap-4">
-                                            <div className="min-w-0">
-                                                <div className="flex items-center gap-2 flex-wrap">
-                                                    <div className={getToolCardHeaderTitleClass()}>
-                                                        {displayName}
-                                                    </div>
-                                                    <span className={clsx(getToolBadgeClass(), getToolSourceBadgeClass(tool))}>
-                                                        {sourceLabel}
-                                                    </span>
+                        {group.tools.map(tool => {
+                            const name = getToolDisplayName(tool, t);
+                            const description = getToolDisplayDescription(tool, t);
+                            const allowed = enabled(tool);
+                            return (
+                                <div key={tool.id} className="settings-row flex items-center justify-between gap-4">
+                                    <div className="min-w-0">
+                                        <details className="group">
+                                            <summary className="flex flex-wrap items-center gap-2 cursor-pointer list-none text-sm font-medium">
+                                                <span className="break-all">{name}</span>
+                                                {tool.permission_level !== "safe" && (
                                                     <span className={clsx(getToolBadgeClass(), getToolPermissionBadgeClass(tool))}>
-                                                        {permissionLabel}
+                                                        {getToolPermissionLevelLabel(tool, t)}
                                                     </span>
-                                                </div>
-                                                <div className={getToolMetaTextClass()}>
-                                                    {tool.id}
-                                                </div>
-                                                <div className={getToolDescriptionClass()}>
-                                                    {displayDescription}
-                                                </div>
-                                                <div className={getToolBadgeRowClass()}>
-                                                    <span className={clsx(getToolBadgeClass(), getToolRiskBadgeClass())}>
-                                                        {t('settings.mcp.builtin_tools.risk_tags_label', { defaultValue: '风险' })}: {riskTagsLabel}
-                                                    </span>
-                                                    <span className={clsx(getToolBadgeClass(), getToolRiskBadgeClass())}>
-                                                        {t('settings.mcp.builtin_tools.permission_label', { defaultValue: '权限' })}: {permissionLabel}
-                                                    </span>
-                                                </div>
+                                                )}
+                                                <ChevronDown size={14} className="text-[var(--settings-muted)] transition-transform group-open:rotate-180" />
+                                            </summary>
+                                            <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-[var(--settings-muted)]">
+                                                <code className="break-all">{tool.id}</code>
+                                                {tool.permission_level === "safe" && <span>{getToolPermissionLevelLabel(tool, t)}</span>}
+                                                <span>{t("settings.mcp.builtin_tools.risk_tags_label")} · {getToolRiskTagsLabel(tool, t)}</span>
                                             </div>
-                                            <SettingsSwitch checked={enabled} label={tool.id} onClick={() => { void handleToolToggle(tool.id, !enabled); }} title={getToolToggleTitle(enabled, t)} />
-                                        </div>
+                                        </details>
+                                        {description && <p className="settings-description mt-1 break-words">{description}</p>}
                                     </div>
-                                );
-                            })}
-                        </div>
-                    ))}
-                </div>
-            </div>
+                                    <SettingsSwitch checked={allowed} label={tool.id}
+                                        onClick={() => void handleToolToggle(tool.id, !allowed)} title={getToolToggleTitle(allowed, t)} />
+                                </div>
+                            );
+                        })}
+                    </section>
+                ))}
+            </section>
 
-            {/* Info note */}
-            <div className="rounded-lg bg-[var(--color-bg-surface)] border border-[var(--color-border)] p-3">
-                <p
-                    className="text-xs text-[var(--color-text-muted)] leading-relaxed"
-                    dangerouslySetInnerHTML={{ __html: t("settings.mcp.info_note") }}
-                />
-            </div>
+            <details className="settings-fold">
+                <summary><SlidersHorizontal size={15} />{label("advanced")}<ChevronDown size={14} /></summary>
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="min-w-0 flex-1">
+                        <label htmlFor={maxRoundsId} className="settings-caption">{label("limit")}</label>
+                        <p className="settings-description">{label("limitHelp")}</p>
+                    </div>
+                    <input id={maxRoundsId} type="number" min={1} max={20} value={toolSettings.max_tool_rounds}
+                        onChange={event => void handleMaxToolRoundsChange(event.target.value)}
+                        className="w-20 rounded-lg border border-[var(--color-border)] bg-black/20 px-3 py-2 text-sm" />
+                </div>
+            </details>
         </div>
     );
 }

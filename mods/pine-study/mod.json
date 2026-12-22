@@ -1,0 +1,36 @@
+{
+  "id": "pine-study",
+  "name": "松间自习室",
+  "version": "1.1.2",
+  "description": "松绿色高光与深绿面板。",
+  "engine_version": ">=0.4.6, <0.6.0",
+  "theme": "theme.json",
+  "permissions": [],
+  "scripts": [],
+  "locales": {
+    "zh": {
+      "name": "松间自习室",
+      "description": "松绿色高光与深绿面板。"
+    },
+    "zh-TW": {
+      "name": "松間自習室",
+      "description": "松綠色亮點搭配深綠色面板。"
+    },
+    "en": {
+      "name": "Pine Study",
+      "description": "Pine green accents on dark green panels."
+    },
+    "ja": {
+      "name": "松林の自習室",
+      "description": "深緑のパネルと松葉色のアクセント。"
+    },
+    "ko": {
+      "name": "솔숲 자습실",
+      "description": "짙은 녹색 패널과 솔잎빛 강조색을 조합했어요."
+    },
+    "ru": {
+      "name": "Сосновый кабинет",
+      "description": "Хвойные оттенки на тёмно-зелёных панелях."
+    }
+  }
+}

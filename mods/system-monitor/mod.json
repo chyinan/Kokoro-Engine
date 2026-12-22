@@ -1,0 +1,36 @@
+{
+  "id": "system-monitor",
+  "name": "系统监控",
+  "description": "查看 CPU 与内存的实时占用。",
+  "version": "1.0.2",
+  "engine_version": ">=0.4.6, <0.6.0",
+  "layout": "companion.json",
+  "scripts": [],
+  "permissions": [],
+  "locales": {
+    "zh": {
+      "name": "系统监控",
+      "description": "查看 CPU 与内存的实时占用。"
+    },
+    "zh-TW": {
+      "name": "系統監控",
+      "description": "即時查看 CPU 與記憶體使用量。"
+    },
+    "en": {
+      "name": "System monitor",
+      "description": "Check CPU and memory usage in real time."
+    },
+    "ja": {
+      "name": "システムモニター",
+      "description": "CPUとメモリの使用状況をリアルタイムで確認できます。"
+    },
+    "ko": {
+      "name": "시스템 모니터",
+      "description": "CPU와 메모리 사용량을 실시간으로 확인해요."
+    },
+    "ru": {
+      "name": "Монитор системы",
+      "description": "Следите за загрузкой процессора и оперативной памяти в реальном времени."
+    }
+  }
+}

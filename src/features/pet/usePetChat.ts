@@ -1,3 +1,4 @@
+import { providerErrorText } from "@/features/onboarding/connection-feedback";
 import { useChatView } from "@/ui/hooks/useChatView";
 import { commands } from "@/lib/generated/ipc";
 import { useEffect, useRef, useState } from "react";
@@ -58,7 +59,7 @@ export function usePetChat(): PetChatState {
     const replyRequestId = turn?.client_request_id;
     const blocked = turn?.status === "error" ? moderationMessage(turn, t) : undefined;
     const text = blocked ? "" : turn?.text;
-    const error = blocked ?? turn?.error;
+    const error = blocked ?? (turn?.error ? providerErrorText(turn.error, t) : undefined);
     const active = turn ? isActiveTurn(turn) : false;
     useEffect(() => {
         if (!replyRequestId) return;
@@ -105,7 +106,7 @@ export function usePetChat(): PetChatState {
         }
         catch (error) {
             if (scope.current === sendingScope && chatApplication.getSnapshot().character_id === view.character_id) {
-                void commands.showBubbleWindow(moderationMessage(error, t) ?? getKokoroErrorMessage(error)).catch(() => {});
+                void commands.showBubbleWindow(moderationMessage(error, t) ?? providerErrorText(getKokoroErrorMessage(error), t)).catch(() => {});
                 scheduleHide();
             }
         } finally { sending.current = false; }

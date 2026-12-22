@@ -28,10 +28,12 @@ test("keeps manual input available, deduplicates discovery, and resets credentia
   const host = document.createElement("div");
   const root = createRoot(host);
   const click = (id: string) => act(async () => host.querySelector<HTMLButtonElement>(`[data-onboarding-action="${id}"]`)!.click());
-  const select = (field: HTMLSelectElement, value: string) => act(async () => {
-    field.value = value;
-    field.dispatchEvent(new Event("change", { bubbles: true }));
-  });
+  const choose = async (id: string, label: string) => {
+    await act(async () => host.querySelector<HTMLButtonElement>("#onboarding-provider-" + id)!.click());
+    const choices = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="option"]'));
+    expect(choices.filter(option => option.textContent === label)).toHaveLength(1);
+    await act(async () => choices.find(option => option.textContent === label)!.click());
+  };
   try {
     await act(async () => root.render(<Harness />));
     expect(host.querySelector('[data-onboarding-action="test-connection"]')).toBeNull();
@@ -39,13 +41,14 @@ test("keeps manual input available, deduplicates discovery, and resets credentia
     expect(host.textContent).toContain("connectionHelp.empty");
     expect(host.querySelector<HTMLInputElement>("#onboarding-provider-model")!.disabled).toBe(false);
     await click("retry-provider");
-    const models = host.querySelector<HTMLSelectElement>('select[aria-label="connectionHelp.pick"]')!;
-    expect([...models.options].map(option => option.value)).toEqual(["", "llama3", "qwen"]);
-    await select(models, "qwen");
-    expect(host.querySelector<HTMLInputElement>("#onboarding-provider-model")!.value).toBe("qwen");
-    await select(host.querySelector<HTMLSelectElement>("#onboarding-provider-preset")!, "deepseek");
+    expect(host.querySelector("input#onboarding-provider-model")).toBeNull();
+    await choose("model", "qwen");
+    expect(host.querySelector("#onboarding-provider-model")?.textContent).toBe("qwen");
+    await choose("model", "onboarding.intro.manual");
+    expect(host.querySelector("input#onboarding-provider-model")).toBeTruthy();
+    await choose("preset", "DeepSeek");
     expect(host.querySelector<HTMLInputElement>("#onboarding-provider-key")!.value).toBe("");
-    expect(host.querySelector('select[aria-label="connectionHelp.pick"]')).toBeNull();
+    expect(host.querySelector('button#onboarding-provider-model')).toBeNull();
   } finally {
     act(() => root.unmount());
   }

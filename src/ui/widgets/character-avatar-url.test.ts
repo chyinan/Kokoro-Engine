@@ -2,7 +2,7 @@
 
 import { describe, expect, it, vi } from "vitest";
 
-import { mapCharacterAvatarUrl } from "./character-avatar-url";
+import { characterAvatarPath, mapCharacterAvatarUrl } from "./character-avatar-url";
 
 describe("character avatar URL mapping", () => {
   it("keeps managed character protocol references browser-addressable", () => {
@@ -27,5 +27,15 @@ describe("character avatar URL mapping", () => {
     expect(mapCharacterAvatarUrl("C:/avatars/custom.png", convertFileSrc))
       .toBe("asset://C:/avatars/custom.png");
     expect(convertFileSrc).toHaveBeenCalledWith("C:/avatars/custom.png");
+  });
+});
+
+describe("bundled character portraits", () => {
+  it("selects the matching face by template and respects uploaded avatars", () => {
+    const kokoro = { source_format: "template", template_id: "kokoro", avatar_path: null };
+    expect(characterAvatarPath(kokoro)).toBe("/avatar-previews/hiyori-portrait.png");
+    expect(characterAvatarPath({ ...kokoro, template_id: "tsumugi" })).toBe("/avatar-previews/vrm-portrait.png");
+    expect(characterAvatarPath({ ...kokoro, avatar_path: "custom.png" })).toBe("custom.png");
+    expect(characterAvatarPath({ ...kokoro, source_format: "manual", template_id: null })).toBeNull();
   });
 });

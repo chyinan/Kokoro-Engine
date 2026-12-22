@@ -1,5 +1,6 @@
 //! Character runtime state, desktop selection and memory scheduling.
 mod admission;
+mod character_life;
 pub(crate) mod history;
 mod message_store;
 mod prompt;
@@ -293,6 +294,25 @@ where
             .map(|item| item.into_history_message(max_chars)),
     );
     history.len()
+}
+
+pub(crate) fn translation_preference(user: &str, reply: &str) -> Option<bool> {
+    fn language_key(value: &str) -> Option<String> {
+        let normalized = value.trim().to_lowercase().replace('_', "-");
+        let key = match normalized.as_str() {
+            "" | "auto" => return None,
+            "zh-cn" | "zh-hans" | "中文" | "简体中文" | "simplified chinese" => "zh",
+            "zh-tw" | "繁體中文" | "繁体中文" | "traditional chinese" => "zh-hant",
+            "en-us" | "english" => "en",
+            "ja-jp" | "日本語" | "japanese" => "ja",
+            "ko-kr" | "한국어" | "korean" => "ko",
+            "ru-ru" | "русский" | "russian" => "ru",
+            _ => return Some(normalized),
+        };
+        Some(key.to_owned())
+    }
+
+    Some(language_key(user)? != language_key(reply)?)
 }
 
 fn normalized_language_name(language: &str) -> Option<&str> {
@@ -1075,6 +1095,26 @@ mod tests {
     use super::*;
     use crate::ai::memory::{MemoryRetrievalMode, MemorySearchResult};
     use crate::chat::persistence::MessageWrite;
+
+    #[test]
+    fn translation_respects_language_aliases_and_scripts() {
+        for (user, reply) in [
+            ("中文", "zh"),
+            (" zh_CN ", "zh-Hans"),
+            ("繁體中文", "zh-TW"),
+            ("English", "en-US"),
+            ("日本語", "ja"),
+            ("한국어", "ko-KR"),
+            ("Русский", "ru"),
+        ] {
+            assert_eq!(translation_preference(user, reply), Some(false));
+        }
+        assert_eq!(translation_preference("中文", "zh-TW"), Some(true));
+        assert_eq!(translation_preference("中文", "ja"), Some(true));
+        assert_eq!(translation_preference("", "ja"), None);
+        assert_eq!(translation_preference("auto", "zh"), None);
+    }
+
     use crate::error::KokoroError;
 
     #[tokio::test]
@@ -1867,6 +1907,30 @@ mod tests {
             .unwrap();
         assert_eq!(reopened.get_conversation_count().await, 6);
         reopened.db.close().await;
+    }
+
+    #[tokio::test]
+    async fn special_date_is_offered_once_to_its_owner_during_an_idle_turn() {
+        let state = setup_test_orchestrator().await;
+        state.set_character_id("test_char".into()).await;
+        sqlx::query("INSERT INTO characters(id,name) VALUES ('test_char','Test'), ('other','Other')")
+            .execute(&state.db).await.unwrap();
+        let owner = state.owners.character("test_char");
+        owner.lock().await.anniversary_context = Some((
+            chrono::Local::now().date_naive(), vec!["first concert".into()],
+        ));
+        async fn offered(state: &AIOrchestrator, id: &str, idle: bool) -> bool {
+            let mut snapshot = state.prompt_snapshot(id).await.unwrap();
+            snapshot.idle_check_in = idle;
+            let (messages, _) = state.compose_chat_prompt(
+                "", false, None, false, id, None, Some(vec![]), true, &snapshot
+            ).await.unwrap();
+            messages.iter().any(|m| m.content.contains("first concert"))
+        }
+        assert!(!offered(&state, "test_char", false).await);
+        assert!(!offered(&state, "other", true).await);
+        assert!(offered(&state, "test_char", true).await);
+        assert!(!offered(&state, "test_char", true).await);
     }
 
     #[tokio::test]

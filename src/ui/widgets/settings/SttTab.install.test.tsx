@@ -66,7 +66,7 @@ it("keeps one installation when voice input is disabled and re-enabled", async (
     await act(async () => download()?.click());
     await act(async () => task.resolve(installed));
     expect(install).toHaveBeenCalledTimes(1);
-    expect(download()?.disabled).toBe(true);
+    expect(download()).toBeUndefined();
 });
 
 it("follows the same installation after closing and reopening settings", async () => {
@@ -84,7 +84,8 @@ it("follows the same installation after closing and reopening settings", async (
     await act(async () => task.resolve(installed));
     expect(extracting).toBe(true);
     expect(container.textContent).toContain("settings.stt.sensevoice_local.installed");
-    expect(download()?.disabled).toBe(true);
+    expect(container.textContent).not.toContain("settings.stt.info.sensevoice_local");
+    expect(download()).toBeUndefined();
 });
 
 it("reports an installation failure and allows an explicit retry", async () => {
@@ -94,7 +95,7 @@ it("reports an installation failure and allows an explicit retry", async () => {
     expect(container.querySelector('[role="alert"]')?.textContent ?? "").toContain("Download interrupted");
     await act(async () => download()!.click());
     expect(install).toHaveBeenCalledTimes(2);
-    expect(download()?.disabled).toBe(true);
+    expect(download()).toBeUndefined();
     expect(container.querySelector('[role="alert"]')).toBeNull();
 });
 
@@ -114,14 +115,13 @@ it("ignores an older status read after successful installation", async () => {
     await mount();
     await act(async () => download()!.click());
     await act(async () => first.resolve(missing));
-    expect(download()?.disabled).toBe(true);
+    expect(download()).toBeUndefined();
 });
 
 it("does not offer another download when the model is already installed", async () => {
     status.mockResolvedValueOnce(installed);
     await mount();
-    expect(download()?.disabled).toBe(true);
-    await act(async () => download()!.click());
+    expect(download()).toBeUndefined();
     expect(install).not.toHaveBeenCalled();
 });
 

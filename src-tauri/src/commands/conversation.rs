@@ -143,7 +143,7 @@ pub async fn load_conversation_inner(
     .map_err(|e| KokoroError::Database(e.to_string()))?;
 
     let rows = sqlx::query_as::<_, (i64, String, String, Option<String>, String)>(
-        "SELECT id, role, content, metadata, created_at FROM conversation_messages WHERE conversation_id = ? ORDER BY id ASC",
+        crate::chat::persistence::CONVERSATION_HISTORY,
     )
     .bind(&request.id)
     .fetch_all(db)
@@ -639,6 +639,10 @@ mod tests {
 
     async fn setup_test_db() -> SqlitePool {
         let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
+        sqlx::query("CREATE TABLE characters (id TEXT PRIMARY KEY, greeting TEXT, greeting_message_id INTEGER)")
+            .execute(&pool)
+            .await
+            .unwrap();
         sqlx::query(
             "CREATE TABLE conversations (
                 id TEXT PRIMARY KEY,

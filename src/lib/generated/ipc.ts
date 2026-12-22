@@ -85,6 +85,9 @@ export const commands = {
 	getModTheme: (options?: InvokeOptions) => __TAURI_INVOKE<Response<ModThemeJson_Serialize | null>>("get_mod_theme", undefined, options),
 	getModLayout: (options?: InvokeOptions) => __TAURI_INVOKE<Response<JsonPayload_Serialize | null>>("get_mod_layout", undefined, options),
 	dispatchModEvent: (event: string, payload: JsonPayload_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<null>("dispatch_mod_event", { event, payload }, options),
+	companionAction: (modId: string, input: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("companion_action", { modId, input }, options),
+	activeModIds: (options?: InvokeOptions) => __TAURI_INVOKE<string[]>("active_mod_ids", undefined, options),
+	disableMod: (modId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("disable_mod", { modId }, options),
 	unloadMod: (options?: InvokeOptions) => __TAURI_INVOKE<null>("unload_mod", undefined, options),
 	importLive2dZip: (zipPath: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("import_live2d_zip", { zipPath }, options),
 	importLive2dFolder: (modelJsonPath: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("import_live2d_folder", { modelJsonPath }, options),
@@ -93,6 +96,7 @@ export const commands = {
 	deleteLive2dModel: (modelName: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_live2d_model", { modelName }, options),
 	renameLive2dModel: (modelPath: string, newName: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("rename_live2d_model", { modelPath, newName }, options),
 	getLive2dModelProfile: (modelPath: string, options?: InvokeOptions) => __TAURI_INVOKE<Response<Live2dModelProfile_Serialize>>("get_live2d_model_profile", { modelPath }, options),
+	suggestLive2dCues: (modelPath: string, language: string, options?: InvokeOptions) => __TAURI_INVOKE<Response<{ [key in string]: Live2dCueBinding_Serialize }>>("suggest_live2d_cues", { modelPath, language }, options),
 	saveLive2dModelProfile: (profile: Live2dModelProfile_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<Response<Live2dModelProfile_Serialize>>("save_live2d_model_profile", { profile }, options),
 	setActiveLive2dModel: (modelPath: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_active_live2d_model", { modelPath }, options),
 	importVrmModel: (path: string, options?: InvokeOptions) => __TAURI_INVOKE<VrmModelInfo_Serialize>("import_vrm_model", { path }, options),
@@ -110,6 +114,8 @@ export const commands = {
 	stopVisionWatcher: (options?: InvokeOptions) => __TAURI_INVOKE<null>("stop_vision_watcher", undefined, options),
 	setVisionTextInputFocused: (focused: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_vision_text_input_focused", { focused }, options),
 	captureScreenNow: (options?: InvokeOptions) => __TAURI_INVOKE<string>("capture_screen_now", undefined, options),
+	/**  Only the current day's confirmed labels cross into the idle-chat context. */
+	setTodayAnniversaries: (characterId: string, day: string, titles: string[], options?: InvokeOptions) => __TAURI_INVOKE<null>("set_today_anniversaries", { characterId, day, titles }, options),
 	listMemories: (request: ListMemoriesRequest_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<Response<ListMemoriesResponse_Serialize>>("list_memories", { request }, options),
 	updateMemory: (request: UpdateMemoryRequest, options?: InvokeOptions) => __TAURI_INVOKE<null>("update_memory", { request }, options),
 	deleteMemory: (request: DeleteMemoryRequest, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_memory", { request }, options),
@@ -131,7 +137,7 @@ export const commands = {
 	duplicateCharacter: (request: DuplicateCharacterRequest_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<null>("duplicate_character", { request }, options),
 	restoreCharacterDefaults: (request: RestoreCharacterDefaultsRequest, options?: InvokeOptions) => __TAURI_INVOKE<null>("restore_character_defaults", { request }, options),
 	listCharacterTemplates: (options?: InvokeOptions) => __TAURI_INVOKE<CharacterTemplateManifest_Serialize[]>("list_character_templates", undefined, options),
-	instantiateCharacterTemplate: (request: InstantiateCharacterTemplateRequest, options?: InvokeOptions) => __TAURI_INVOKE<null>("instantiate_character_template", { request }, options),
+	instantiateCharacterTemplate: (request: InstantiateCharacterTemplateRequest_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<null>("instantiate_character_template", { request }, options),
 	reconcileCharacterTemplate: (request: ReconcileCharacterTemplateRequest, options?: InvokeOptions) => __TAURI_INVOKE<Response<ReconcileCharacterTemplatePreview_Serialize>>("reconcile_character_template", { request }, options),
 	applyCharacterTemplateReconciliation: (request: ApplyCharacterTemplateReconciliationRequest_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<null>("apply_character_template_reconciliation", { request }, options),
 	prepareCharacterActivation: (characterId: string, allowLocalPreset: boolean | null, options?: InvokeOptions) => __TAURI_INVOKE<Response<CharacterActivationToken_Serialize>>("prepare_character_activation", { characterId, allowLocalPreset }, options),
@@ -757,6 +763,7 @@ export type CharacterTemplateManifest_Deserialize = {
 	author: string,
 	license: string,
 	locale?: string | null,
+	locales?: { [key in string]: ContentLocale_Deserialize },
 	avatar?: string | null,
 	persona: string,
 	greeting: string,
@@ -776,6 +783,7 @@ export type CharacterTemplateManifest_Serialize = {
 	author: string,
 	license: string,
 	locale: string | null,
+	locales?: { [key in string]: ContentLocale_Serialize },
 	avatar: string | null,
 	persona: string,
 	greeting: string,
@@ -1222,6 +1230,20 @@ export type CommittedCharacterRuntime_Serialize = {
 };
 
 export type ConflictStrategy = "skip" | "overwrite";
+
+export type ContentLocale = ContentLocale_Serialize | ContentLocale_Deserialize;
+
+export type ContentLocale_Deserialize = {
+	name: string,
+	description: string,
+	greeting?: string | null,
+};
+
+export type ContentLocale_Serialize = {
+	name: string,
+	description: string,
+	greeting?: string,
+};
 
 export type ContextSettings = {
 	strategy: string,
@@ -1731,7 +1753,20 @@ export type InstalledCharacterPackage = {
 	package_dir: string,
 };
 
-export type InstantiateCharacterTemplateRequest = {
+export type InstantiateCharacterTemplateRequest = InstantiateCharacterTemplateRequest_Serialize | InstantiateCharacterTemplateRequest_Deserialize;
+
+export type InstantiateCharacterTemplateRequest_Deserialize = {
+	language?: string | null,
+	template_id: string,
+	template_version: string,
+	instance_id: string,
+	user_nickname: string,
+	created_at: number,
+	updated_at: number,
+};
+
+export type InstantiateCharacterTemplateRequest_Serialize = {
+	language: string | null,
 	template_id: string,
 	template_version: string,
 	instance_id: string,
@@ -2418,6 +2453,7 @@ export type ModManifest_Deserialize = {
 	name: string,
 	version: string,
 	description: string,
+	locales?: { [key in string]: ContentLocale_Deserialize },
 	/**  Semver constraint for engine compatibility, e.g. "^0.2.0" */
 	engine_version?: string | null,
 	/**  Relative path to layout.json override */
@@ -2441,6 +2477,7 @@ export type ModManifest_Serialize = {
 	name: string,
 	version: string,
 	description: string,
+	locales?: { [key in string]: ContentLocale_Serialize },
 	/**  Semver constraint for engine compatibility, e.g. "^0.2.0" */
 	engine_version: string | null,
 	/**  Relative path to layout.json override */
@@ -2780,6 +2817,7 @@ export type RegistryEntry_Deserialize = {
 	version: string,
 	author: string,
 	description: string,
+	locales?: { [key in string]: ContentLocale_Deserialize },
 	preview?: string[],
 	engine_version: string,
 	download_url: string,
@@ -2799,6 +2837,7 @@ export type RegistryEntry_Serialize = {
 	version: string,
 	author: string,
 	description: string,
+	locales?: { [key in string]: ContentLocale_Serialize },
 	preview: string[],
 	engine_version: string,
 	download_url: string,

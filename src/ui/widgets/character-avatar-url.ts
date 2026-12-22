@@ -1,5 +1,20 @@
 // pattern: Mixed — pure URL mapping with a browser-platform read at the presentation boundary
 
+import { previewArt } from "@/features/avatar/preview-art";
+import type { CharacterRecord } from "@/lib/kokoro-bridge";
+
+/** Presentation only: keep the user's avatar field empty until they upload one. */
+export function characterAvatarPath(
+  character: Pick<CharacterRecord, "avatar_path" | "source_format" | "template_id">,
+  templateAvatar?: string | null,
+): string | null {
+  if (character.avatar_path || templateAvatar) return character.avatar_path || templateAvatar || null;
+  if (character.source_format !== "template") return null;
+  if (character.template_id === "kokoro") return previewArt.live?.portrait ?? null;
+  if (character.template_id === "tsumugi") return previewArt.vrm?.portrait ?? null;
+  return null;
+}
+
 export type CharacterAvatarUrlConverter = (path: string) => string;
 export type CharacterAvatarPlatform = "windows" | "other";
 

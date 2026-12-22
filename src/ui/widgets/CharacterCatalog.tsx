@@ -1,3 +1,4 @@
+import { characterAvatarPath } from "./character-avatar-url";
 // pattern: Imperative Shell
 
 import {
@@ -123,7 +124,7 @@ function buildCatalogEntries(
         persona: character.persona,
         greeting: character.greeting ?? template.greeting,
         exampleDialogue: character.example_dialogue ?? template.example_dialogue ?? "",
-        avatarPath: character.avatar_path ?? template.avatar ?? null,
+        avatarPath: characterAvatarPath(character, template.avatar),
         source: "instance",
         hasTemplate: true,
         templateVersion: character.template_version ?? null,
@@ -144,7 +145,7 @@ function buildCatalogEntries(
       persona: character.persona,
       greeting: character.greeting ?? "",
       exampleDialogue: character.example_dialogue ?? "",
-      avatarPath: character.avatar_path ?? null,
+      avatarPath: characterAvatarPath(character),
       source: "instance",
       hasTemplate: template !== undefined,
       templateVersion: character.template_version ?? null,

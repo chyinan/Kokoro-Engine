@@ -302,6 +302,41 @@ pub async fn download_memory_embedding_model(
     .map_err(KokoroError::Internal)
 }
 
+/// Only the current day's confirmed labels cross into the idle-chat context.
+#[tauri::command]
+#[specta::specta]
+pub async fn set_today_anniversaries(
+    character_id: String,
+    day: String,
+    titles: Vec<String>,
+    state: State<'_, AIOrchestrator>,
+) -> Result<(), KokoroError> {
+    let _operation = crate::ipc::admit_in(&state.lifecycle, "memory", "set_today_anniversaries")?;
+    let today = chrono::Local::now().date_naive();
+    if character_id.is_empty()
+        || state.get_character_id().await != character_id
+        || day != today.to_string()
+    {
+        return Ok(());
+    }
+    let owner = state.owners.character(&character_id);
+    let mut behavior = owner.lock().await;
+    behavior.anniversary_context = None;
+    if state.is_memory_enabled() {
+        let safe = titles
+            .into_iter()
+            .filter(|title| {
+                !title.trim().is_empty()
+                    && title.chars().count() <= 120
+                    && !crate::moderation::is_blocked(title)
+            })
+            .take(4)
+            .collect();
+        behavior.anniversary_context = Some((today, safe));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::{DeleteMemoryRequest, UpdateMemoryRequest, UpdateMemoryTierRequest};

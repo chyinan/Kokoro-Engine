@@ -4,6 +4,7 @@ import { clsx } from "clsx";
 import { Trash2, RefreshCw } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import { inputClasses, labelClasses } from "../../styles/settings-primitives";
+import { SettingsSwitch } from "./SettingsSwitch";
 import { Select } from "@/components/ui/select";
 import {
     getKokoroErrorMessage, listGptSovitsModels, listOpenAITtsModels,
@@ -147,29 +148,17 @@ export function TtsProviderCard({
             {/* Provider Header */}
             <div className="flex items-center justify-between p-3">
                 <div className="flex items-center gap-3">
-                    <button
+                    <SettingsSwitch
+                        checked={provider.enabled}
+                        label={provider.id}
                         onClick={() => onUpdate({ enabled: !provider.enabled })}
-                        className={clsx(
-                            "w-8 h-4 rounded-full transition-colors relative",
-                            provider.enabled ? "bg-[var(--color-accent)]" : "bg-[var(--color-border)]"
-                        )}
-                    >
-                        <motion.div
-                            animate={{ x: provider.enabled ? 16 : 2 }}
-                            className="absolute top-0.5 w-3 h-3 rounded-full bg-white"
-                        />
-                    </button>
-                    <div className="flex flex-col">
-                        <span className={clsx(
-                            "text-sm font-heading font-bold uppercase",
-                            expanded ? "text-[var(--color-accent)]" : "text-[var(--color-text-primary)]"
-                        )}>
-                            {provider.id}
-                        </span>
-                        <span className="text-[10px] text-[var(--color-text-muted)] uppercase">
-                            {provider.provider_type}
-                        </span>
-                    </div>
+                    />
+                    <span className={clsx(
+                        "text-sm font-heading font-bold uppercase",
+                        expanded ? "text-[var(--color-accent)]" : "text-[var(--color-text-primary)]"
+                    )}>
+                        {provider.id}
+                    </span>
                 </div>
                 <div className="flex items-center gap-2">
                     <button

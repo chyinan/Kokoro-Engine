@@ -8,6 +8,7 @@ import { listen } from "@tauri-apps/api/event";
 import { deferred } from "@/lib/chat/__tests__/harness";
 import { getLatestTtsRequestId, type TtsSystemConfig } from "@/lib/kokoro-bridge";
 import TtsTab from "./TtsTab";
+import { TtsProviderCard } from "./TtsProviderCard";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("@/lib/kokoro-bridge", async importOriginal => ({
@@ -29,13 +30,41 @@ describe("Test Voice feedback", () => {
         container = document.createElement("div");
         document.body.appendChild(container);
         root = createRoot(container);
+        await renderProvider("browser");
+    });
+
+    async function renderProvider(ttsProviderId: string) {
         await act(async () => root.render(createElement(TtsTab, {
             ttsConfig: null, onTtsConfigChange: vi.fn(), providers: [], voices: [],
             isTtsLoading: false, onRefresh: vi.fn(), ttsEnabled: true, onTtsEnabledChange: vi.fn(),
-            ttsProviderId: "browser", onTtsProviderIdChange: vi.fn(), ttsVoice: "", onTtsVoiceChange: vi.fn(),
+            ttsProviderId, onTtsProviderIdChange: vi.fn(), ttsVoice: "", onTtsVoiceChange: vi.fn(),
             ttsSpeed: "1", onTtsSpeedChange: vi.fn(), ttsPitch: "1", onTtsPitchChange: vi.fn(),
         })));
+    }
+
+    it("shows the localized empty label until a provider is selected", async () => {
+        const provider = () => container.querySelector("[data-select-trigger]")?.textContent;
+        await renderProvider("");
+        expect(provider()).toBe("settings.tts.active_settings.none");
+        await renderProvider("browser");
+        expect(provider()).toBe("settings.tts.active_settings.browser");
     });
+
+    it.each([true, false])("uses the shared provider switch when enabled is %s", async enabled => {
+        const onUpdate = vi.fn();
+        const onToggle = vi.fn();
+        await act(async () => root.render(createElement(TtsProviderCard, {
+            provider: { id: "browser", provider_type: "browser", enabled, extra: {} },
+            expanded: false, onToggle, onRemove: vi.fn(), onUpdate, voices: [],
+        })));
+        const toggle = container.querySelector<HTMLButtonElement>('.settings-switch[aria-label="browser"]')!;
+        expect(toggle.parentElement?.textContent?.trim()).toBe("browser");
+        expect(toggle.getAttribute("aria-checked")).toBe(String(enabled));
+        act(() => toggle.click());
+        expect(onUpdate).toHaveBeenCalledWith({ enabled: !enabled });
+        expect(onToggle).not.toHaveBeenCalled();
+    });
+
     afterEach(() => {
         act(() => root.unmount());
         container.remove();

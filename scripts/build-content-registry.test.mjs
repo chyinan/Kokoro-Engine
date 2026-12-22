@@ -122,6 +122,23 @@ describe('content registry contract', () => {
     expect(validateRegistryEntry({ ...archive, download_url: `${OFFICIAL_REGISTRY_URL}/../packages/kokoro-1.0.0.tar.gz` }).valid).toBe(false);
   });
 
+  it('publishes localized mod metadata and rejects missing or inconsistent translations', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'kokoro-localized-mod-'));
+    temporaryRoots.push(root);
+    const directory = join(root, 'mods', 'sample');
+    await mkdir(directory, { recursive: true });
+    const locales = { 'zh-TW': { name: '範例', description: '介紹' } };
+    const manifest = { id: 'sample', name: 'Sample', version: '1.0.0', description: 'Demo',
+      engine_version: '>=0.4.6, <0.5.0', locales, permissions: [], scripts: [] };
+    await writeFile(join(directory, 'mod.json'), JSON.stringify(manifest));
+    const { entries: [entry] } = await buildContentRegistry({ root });
+    expect(entry.locales).toEqual(locales);
+    const bytes = await readFile(join(root, 'registry/packages/sample-1.0.0.zip'));
+    expect(verifyRegistryArtifact({ ...entry, locales: {} }, bytes).valid).toBe(false);
+    expect(validateRegistryEntry({ ...entry, locales: { en: { name: 'Incomplete' } } }).valid).toBe(false);
+    expect(validateRegistryEntry({ ...entry, locales: { 'en/invalid': locales['zh-TW'] } }).valid).toBe(false);
+  });
+
   it('rejects null previews and unknown registry entry fields', () => {
     expect(validateRegistryEntry({ ...archive, preview: null }).valid).toBe(false);
     expect(validateRegistryEntry({ ...archive, unexpected: true }).valid).toBe(false);

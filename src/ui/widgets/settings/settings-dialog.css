@@ -566,7 +566,15 @@
 .settings-fold button { color: var(--color-text-primary); }
 .settings-fold button:hover { color: var(--settings-accent); }
 @container (min-width: 650px) {
-    .settings-profile { grid-template-columns: minmax(0, .92fr) minmax(0, 1.08fr); }
+    .settings-profile {
+        grid-template-columns: minmax(0, .92fr) minmax(0, 1.08fr);
+        align-items: stretch;
+    }
+    .settings-profile > .settings-section:first-child {
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+    }
     .settings-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @keyframes settings-panel-enter {

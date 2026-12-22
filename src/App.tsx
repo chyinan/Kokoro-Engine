@@ -3,6 +3,10 @@ import { useHomeLayout } from "./ui/hooks/useHomeLayout";
 import { useOnboarding } from "./ui/hooks/useOnboarding";
 import { useMemoryModelDownload } from "./ui/hooks/useMemoryModelDownload";
 import { useQQAuthorization } from "./ui/hooks/useQQAuthorization";
+import { AnniversarySync } from "./ui/widgets/memory/AnniversaryList";
+import { isOriginalBundledProfile, needsCharacterInstance } from "./features/characters/character-record";
+import { CompanionMods } from "./ui/mods/CompanionMods";
+import { FocusTimer } from "./ui/mods/FocusTimer";
 import { useModEvents } from "./ui/mods/useModEvents";
 import { useModBackup } from "./ui/mods/useModBackup";
 import { parseMcpJson } from "./lib/mcp-server-config";
@@ -197,7 +201,7 @@ import {
   isKokoroErrorCode,
 } from "./lib/kokoro-bridge";
 import { CameraWatcher } from "./features/camera/CameraWatcher";
-import { mapCharacterAvatarUrl } from "./ui/widgets/character-avatar-url";
+import { characterAvatarPath, mapCharacterAvatarUrl } from "./ui/widgets/character-avatar-url";
 
 const OnboardingOverlay = lazy(() => import("./ui/widgets/OnboardingOverlay"));
 
@@ -256,7 +260,6 @@ function App({ revealApp }: { revealApp?: () => void }) {
   const [backgroundLight, setBackgroundLight] = useState<BackgroundLight | null>(null);
   // Activation callbacks outlive renders. Capture the current selection for rollback.
   const activeVrmModel = useRef<string | null>(null);
-  const pendingOnboardingResponseLanguageRef = useRef<string | null>(null);
 
   const [gazeTracking, setGazeTracking] = useState<boolean>(
     () => readBooleanSetting(APP_SETTING_KEYS.gazeTracking, true)
@@ -531,6 +534,7 @@ function App({ revealApp }: { revealApp?: () => void }) {
   async function provisionMissingCharacterTemplates(
     existingCharacters: ReadonlyArray<CharacterRecord>,
     templates: ReadonlyArray<CharacterTemplateManifest>,
+    requestedId?: string,
   ): Promise<Array<CharacterRecord>> {
     const provisionedIds = new Set(
       readJsonSetting<Array<string>>(APP_SETTING_KEYS.provisionedCharacterTemplateIds, []),
@@ -538,13 +542,13 @@ function App({ revealApp }: { revealApp?: () => void }) {
     let allCharacters = Array.from(existingCharacters);
     let changed = false;
     for (const template of getLatestCharacterTemplates(templates)) {
-      if (provisionedIds.has(template.id)) continue;
-      if (!allCharacters.some((character) => character.template_id === template.id)) {
+      if (needsCharacterInstance(template.id, allCharacters, provisionedIds, requestedId)) {
         const instanceId = allCharacters.some((character) => character.id === template.id)
           ? `${template.id}-${crypto.randomUUID()}`
           : template.id;
         const now = Date.now();
         await instantiateCharacterTemplate({
+          language: i18n.resolvedLanguage ?? i18n.language,
           template_id: template.id,
           template_version: template.version,
           instance_id: instanceId,
@@ -554,6 +558,7 @@ function App({ revealApp }: { revealApp?: () => void }) {
         });
         allCharacters = await listCharacters();
       }
+      if (provisionedIds.has(template.id)) continue;
       provisionedIds.add(template.id);
       changed = true;
     }
@@ -563,10 +568,10 @@ function App({ revealApp }: { revealApp?: () => void }) {
     return allCharacters;
   }
 
-  async function loadCharacterCatalog(): Promise<{ all: Array<CharacterRecord>; templates: Array<CharacterTemplateManifest> }> {
+  async function loadCharacterCatalog(requestedId?: string): Promise<{ all: Array<CharacterRecord>; templates: Array<CharacterTemplateManifest> }> {
     try {
       const [loadedCharacters, templates] = await Promise.all([listCharacters(), listCharacterTemplates()]);
-      const all = await provisionMissingCharacterTemplates(loadedCharacters, templates);
+      const all = await provisionMissingCharacterTemplates(loadedCharacters, templates, requestedId);
       setCharacters(all);
       setCharacterTemplates(templates);
       setCharacterCatalogError(null);
@@ -589,8 +594,11 @@ function App({ revealApp }: { revealApp?: () => void }) {
     }
   }
 
-  async function reconcileCharacterCatalogAfterContentChange(): Promise<void> {
-    await loadCharacterCatalog();
+  async function reconcileCharacterCatalogAfterContentChange(requestedId?: string): Promise<void> {
+    const { all } = await loadCharacterCatalog(requestedId);
+    if (requestedId && !all.some(character => character.template_id === requestedId)) {
+      throw new Error(t("contentLibrary.addFailed"));
+    }
     await characterActivation.recoverCommittedRuntime();
   }
 
@@ -651,22 +659,18 @@ function App({ revealApp }: { revealApp?: () => void }) {
     i18n.changeLanguage(language);
     writeStringSetting(APP_SETTING_KEYS.appLanguage, language);
     writeStringSetting(APP_SETTING_KEYS.userLanguage, label);
-    setResponseLanguageState(label);
     setUserLanguageState(label);
-    if (runtimeReady) {
-      void updateActiveCharacterRuntime({ responseLanguage: label }).catch(console.error);
-    } else {
-      // Apply through the activation owner once the initial committed runtime
-      // has been recovered; never mutate the character response cache here.
-      pendingOnboardingResponseLanguageRef.current = label;
-    }
     setUserLanguage(label).catch(console.error);
   };
 
   const onboarding = useOnboarding({
     llmConfig,
     setLlmConfig,
-    activateCharacter: id => characterActivation.activateCharacter(id),
+    activateCharacter: async id => {
+      await characterActivation.activateCharacter(id);
+      const language = readStringSetting(APP_SETTING_KEYS.userLanguage, "");
+      if (language) await updateActiveCharacterRuntime({ responseLanguage: language });
+    },
     applyLanguage: applyOnboardingLanguage,
   });
   useEffect(() => {
@@ -780,19 +784,36 @@ function App({ revealApp }: { revealApp?: () => void }) {
     userProfileHydration.finally(async () => {
       try {
         await migrateLegacyCharactersToSqlite();
-        const { all } = await loadCharacterCatalog();
+        const { all, templates } = await loadCharacterCatalog();
+        const refreshed = new Set<string>();
+        for (const record of all.filter(isOriginalBundledProfile)) {
+          if (!templates.some(item => item.id === record.template_id && item.version === "1.1.0")) continue;
+          try {
+            const preview = await reconcileCharacterTemplate({ instance_id: record.id, template_version: "1.1.0" });
+            if (preview.current_template_version !== record.template_version || preview.template_id !== record.template_id) continue;
+            // The three-way merge keeps user text on conflicts. Preserve the entire live model/voice profile.
+            await applyCharacterTemplateReconciliation({
+              instance_id: record.id,
+              expected_current_template_version: preview.current_template_version,
+              expected_new_template_version: preview.available_template_version,
+              selected: { ...preview.merged, runtime: JSON.parse(record.runtime_profile_json) },
+              updated_at: Date.now(),
+            });
+            refreshed.add(record.id);
+          } catch (error) {
+            console.warn("[App] Could not refresh bundled profile", record.id, error);
+          }
+        }
+        if (refreshed.size) setCharacters(await listCharacters());
         const recovered = await characterActivation.recoverCommittedRuntime();
-        if (recovered === null) {
+        if (recovered && refreshed.has(recovered.runtime.character_id)) {
+          await characterActivation.activateCharacter(recovered.runtime.character_id);
+        } else if (recovered === null) {
           const savedId = readStringSetting(APP_SETTING_KEYS.activeCharacterId, "");
-          const fallback = savedId ? all.find((character) => character.id === savedId) ?? all[0] : all[0];
+          const fallback = all.find(character => character.id === (savedId || "kokoro")) ?? all[0];
           if (fallback) {
             await characterActivation.activateCharacter(fallback.id);
           }
-        }
-        const pendingLanguage = pendingOnboardingResponseLanguageRef.current;
-        if (pendingLanguage !== null) {
-          pendingOnboardingResponseLanguageRef.current = null;
-          await updateActiveCharacterRuntime({ responseLanguage: pendingLanguage });
         }
       } catch (e) {
         console.error("[App] Failed to restore committed character runtime:", e);
@@ -1490,6 +1511,7 @@ function App({ revealApp }: { revealApp?: () => void }) {
             : templateId;
           const now = Date.now();
           await instantiateCharacterTemplate({
+            language: i18n.resolvedLanguage ?? i18n.language,
             template_id: template.id,
             template_version: template.version,
             instance_id: targetId,
@@ -1678,6 +1700,10 @@ function App({ revealApp }: { revealApp?: () => void }) {
 
       {/* Floating settings gear — top-right corner */}
       <WindowTitleBar />
+      <FocusTimer />
+      {runtimeReady && activeCharacterId && <AnniversarySync key={activeCharacterId} characterId={activeCharacterId} />}
+      {runtimeReady && characters.filter(character => character.id === activeCharacterId).map(character =>
+        <CompanionMods key={character.id} character={character} />)}
 
       <motion.button
         initial={false}
@@ -1787,6 +1813,10 @@ function App({ revealApp }: { revealApp?: () => void }) {
               justifyContent: "center",
             }}>
               {component}
+              <button type="button" className="absolute bottom-4 right-4 z-50 rounded-xl bg-[var(--color-bg-elevated)] px-4 py-2 text-sm text-[var(--color-text-primary)] shadow-lg"
+                onClick={() => void unloadMod().catch(console.error)}>
+                {t("contentLibrary.restore")}
+              </button>
             </div>
           );
         }
@@ -1814,7 +1844,7 @@ function App({ revealApp }: { revealApp?: () => void }) {
               description: character.description?.trim() || character.persona,
               avatarPath: character.avatar_path
                 ? mapCharacterAvatarUrl(character.avatar_path, convertFileSrc)
-                : null,
+                : characterAvatarPath(character),
             }))}
           />
         </Suspense>

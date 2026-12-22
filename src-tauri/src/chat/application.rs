@@ -3303,11 +3303,13 @@ async fn execute_chat_with_pending(
 
     let user_lang = prompt_snapshot.user_language.clone();
     let resp_lang = prompt_snapshot.response_language.clone();
+    let preference = crate::ai::context::translation_preference(&user_lang, &resp_lang);
+    if preference == Some(false) {
+        all_translations.clear();
+    }
     let translation_pending = all_translations.is_empty()
         && !full_response.is_empty()
-        && !user_lang.is_empty()
-        && !resp_lang.is_empty()
-        && user_lang != resp_lang;
+        && preference == Some(true);
 
     policy.emit(chat,
         ChatEvent::TextComplete(ChatTurnTextCompleteEvent {

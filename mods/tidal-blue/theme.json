@@ -1,0 +1,14 @@
+{
+  "id": "tidal-blue",
+  "name": "潮汐蓝",
+  "variables": {
+    "--color-accent": "#87d8ff",
+    "--color-bg-primary": "#0e233b",
+    "--color-bg-surface": "#0e233be8",
+    "--color-bg-elevated": "#0e233b",
+    "--color-text-secondary": "#87d8ff",
+    "--color-border": "#87d8ff38",
+    "--color-border-accent": "#87d8ff88",
+    "--color-accent-subtle": "#87d8ff18"
+  }
+}

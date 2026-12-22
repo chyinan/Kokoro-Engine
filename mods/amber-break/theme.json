@@ -1,0 +1,14 @@
+{
+  "id": "amber-break",
+  "name": "琥珀午后",
+  "variables": {
+    "--color-accent": "#ffce85",
+    "--color-bg-primary": "#302017",
+    "--color-bg-surface": "#302017e8",
+    "--color-bg-elevated": "#302017",
+    "--color-text-secondary": "#ffce85",
+    "--color-border": "#ffce8538",
+    "--color-border-accent": "#ffce8588",
+    "--color-accent-subtle": "#ffce8518"
+  }
+}

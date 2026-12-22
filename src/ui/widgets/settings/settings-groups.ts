@@ -42,13 +42,13 @@ export interface SettingsGroup {
 
 export const SETTINGS_GROUPS: Readonly<Record<SettingsGroupId, SettingsGroup>> = {
     character: { id: "character", tabs: ["persona", "model", "tts", "memory"] },
-    services: { id: "services", tabs: ["api", ...jailbreakTabs, "stt", "vision", "imagegen", "bot", "mcp", "mods"] },
+    services: { id: "services", tabs: ["api", ...jailbreakTabs, "stt", "vision", "imagegen", "bot", "mods", "mcp"] },
     application: { id: "application", tabs: ["bg", "pet", ...privacyTabs, "backup", "about"] },
 };
 
 // Preserve the existing deep links and drafts. Closely related pages share one sidebar entry.
 const pairedPages: readonly SettingsTabId[][] = [
-    ["vision", "imagegen"], ["mcp", "mods"], ["bg", "pet"], ["api", ...jailbreakTabs],
+    ["vision", "imagegen"], ["mods", "mcp"], ["bg", "pet"], ["api", ...jailbreakTabs],
 ];
 
 export function relatedSettingsTabs(tab: SettingsTabId): readonly SettingsTabId[] {

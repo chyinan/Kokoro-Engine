@@ -1,3 +1,4 @@
+import { providerErrorText } from "@/features/onboarding/connection-feedback";
 import { useState, useRef, useCallback, memo, type FormEvent } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { clsx } from "clsx";
@@ -6,7 +7,7 @@ import { useTranslation } from "react-i18next";
 import { moderationMessage } from "@/lib/moderation";
 import type { ToolTraceItem } from "../../lib/kokoro-bridge";
 import type { EditMessageResult } from "../../lib/chat/application";
-import type { ChatPanelMessage } from "../../lib/chat/turn-state";
+import { hasDistinctTranslation, type ChatPanelMessage } from "../../lib/chat/turn-state";
 import { EditMessageDraft, type TextareaEdit } from "./chat/edit-message-draft";
 
 export type ChatMessageEditResult = EditMessageResult | { status: "failed"; message: string };
@@ -327,7 +328,7 @@ export const ChatMessage = memo(function ChatMessage({
                 </button>
                 {contextExpanded ? (
                     <div className="border-t border-slate-800/60 px-2.5 py-2 whitespace-pre-wrap break-words text-slate-500/90">
-                        {msg.text}
+                        {msg.isError ? providerErrorText(msg.text, t) : msg.text}
                     </div>
                 ) : (
                     <div className="px-2.5 pb-1.5 text-slate-600">
@@ -418,7 +419,7 @@ export const ChatMessage = memo(function ChatMessage({
             ) : (
                 <>
                     <div key={announceError ? "alert" : "message"} role={announceError ? "alert" : undefined} className={clsx("whitespace-pre-wrap break-words", msg.isError && "text-red-300")}>
-                        {msg.text}
+                        {msg.isError ? providerErrorText(msg.text, t) : msg.text}
                     </div>
 
                     {/* 错误消息的重试按钮 */}
@@ -520,7 +521,7 @@ export const ChatMessage = memo(function ChatMessage({
             )}
 
             {/* Translation toggle */}
-            {!isEditing && msg.role === "kokoro" && msg.translation && (
+            {!isEditing && msg.role === "kokoro" && hasDistinctTranslation(msg.text, msg.translation) && (
                 <div className="mt-2 -mb-1">
                     <button
                         onClick={onToggleTranslation}

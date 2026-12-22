@@ -1,21 +1,27 @@
-import { Eye, EyeOff, Package, Play, Trash2 } from "lucide-react";
+import { Eye, EyeOff, RefreshCw, Package, Play, Square, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { Trans, useTranslation } from "react-i18next";
 import { modUrl } from "../../lib/utils";
 import type { ModManifest } from "../../lib/kokoro-bridge";
+import { openCompanion } from "./companion-tools";
 import { IframeSandbox } from "./IframeSandbox";
 
+import type { ContentLibraryEntry } from "../widgets/content-library-state";
+
 interface ModListProps {
+    updates: ReadonlyMap<string, ContentLibraryEntry>;
+    onUpdate: (entry: ContentLibraryEntry) => void;
     mods: readonly ModManifest[];
     loading: boolean;
     busy: boolean;
     allowModUi: boolean;
     rowPrefix: string;
-    onLoad: (id: string) => void;
+    enabled: readonly string[];
+    onToggle: (id: string) => void;
     onRemove: (mod: ModManifest) => void;
 }
 
-export function ModList({ mods, loading, busy, allowModUi, rowPrefix, onLoad, onRemove }: ModListProps) {
+export function ModList({ updates, onUpdate, mods, loading, busy, allowModUi, rowPrefix, enabled, onToggle, onRemove }: ModListProps) {
     const { t } = useTranslation();
     const [openUis, setOpenUis] = useState<ReadonlySet<string>>(() => new Set());
     function toggle(id: string) {
@@ -39,7 +45,9 @@ export function ModList({ mods, loading, busy, allowModUi, rowPrefix, onLoad, on
     return (
         <div className="content-list">
             {mods.map(mod => {
-                const hasRuntime = Boolean(mod.entry || mod.scripts?.length || mod.theme || mod.layout || Object.keys(mod.components ?? {}).length);
+                const update = updates.get(mod.id);
+                const running = enabled.includes(mod.id);
+                const hasRuntime = !(mod.id === "anniversaries" && mod.layout === "companion.json") && Boolean(mod.entry || mod.scripts?.length || mod.theme || mod.layout || Object.keys(mod.components ?? {}).length);
                 const showUi = allowModUi && openUis.has(mod.id) && Boolean(mod.ui_entry);
                 return (
                     <article id={rowPrefix + mod.id} tabIndex={-1} key={mod.id} data-installed-mod={mod.id} className="content-row">
@@ -48,15 +56,23 @@ export function ModList({ mods, loading, busy, allowModUi, rowPrefix, onLoad, on
                             <div className="content-row-copy">
                                 <div className="content-row-title">
                                     <h4>{mod.name}</h4>
-                                    <span className="content-badge">{t("contentLibrary.statusInstalled")}</span>
+                                    <span className="content-badge">{t(running ? "companions.running" : "contentLibrary.statusInstalled")}</span>
                                 </div>
-                                <p className="settings-description">v{mod.version}</p>
+                                <p className="settings-description">v{mod.version}
+                                    {update && <span className="text-[var(--settings-accent)]"> → v{update.version} · {t("contentLibrary.statusUpdate")}</span>}
+                                </p>
                                 {mod.description && <p className="content-description">{mod.description}</p>}
                             </div>
                             <div className="content-actions">
+                                {update && <button type="button" className="content-action" data-content-action={"update:" + mod.id}
+                                    disabled={busy} onClick={() => onUpdate(update)}>
+                                    <RefreshCw size={14} />{t("contentLibrary.update")}
+                                </button>}
+                                {running && mod.layout === "companion.json" && <button type="button" className="content-action"
+                                    onClick={() => openCompanion(mod.id)}>{t("companions.open")}</button>}
                                 {hasRuntime && <button type="button" className="content-action" disabled={busy}
-                                    data-installed-action={"load:" + mod.id} onClick={() => onLoad(mod.id)}>
-                                    <Play size={14} aria-hidden="true" />{t("mods.actions.load")}
+                                    aria-pressed={running} data-installed-action={(running ? "disable:" : "load:") + mod.id} onClick={() => onToggle(mod.id)}>
+                                    {running ? <Square size={14} /> : <Play size={14} />}{t(running ? "contentLibrary.disable" : "contentLibrary.enable")}
                                 </button>}
                                 {allowModUi && mod.ui_entry && <button type="button" className="content-action"
                                     aria-expanded={showUi} aria-controls={showUi ? rowPrefix + mod.id + "-ui" : undefined}
@@ -66,7 +82,7 @@ export function ModList({ mods, loading, busy, allowModUi, rowPrefix, onLoad, on
                                 </button>}
                                 <button type="button" className="content-action content-action--quiet"
                                     data-content-action={"remove:" + mod.id} disabled={busy} onClick={() => onRemove(mod)}>
-                                    <Trash2 size={14} aria-hidden="true" />{t("contentLibrary.remove")}
+                                    <Trash2 size={14} aria-hidden="true" />{t("contentLibrary.uninstall")}
                                 </button>
                             </div>
                         </div>

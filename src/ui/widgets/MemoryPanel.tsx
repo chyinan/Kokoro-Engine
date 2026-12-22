@@ -5,7 +5,7 @@ import { motion, AnimatePresence } from "framer-motion";
 import { clsx } from "clsx";
 import { useTranslation } from "react-i18next";
 import { moderationMessage } from "@/lib/moderation";
-import { Trash2, Pencil, Check, X, Search, Brain, ChevronDown, List, Calendar, Share2, UserCircle, Moon } from "lucide-react";
+import { Trash2, Pencil, Check, X, Search, Brain, ChevronDown, List, Calendar, CalendarHeart, Share2, UserCircle, Moon } from "lucide-react";
 import { inputClasses } from "../styles/settings-primitives";
 import { Select } from "@/components/ui/select";
 import { createEventSubscriptions } from "@/lib/event-subscriptions";
@@ -14,6 +14,7 @@ import {
     listMemories, setMemoryEnabled, updateMemory,
     type CharacterRecord, type MemoryRecord,
 } from "@/lib/kokoro-bridge";
+import { AnniversaryList } from "./memory/AnniversaryList";
 import { MemoryDreamView } from "./memory/MemoryDreamView";
 import { MemoryTimeline } from "./memory/MemoryTimeline";
 import { MemoryGraph } from "./memory/MemoryGraph";
@@ -29,7 +30,7 @@ interface MemoryPanelProps {
     characterId: string;
 }
 
-type ViewMode = "list" | "timeline" | "graph" | "dream";
+type ViewMode = "list" | "timeline" | "graph" | "calendar" | "dream";
 
 interface MemoryDraft {
     id: number;
@@ -266,11 +267,12 @@ export default function MemoryPanel({ characterId }: MemoryPanelProps) {
                     </div>
                 )}
 
-                <div className="grid grid-cols-2 sm:grid-cols-4 bg-black/20 rounded-lg p-1 gap-1 border border-white/5">
+                <div className="grid grid-cols-2 sm:grid-cols-5 bg-black/20 rounded-lg p-1 gap-1 border border-white/5">
                     {[
                         { id: "list", label: t("settings.memory.tabs.list"), icon: List },
                         { id: "timeline", label: t("settings.memory.tabs.timeline"), icon: Calendar },
                         { id: "graph", label: t("settings.memory.tabs.graph"), icon: Share2 },
+                        { id: "calendar", label: t("companions.anniversaries"), icon: CalendarHeart },
                         { id: "dream", label: t("settings.memory.tabs.dream"), icon: Moon },
                     ].map(tab => (
                         <button
@@ -292,7 +294,7 @@ export default function MemoryPanel({ characterId }: MemoryPanelProps) {
                 </div>
 
                 {/* Search */}
-                {view !== "dream" && (
+                {view !== "dream" && view !== "calendar" && (
                     <div className="relative">
                         <Search
                             size={14}
@@ -319,7 +321,7 @@ export default function MemoryPanel({ characterId }: MemoryPanelProps) {
                     refreshMemories={fetchMemories}
                     getTimeAgo={getTimeAgo}
                 />
-                {view !== "dream" && (readError || writeError) && (
+                {view !== "dream" && view !== "calendar" && (readError || writeError) && (
                     <div role="alert" className="mb-3 text-xs text-red-300">
                         {writeError ?? readError}
                         {readError && (
@@ -329,7 +331,7 @@ export default function MemoryPanel({ characterId }: MemoryPanelProps) {
                         )}
                     </div>
                 )}
-                {view === "dream" || (readError && !memories.length) ? null : loading && memories.length === 0 ? (
+                {view === "calendar" ? <AnniversaryList key={selectedCharId} characterId={selectedCharId} /> : view === "dream" || (readError && !memories.length) ? null : loading && memories.length === 0 ? (
                     <div className="absolute inset-0 flex items-center justify-center">
                         <div className="text-[var(--color-text-muted)] text-sm animate-pulse">{t("settings.memory.loading")}</div>
                     </div>
@@ -502,7 +504,7 @@ export default function MemoryPanel({ characterId }: MemoryPanelProps) {
                         </AnimatePresence>
                     </div>
                 )}
-                {view !== "dream" && hasMore && (
+                {view !== "dream" && view !== "calendar" && hasMore && (
                     <button
                         disabled={loading}
                         onClick={() => void fetchMemories(memories.length + PAGE_SIZE)}
