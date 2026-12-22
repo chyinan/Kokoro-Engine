@@ -245,10 +245,8 @@ impl CharacterCatalog {
         for package in fs::read_dir(bundled_root)? {
             let package = package?;
             let package_path = package.path();
-            if package_path
-                .file_name()
-                .is_some_and(|name| name == "template")
-            {
+            // Development and upgraded installations may also contain market packages.
+            if !matches!(package.file_name().to_str(), Some("kokoro" | "tsumugi")) {
                 continue;
             }
             let package_metadata = fs::symlink_metadata(&package_path)?;

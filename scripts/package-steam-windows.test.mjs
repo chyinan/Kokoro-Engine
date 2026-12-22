@@ -55,7 +55,7 @@ describe("Windows Steam packaging", () => {
     expect(readdirSync(output).sort()).toEqual([
       "EULA.txt", "LICENSE", "characters", "licenses", "moderation", "onnxruntime.dll", "tauri-appkokoro-engine.exe",
     ]);
-    expect(readdirSync(path.join(output, "characters")).sort()).toEqual(["kokoro", "pico", "seren"]);
+    expect(readdirSync(path.join(output, "characters")).sort()).toEqual(["kokoro", "tsumugi"]);
     expect(readFileSync(path.join(output, "licenses/open-nsfw/NOTICE"), "utf8")).toContain("Yahoo");
     expect(existsSync(path.join(output, "characters/kokoro/private.json"))).toBe(false);
     expect(existsSync(path.join(output, "live2d"))).toBe(false);

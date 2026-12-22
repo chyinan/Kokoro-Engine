@@ -37,7 +37,7 @@
 - 导入 SillyTavern 角色卡，用不同人格延续各自的对话与记忆。
 - 连接本地或云端 LLM，并按需开启语音、视觉、MCP、MOD 和 Bot 能力。
 
-> 当前版本内置三个角色，并已提供主界面角色选择、首次回复引导，以及设置中的角色管理与导入功能。设计背景见[角色生态设计](docs/design-plans/2026-07-12-user-activation-character-ecosystem.md)。
+> 当前版本内置 Kokoro（Live2D）和 Tsumugi（紬，VRM）两位角色，并已提供主界面角色选择、首次回复引导，以及设置中的角色管理与导入功能。设计背景见[角色生态设计](docs/design-plans/2026-07-12-user-activation-character-ecosystem.md)。
 
 ##  Kokoro Engine 的独到之处
 

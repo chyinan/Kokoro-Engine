@@ -40,8 +40,7 @@
     "targets": "all",
     "resources": {
       "../characters/kokoro": "characters/kokoro",
-      "../characters/pico": "characters/pico",
-      "../characters/seren": "characters/seren",
+      "../characters/tsumugi": "characters/tsumugi",
       "../LICENSE": "LICENSE",
       "resources/EULA.txt": "EULA.txt",
       "resources/vrm/NOTICE.md": "licenses/vrm/NOTICE.md",

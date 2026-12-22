@@ -77,7 +77,7 @@ const CHARACTER_MANIFEST_FIELDS = new Set([
 ]);
 const CHARACTER_ASSET_FIELDS = new Set(['live2d_model', 'background', 'cue_profile']);
 const CHARACTER_RUNTIME_FIELDS = new Set([
-  'live2d_model', 'background', 'cue_profile', 'tts', 'response_language', 'proactive_enabled',
+  'live2d_model', 'vrm_model', 'background', 'cue_profile', 'tts', 'response_language', 'proactive_enabled',
 ]);
 const CHARACTER_TTS_FIELDS = new Set([
   'enabled', 'provider_type', 'provider_id', 'local_preset', 'voice', 'speed', 'pitch',
@@ -132,6 +132,8 @@ function validateCharacterManifestValue(value) {
       const result = validateOptionalField(value.runtime[field], field, (candidate) => typeof candidate === 'string' && candidate.trim() !== '', 'character manifest runtime');
       if (!result.valid) return result;
     }
+    const vrm = validateOptionalField(value.runtime.vrm_model, 'vrm_model', id => typeof id === 'string' && /^[a-f0-9]{64}$/.test(id), 'character manifest runtime.vrm_model');
+    if (!vrm.valid) return vrm;
     const proactive = validateOptionalField(value.runtime.proactive_enabled, 'proactive_enabled', (candidate) => typeof candidate === 'boolean', 'character manifest runtime');
     if (!proactive.valid) return proactive;
     if (value.runtime.tts !== undefined && value.runtime.tts !== null) {

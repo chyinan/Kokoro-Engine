@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "profile": "tsumugi",
+  "default": "relaxed",
+  "cues": {
+    "relaxed": {
+      "expression": "relaxed",
+      "intensity": 0.65
+    },
+    "happy": {
+      "expression": "happy",
+      "intensity": 0.65
+    },
+    "sad": {
+      "expression": "sad",
+      "intensity": 0.65
+    },
+    "surprised": {
+      "expression": "surprised",
+      "intensity": 0.65
+    },
+    "neutral": {
+      "expression": "neutral",
+      "intensity": 0.65
+    }
+  }
+}

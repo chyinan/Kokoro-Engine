@@ -411,3 +411,21 @@ fn install_bundled_rejects_a_redirected_bundled_root() {
         .join("app-data-characters/kokoro/1.0.0")
         .exists());
 }
+
+#[test]
+fn bundled_roster_matches_the_two_embedded_avatars() {
+    let temp = TempDir::new().unwrap();
+    let catalog = CharacterCatalog::new(
+        temp.path().join("characters"),
+        Version::parse(env!("CARGO_PKG_VERSION")).unwrap(),
+    );
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../characters");
+    let entries = catalog.install_bundled(&source).unwrap();
+    let ids: Vec<_> = entries.iter().map(|e| e.manifest.id.as_str()).collect();
+    assert_eq!(ids, ["kokoro", "tsumugi"]);
+    let kokoro = entries[0].manifest.runtime.as_ref().unwrap();
+    assert!(kokoro.vrm_model.is_none() && kokoro.live2d_model.is_none());
+    let tsumugi = entries[1].manifest.runtime.as_ref().unwrap();
+    assert_eq!(tsumugi.vrm_model.as_deref(), Some(crate::vrm::DEFAULT_MODEL_ID));
+    assert!(tsumugi.live2d_model.is_none());
+}

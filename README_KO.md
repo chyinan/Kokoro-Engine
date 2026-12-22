@@ -36,7 +36,7 @@
 - SillyTavern 캐릭터 카드를 가져오고 대화와 기억을 캐릭터별로 분리합니다.
 - 로컬 또는 클라우드 LLM을 연결한 뒤 음성, 비전, MCP, MOD, Bot 기능을 필요할 때만 켭니다.
 
-> 현재 버전에는 내장 캐릭터 3종, 메인 화면 선택기, 첫 응답 온보딩, 설정의 캐릭터 관리와 가져오기가 포함됩니다. 배경은 [캐릭터 생태계 설계](docs/design-plans/2026-07-12-user-activation-character-ecosystem.md)를 참고하세요.
+> 현재 버전에는 내장 캐릭터 Kokoro(Live2D)와 Tsumugi(紬, VRM), 메인 화면 선택기, 첫 응답 온보딩, 설정의 캐릭터 관리와 가져오기가 포함됩니다. 배경은 [캐릭터 생태계 설계](docs/design-plans/2026-07-12-user-activation-character-ecosystem.md)를 참고하세요.
 
 ## Kokoro Engine의 차별점
 

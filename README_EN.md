@@ -36,7 +36,7 @@
 - Import SillyTavern character cards and keep separate conversations and memories.
 - Connect a local or cloud LLM, then opt into voice, vision, MCP, MOD, and bot features.
 
-> The current version includes three built-in characters, a main-screen selector, first-reply onboarding, and character management/import in Settings. See the [character ecosystem design](docs/design-plans/2026-07-12-user-activation-character-ecosystem.md) for the rationale.
+> The current version includes two built-in characters, Kokoro (Live2D) and Tsumugi (紬, VRM), a main-screen selector, first-reply onboarding, and character management/import in Settings. See the [character ecosystem design](docs/design-plans/2026-07-12-user-activation-character-ecosystem.md) for the rationale.
 
 ## What makes Kokoro Engine stand out
 
