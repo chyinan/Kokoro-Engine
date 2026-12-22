@@ -5,7 +5,6 @@
   "bundle": {
     "active": false,
     "resources": {
-      "../mods": null,
       "../public/live2d": null,
       "../public/live2d/hiyori/NOTICE.md": "licenses/hiyori/NOTICE.md",
       "resources/licenses/open-nsfw": "licenses/open-nsfw",

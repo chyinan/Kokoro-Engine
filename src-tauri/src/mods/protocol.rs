@@ -23,9 +23,9 @@ pub fn handle_mod_request<R: tauri::Runtime>(
     }
 
     // macOS WKWebView and Linux WebKitGTK parse custom scheme URLs as:
-    //   mod://genshin-theme/chat.html → host="genshin-theme", path="/chat.html"
+    //   mod://example-theme/chat.html → host="example-theme", path="/chat.html"
     // Windows WebView2 rewrites custom schemes to http://<scheme>.localhost/:
-    //   http://mod.localhost/genshin-theme/chat.html → host="mod.localhost", path="/genshin-theme/chat.html"
+    //   http://mod.localhost/example-theme/chat.html → host="mod.localhost", path="/example-theme/chat.html"
     // So on Windows the mod-id is already in the path; on macOS/Linux we must prepend the host.
     #[cfg(target_os = "windows")]
     let clean_path = path_str.strip_prefix('/').unwrap_or(path_str).to_string();

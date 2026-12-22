@@ -47,7 +47,7 @@ describe("Windows Steam packaging", () => {
   it("stages built-in roles and Hiyori only, even after a community build", () => {
     expect(readdirSync(path.join(root, "public/live2d"))).toEqual(["hiyori"]);
     expect(existsSync(path.join(root, "mods"))).toBe(false);
-    mkdirSync(path.join(release, "mods/genshin-theme"), { recursive: true });
+    mkdirSync(path.join(release, "mods/example-theme"), { recursive: true });
     mkdirSync(path.join(release, "live2d/haru"), { recursive: true });
     writeFileSync(path.join(root, "public", hiyori, "stale.model3.json"), "old model");
     writeFileSync(path.join(root, "characters/kokoro/private.json"), "local");

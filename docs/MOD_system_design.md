@@ -10,7 +10,7 @@
 
 **"A MOD is a World Bundle."**
 
-A MOD in Kokoro Engine is not just a tweak; it is a self-contained package that can redefine the entire user experience. To achieve "Full Decoupling" and allow completely different art styles (e.g., Pixel Art, Sci-Fi, Genshin-style), the system must separate **Data (Configuration)**, **Presentation (UI)**, and **Logic (Script)**.
+A MOD in Kokoro Engine is not just a tweak; it is a self-contained package that can redefine the entire user experience. To achieve "Full Decoupling" and allow completely different art styles (e.g., Pixel Art, Sci-Fi, watercolor), the system must separate **Data (Configuration)**, **Presentation (UI)**, and **Logic (Script)**.
 
 ### Key Principles
 

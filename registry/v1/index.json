@@ -71,29 +71,6 @@
         "mcp_servers": [],
         "bot_platforms": []
       }
-    },
-    {
-      "content_type": "mod",
-      "id": "genshin-theme",
-      "name": "Genshin Impact Theme",
-      "version": "1.0.0",
-      "author": "Kokoro Engine",
-      "description": "原神风格的对话与设置 UI 主题 — Kokoro Engine 官方示范 MOD",
-      "preview": [],
-      "engine_version": ">=0.3.1, <0.5.0",
-      "download_url": "https://raw.githubusercontent.com/chyinan/Kokoro-Engine/main/registry/packages/genshin-theme-1.0.0.zip",
-      "archive_size": 3583367,
-      "sha256": "08be22912e4d8e4af5ef68e69d5e14bab88f279b9839464a2a26037d658817ca",
-      "trust": "official",
-      "trust_source": "https://raw.githubusercontent.com/chyinan/Kokoro-Engine/main/registry/v1/index.json",
-      "registry_identity": "github.com/chyinan/Kokoro-Engine/registry-v1",
-      "permissions": [],
-      "recommendations": {
-        "vision": false,
-        "memory": false,
-        "mcp_servers": [],
-        "bot_platforms": []
-      }
     }
   ]
 }

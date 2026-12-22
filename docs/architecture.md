@@ -120,7 +120,7 @@ Database schema changes live in `src-tauri/migrations/`. Tauri capabilities for 
 
 ```text
 characters/                      kokoro, pico, seren, and authoring template packages
-mods/genshin-theme/              Bundled demonstration MOD
+Kokoro-Registry/mods/            Downloadable MOD sources (separate repository)
 registry/                        Deterministic registry index and package artifacts
 integrations/astrbot-kokoro/     AstrBot adapter and tests
 scripts/                         IPC, registry, and storage-sentinel tooling

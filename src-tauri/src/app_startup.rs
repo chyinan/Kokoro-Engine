@@ -306,10 +306,6 @@ fn register_mods(app: &tauri::App, app_lifecycle: &AppLifecycle, startup_begin: 
     if let Err(error) = std::fs::create_dir_all(&mods_path) {
         tracing::warn!(target: "mods", %error, "Failed to initialize mod directory");
     }
-    #[cfg(all(not(debug_assertions), not(feature = "steam")))]
-    if let Ok(resource_dir) = app.path().resource_dir() {
-        install_bundled_mods(&resource_dir.join("mods"), &mods_path);
-    }
 
     log_stage(startup_begin, "mods.init.start");
     let mut mod_manager = ModManager::new(mods_path);
@@ -444,39 +440,4 @@ fn register_pet(app: &tauri::App, startup_scope: &TaskScope) {
             },
         );
     }
-}
-
-#[cfg(all(not(debug_assertions), not(feature = "steam")))]
-fn install_bundled_mods(source: &Path, destination: &Path) {
-    let Ok(entries) = std::fs::read_dir(source) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let target = destination.join(entry.file_name());
-        if target.exists() || !entry.path().is_dir() {
-            continue;
-        }
-        if let Err(error) = copy_dir_all(entry.path(), &target) {
-            tracing::error!(target: "mods", %error, "Failed to copy bundled mod {:?}", entry.file_name());
-        }
-    }
-}
-
-/// Recursively copy a directory tree from `src` to `dst`.
-#[cfg(all(not(debug_assertions), not(feature = "steam")))]
-fn copy_dir_all(
-    src: impl AsRef<std::path::Path>,
-    dst: impl AsRef<std::path::Path>,
-) -> std::io::Result<()> {
-    std::fs::create_dir_all(&dst)?;
-    for entry in std::fs::read_dir(src)? {
-        let entry = entry?;
-        let ty = entry.file_type()?;
-        if ty.is_dir() {
-            copy_dir_all(entry.path(), dst.as_ref().join(entry.file_name()))?;
-        } else {
-            std::fs::copy(entry.path(), dst.as_ref().join(entry.file_name()))?;
-        }
-    }
-    Ok(())
 }

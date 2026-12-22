@@ -83,7 +83,7 @@ const LayoutNodeRenderer = memo(({
         }
 
         // Mod component — render as full-screen overlay so the iframe
-        // can use the entire viewport (e.g. Genshin dialogue UI).
+        // can use the entire viewport (e.g. a full-screen dialogue UI).
         if (isMod) {
             return (
                 <div

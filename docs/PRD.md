@@ -176,7 +176,7 @@ graph LR
 | Feature | Status | Description |
 |---|---|---|
 | Advanced Memory | ✅ Done | Character-scoped tiers, semantic + BM25/RRF retrieval, non-blocking embedding fallback, observability, and proposal-based dreaming |
-| MOD Ecosystem | ✅ Done | HTML/CSS/JS UI override, QuickJS sandbox, custom themes, Genshin demo MOD |
+| MOD Ecosystem | ✅ Done | HTML/CSS/JS UI override, QuickJS sandbox, custom themes |
 | Remote Access | ✅ Done | QQ, Telegram, Discord, LINE, and authenticated Webhook bridges with character-scoped conversations and bounded media contracts |
 | Story / Narrative Engine | 🔮 Planned | Branching storylines with event scripting |
 | Mobile Companion App | 🔮 Planned | iOS and Android native clients |
