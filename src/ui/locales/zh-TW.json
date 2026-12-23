@@ -1135,7 +1135,6 @@
                 "install_warning": "模型 \"{{model}}\" 未安裝",
                 "install_desc": "需要先下載此視覺模型才能使用。",
                 "install": "使用 Ollama 安裝 {{model}}",
-                "installing": "Ollama 正在安裝模型…",
                 "layer": "目前分層",
                 "install_desc_manual": "這個模型目前尚未安裝到 Ollama。請先在 Ollama 裡手動 pull，然後回到這裡重新整理模型清單。",
                 "install_btn": "安裝 {{model}}",

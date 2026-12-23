@@ -1,4 +1,12 @@
 import type { CharacterRecord } from "@/lib/kokoro-bridge";
+import { version as kokoroVersion } from "../../../characters/kokoro/character.json";
+import { version as tsumugiVersion } from "../../../characters/tsumugi/character.json";
+
+export function bundledTemplateVersion(id: string | null | undefined) {
+  if (id === "kokoro") return kokoroVersion;
+  if (id === "tsumugi") return tsumugiVersion;
+  return undefined;
+}
 
 /** Defaults for instances assembled locally before a SQLite record exists. */
 export const emptyCharacterDetails = {

@@ -16,7 +16,7 @@ vi.mock("react-i18next", () => {
   const t = (key: string) => key;
   return { useTranslation: () => ({ t, i18n: { language: "en", t, exists: () => false } }) };
 });
-vi.mock("./ui/layout/LayoutRenderer", () => ({ LayoutRenderer: () => null }));
+vi.mock("./ui/layout/LayoutRenderer", () => ({ LayoutRenderer: ({ overlayLayer }: { overlayLayer: React.ReactNode }) => overlayLayer }));
 vi.mock("./ui/widgets/SettingsPanel", () => ({ default: () => null, normalizeSettingsTabId: () => "general" }));
 vi.mock("./ui/widgets/WindowTitleBar", () => ({ default: () => null }));
 vi.mock("./features/camera/CameraWatcher", () => ({ CameraWatcher: () => null }));
@@ -253,5 +253,34 @@ it.each(["downloading", "verifying"])("keeps the failed %s attempt retryable eve
   } finally {
     await act(async () => root.unmount());
     host.remove();
+  }
+});
+
+it("retries startup activation after a transient catalog failure", async () => {
+  let failed = false;
+  vi.mocked(invoke).mockImplementation(async command => {
+    switch (command) {
+      case "get_user_profile_settings":
+      case "get_committed_character_runtime": return null;
+      case "list_character_templates": return [];
+      case "list_characters":
+        if (!failed) { failed = true; throw new Error("Catalog unavailable"); }
+        return [{ id: "kokoro", name: "Kokoro", created_at: 1, updated_at: 1, persona: "Hello" }];
+      case "get_chat_view": return emptyChatView;
+      case "prepare_character_activation": throw new Error("Activation unavailable");
+      default: return new Promise(() => {});
+    }
+  });
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(<StrictMode><App /></StrictMode>));
+    expect(host.textContent).toContain("Catalog unavailable");
+    const retry = host.querySelector<HTMLButtonElement>('[role="alert"] button');
+    await act(async () => retry!.click());
+    expect(host.textContent).toContain("Activation unavailable");
+    expect(host.querySelector('[role="alert"] button')).not.toBeNull();
+  } finally {
+    await act(async () => root.unmount());
   }
 });

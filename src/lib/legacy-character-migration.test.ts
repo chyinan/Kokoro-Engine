@@ -30,7 +30,7 @@ function createDependencies(
         remove: vi.fn().mockResolvedValue(undefined),
         createCharacter: vi.fn().mockResolvedValue(undefined),
         createCharacterWithAvatar: vi.fn().mockResolvedValue(undefined),
-        updateCharacter: vi.fn().mockResolvedValue(undefined),
+        listCharacters: vi.fn().mockResolvedValue([]),
     };
 }
 
@@ -51,6 +51,33 @@ describe("migrateLegacyCharactersToSqlite", () => {
             updated_at: 20,
         } satisfies Parameters<typeof createCharacter>[0]);
         expect(dependencies.remove).toHaveBeenCalledWith(7);
+    });
+
+    it("leaves a newer SQLite profile and the old source intact after a partial transfer", async () => {
+        const deps = createDependencies([createLegacyCharacter()]);
+        vi.mocked(deps.listCharacters).mockResolvedValue([
+            { id: "legacy-character", persona: "User edit" } as Awaited<ReturnType<typeof deps.listCharacters>>[number],
+        ]);
+        expect(await migrateLegacyCharactersToSqlite(deps)).toBe(0);
+        expect(deps.createCharacter).not.toHaveBeenCalled();
+        expect(deps.remove).not.toHaveBeenCalled();
+    });
+
+    it("never replaces the live profile when an old row collides or the database is busy", async () => {
+        const deps = createDependencies([createLegacyCharacter()]);
+        vi.mocked(deps.createCharacter).mockRejectedValue(new Error("database busy"));
+        await expect(migrateLegacyCharactersToSqlite(deps)).rejects.toThrow("database busy");
+        expect(deps.createCharacter).toHaveBeenCalledOnce();
+        expect(deps.remove).not.toHaveBeenCalled();
+    });
+
+    it("keeps the only avatar copy when its file cannot be persisted", async () => {
+        const avatarBlob = { arrayBuffer: async () => new ArrayBuffer(8) } as Blob;
+        const deps = createDependencies([createLegacyCharacter({ avatarBlob })]);
+        vi.mocked(deps.createCharacterWithAvatar).mockRejectedValue(new Error("disk full"));
+        await expect(migrateLegacyCharactersToSqlite(deps)).rejects.toThrow("disk full");
+        expect(deps.createCharacter).not.toHaveBeenCalled();
+        expect(deps.remove).not.toHaveBeenCalled();
     });
 
     it("fails instead of silently succeeding when the legacy row cannot be removed", async () => {

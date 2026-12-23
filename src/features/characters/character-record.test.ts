@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { isOriginalBundledProfile, needsCharacterInstance } from "./character-record";
+import { bundledTemplateVersion, isOriginalBundledProfile, needsCharacterInstance } from "./character-record";
 import kokoro from "../../../characters/kokoro/character.json";
 import tsumugi from "../../../characters/tsumugi/character.json";
 
@@ -32,4 +32,10 @@ it("repairs only the explicitly reinstalled template and never duplicates an exi
   expect(needsCharacterInstance("echo", [], previous, "quill")).toBe(false);
   expect(needsCharacterInstance("quill", [{ template_id: "quill" }], previous, "quill")).toBe(false);
   expect(needsCharacterInstance("quill", [{ template_id: null }], previous, "quill")).toBe(true);
+});
+
+it("follows packaged versions only for the bundled templates", () => {
+  expect(bundledTemplateVersion("kokoro")).toBe(kokoro.version);
+  expect(bundledTemplateVersion("tsumugi")).toBe(tsumugi.version);
+  expect(bundledTemplateVersion("echo")).toBeUndefined();
 });

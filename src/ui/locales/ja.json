@@ -1134,7 +1134,6 @@
                 "install_warning": "モデル \"{{model}}\" はインストールされていません",
                 "install_desc": "このビジョンモデルを使用するにはダウンロードが必要です。",
                 "install": "Ollama で {{model}} をインストール",
-                "installing": "Ollama でインストール中…",
                 "layer": "現在のレイヤー",
                 "install_desc_manual": "このモデルはまだ Ollama にインストールされていません。まず Ollama 側で手動で pull してから、ここでモデル一覧を更新してください。",
                 "install_btn": "{{model}} をインストール",

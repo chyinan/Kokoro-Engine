@@ -4,7 +4,7 @@ import { characterDb, type CharacterProfile } from "./db";
 import {
     createCharacter,
     createCharacterWithAvatar,
-    updateCharacter,
+    listCharacters,
 } from "./kokoro-bridge";
 
 export type LegacyCharacterMigrationDependencies = {
@@ -12,7 +12,7 @@ export type LegacyCharacterMigrationDependencies = {
     readonly remove: (id: number) => Promise<void>;
     readonly createCharacter: typeof createCharacter;
     readonly createCharacterWithAvatar: typeof createCharacterWithAvatar;
-    readonly updateCharacter: typeof updateCharacter;
+    readonly listCharacters: typeof listCharacters;
 };
 
 const defaultDependencies: LegacyCharacterMigrationDependencies = {
@@ -20,7 +20,7 @@ const defaultDependencies: LegacyCharacterMigrationDependencies = {
     remove: (id) => characterDb.remove(id),
     createCharacter,
     createCharacterWithAvatar,
-    updateCharacter,
+    listCharacters,
 };
 
 function toCharacterRecord(character: CharacterProfile): Parameters<typeof createCharacter>[0] {
@@ -37,29 +37,24 @@ function toCharacterRecord(character: CharacterProfile): Parameters<typeof creat
 
 /**
  * Migrate legacy IndexedDB character rows before any catalog or backup reads.
- * A row is removed from IndexedDB only after a SQLite create/update succeeds.
+ * Keep the original until both the profile and its optional avatar are stored.
  */
 export async function migrateLegacyCharactersToSqlite(
     dependencies: LegacyCharacterMigrationDependencies = defaultDependencies,
 ): Promise<number> {
     let migrated = 0;
+    let failure: Error | undefined;
     const legacyCharacters = await dependencies.getAll();
+    if (!legacyCharacters.length) return 0;
+    const existing = new Set((await dependencies.listCharacters()).map(row => row.id));
     for (const character of legacyCharacters) {
-        if (!character.stableId) continue;
-
+        // A previous migration may have committed before IndexedDB cleanup failed.
+        // A matching ID alone does not authorize replacing edits or deleting the original.
+        if (!character.stableId || existing.has(character.stableId)) continue;
         const record = toCharacterRecord(character);
-        let avatarBytes: Uint8Array | null = null;
-        if (character.avatarBlob) {
-            try {
-                avatarBytes = new Uint8Array(await character.avatarBlob.arrayBuffer());
-            } catch (error) {
-                console.warn("[LegacyCharacterMigration] Failed to read legacy avatar:", error);
-            }
-        }
-
-        let persisted = false;
-        if (avatarBytes !== null) {
-            try {
+        try {
+            if (character.avatarBlob) {
+                const avatarBytes = new Uint8Array(await character.avatarBlob.arrayBuffer());
                 await dependencies.createCharacterWithAvatar(
                     {
                         ...record,
@@ -67,35 +62,16 @@ export async function migrateLegacyCharactersToSqlite(
                     },
                     avatarBytes,
                 );
-                persisted = true;
-            } catch (error) {
-                console.warn(
-                    "[LegacyCharacterMigration] Failed to migrate legacy avatar, retrying without avatar:",
-                    error,
-                );
-            }
-        }
-
-        if (!persisted) {
-            try {
+            } else {
                 await dependencies.createCharacter(record);
-                persisted = true;
-            } catch (createError) {
-                try {
-                    const { created_at: _createdAt, ...updateRecord } = record;
-                    await dependencies.updateCharacter(updateRecord);
-                    persisted = true;
-                } catch (updateError) {
-                    console.error("[LegacyCharacterMigration] Failed to migrate character:", {
-                        characterId: character.stableId,
-                        createError,
-                        updateError,
-                    });
-                }
             }
+        } catch (error) {
+            console.warn("[LegacyCharacterMigration] Preserving unmigrated character", character.stableId, error);
+            failure ??= error instanceof Error ? error : new Error(String(error));
+            continue;
         }
-
-        if (persisted && character.id !== undefined) {
+        existing.add(character.stableId);
+        if (character.id !== undefined) {
             try {
                 await dependencies.remove(character.id);
             } catch (error) {
@@ -103,10 +79,13 @@ export async function migrateLegacyCharactersToSqlite(
                     "[LegacyCharacterMigration] Failed to remove migrated IndexedDB character:",
                     error,
                 );
-                throw error;
+                failure ??= error instanceof Error ? error : new Error(String(error));
+                continue;
             }
             migrated += 1;
         }
     }
+    // Backup callers must not report a complete transfer when a write failed.
+    if (failure) throw failure;
     return migrated;
 }

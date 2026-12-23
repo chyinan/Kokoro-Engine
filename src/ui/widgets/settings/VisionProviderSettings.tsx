@@ -266,7 +266,7 @@ export function VisionProviderSettings({ config, update }: VisionProviderSetting
                                     <p className="text-xs text-[var(--color-text-muted)]">{t("settings.vision.model.install_desc_manual")}</p>
                                 ) : transfer && !transfer.error ? (
                                     <div role="status" className="space-y-2 text-xs">
-                                        <div>{percent === null ? t("settings.vision.model.installing") :
+                                        <div>{percent === null ? t("settings.vision.model.installing", { model: selectedModel }) :
                                             `${t("settings.vision.model.layer")} · ${percent}% · ${formatBytes(transfer.completed)} / ${formatBytes(transfer.total)}`}</div>
                                         <div role="progressbar" aria-label={selectedModel} aria-valuenow={percent ?? undefined}
                                             className="h-1.5 overflow-hidden rounded-full bg-[var(--color-bg-elevated)]">
@@ -280,7 +280,7 @@ export function VisionProviderSettings({ config, update }: VisionProviderSetting
                                         <button type="button" disabled={Boolean(pull && !pull.error)}
                                             onClick={() => void installModel(base, selectedModel)}
                                             className="rounded-lg bg-[var(--color-accent)] px-3 py-2 text-xs font-semibold text-black disabled:opacity-50">
-                                            {t(pull && !pull.error ? "settings.vision.model.installing" : "settings.vision.model.install", { model: selectedModel })}
+                                            {t(pull && !pull.error ? "settings.vision.model.installing" : "settings.vision.model.install", { model: pull && !pull.error ? pull.model : selectedModel })}
                                         </button>
                                     </>
                                 )}

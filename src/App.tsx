@@ -4,7 +4,7 @@ import { useOnboarding } from "./ui/hooks/useOnboarding";
 import { useMemoryModelDownload } from "./ui/hooks/useMemoryModelDownload";
 import { useQQAuthorization } from "./ui/hooks/useQQAuthorization";
 import { AnniversarySync } from "./ui/widgets/memory/AnniversaryList";
-import { isOriginalBundledProfile, needsCharacterInstance } from "./features/characters/character-record";
+import { bundledTemplateVersion, isOriginalBundledProfile, needsCharacterInstance } from "./features/characters/character-record";
 import { CompanionMods } from "./ui/mods/CompanionMods";
 import { FocusTimer } from "./ui/mods/FocusTimer";
 import { useModEvents } from "./ui/mods/useModEvents";
@@ -585,10 +585,51 @@ function App({ revealApp }: { revealApp?: () => void }) {
     }
   }
 
+  async function restoreCharacterCatalog() {
+    try {
+      const { all, templates } = await loadCharacterCatalog();
+      const refreshed = new Set<string>();
+      for (const record of all.filter(isOriginalBundledProfile)) {
+        const target = templates.find(item => item.id === record.template_id
+          && item.author === "Kokoro Engine" && item.version === bundledTemplateVersion(record.template_id));
+        if (!target) continue;
+        try {
+          const preview = await reconcileCharacterTemplate({ instance_id: record.id, template_version: target.version });
+          if (preview.current_template_version !== record.template_version || preview.template_id !== record.template_id) continue;
+          // The three-way merge keeps user text on conflicts. Preserve the entire live model/voice profile.
+          await applyCharacterTemplateReconciliation({
+            instance_id: record.id,
+            expected_current_template_version: preview.current_template_version,
+            expected_new_template_version: preview.available_template_version,
+            selected: { ...preview.merged, runtime: JSON.parse(record.runtime_profile_json) },
+            updated_at: Date.now(),
+          });
+          refreshed.add(record.id);
+        } catch (error) {
+          console.warn("[App] Could not refresh bundled profile", record.id, error);
+        }
+      }
+      if (refreshed.size) setCharacters(await listCharacters());
+      const recovered = await characterActivation.recoverCommittedRuntime();
+      if (recovered && refreshed.has(recovered.runtime.character_id)) {
+        await characterActivation.activateCharacter(recovered.runtime.character_id);
+      } else if (recovered === null) {
+        const savedId = readStringSetting(APP_SETTING_KEYS.activeCharacterId, "");
+        const fallback = all.find(character => character.id === (savedId || "kokoro")) ?? all[0];
+        if (fallback) {
+          await characterActivation.activateCharacter(fallback.id);
+        }
+      }
+    } catch (error) {
+      setCharacterCatalogError(getKokoroErrorMessage(error));
+      throw error;
+    }
+  }
+
   async function retryCharacterCatalog(): Promise<void> {
     setIsCharacterCatalogRetrying(true);
     try {
-      await loadCharacterCatalog();
+      await restoreCharacterCatalog();
     } catch (error) {
       console.error("[App] Failed to reload character catalog:", error);
     } finally {
@@ -786,39 +827,11 @@ function App({ revealApp }: { revealApp?: () => void }) {
     userProfileHydration.finally(async () => {
       if (!active) return;
       try {
-        await migrateLegacyCharactersToSqlite();
+        await migrateLegacyCharactersToSqlite().catch(error => {
+          console.warn("[App] Could not read legacy profiles, continuing with SQLite", error);
+        });
         if (!active) return;
-        const { all, templates } = await loadCharacterCatalog();
-        const refreshed = new Set<string>();
-        for (const record of all.filter(isOriginalBundledProfile)) {
-          if (!templates.some(item => item.id === record.template_id && item.version === "1.1.0")) continue;
-          try {
-            const preview = await reconcileCharacterTemplate({ instance_id: record.id, template_version: "1.1.0" });
-            if (preview.current_template_version !== record.template_version || preview.template_id !== record.template_id) continue;
-            // The three-way merge keeps user text on conflicts. Preserve the entire live model/voice profile.
-            await applyCharacterTemplateReconciliation({
-              instance_id: record.id,
-              expected_current_template_version: preview.current_template_version,
-              expected_new_template_version: preview.available_template_version,
-              selected: { ...preview.merged, runtime: JSON.parse(record.runtime_profile_json) },
-              updated_at: Date.now(),
-            });
-            refreshed.add(record.id);
-          } catch (error) {
-            console.warn("[App] Could not refresh bundled profile", record.id, error);
-          }
-        }
-        if (refreshed.size) setCharacters(await listCharacters());
-        const recovered = await characterActivation.recoverCommittedRuntime();
-        if (recovered && refreshed.has(recovered.runtime.character_id)) {
-          await characterActivation.activateCharacter(recovered.runtime.character_id);
-        } else if (recovered === null) {
-          const savedId = readStringSetting(APP_SETTING_KEYS.activeCharacterId, "");
-          const fallback = all.find(character => character.id === (savedId || "kokoro")) ?? all[0];
-          if (fallback) {
-            await characterActivation.activateCharacter(fallback.id);
-          }
-        }
+        await restoreCharacterCatalog();
       } catch (e) {
         console.error("[App] Failed to restore committed character runtime:", e);
       } finally {

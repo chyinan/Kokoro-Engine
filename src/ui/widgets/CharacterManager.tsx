@@ -295,7 +295,9 @@ const CharacterManager = forwardRef<CharacterManagerRef, CharacterManagerProps>(
         const current = () => active && initialCatalog === charactersRef.current;
         async function loadCharacters() {
             try {
-                await migrateLegacyCharactersToSqlite();
+                await migrateLegacyCharactersToSqlite().catch(error => {
+                    console.warn("[CharacterManager] Legacy profiles pending, loading SQLite", error);
+                });
                 if (!current()) return;
                 const currentUser = loadUserProfile();
                 const all = [...await listCharacters()];
