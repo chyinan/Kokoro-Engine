@@ -107,6 +107,11 @@ fn registry_http_client(archive: bool) -> Result<reqwest::Client, KokoroError> {
         })
 }
 
+fn registry_request_error(label: &str, error: reqwest::Error) -> KokoroError {
+    let reason = if error.is_timeout() { "timeout" } else { "network error" };
+    KokoroError::ExternalService(format!("{label}: {reason}: {}", error.without_url()))
+}
+
 pub(crate) async fn fetch_bytes(url: &str) -> Result<Vec<u8>, KokoroError> {
     let parsed = reqwest::Url::parse(url)
         .map_err(|error| KokoroError::Validation(format!("invalid download URL: {error}")))?;
@@ -119,9 +124,7 @@ pub(crate) async fn fetch_bytes(url: &str) -> Result<Vec<u8>, KokoroError> {
         .get(parsed)
         .send()
         .await
-        .map_err(|error| {
-            KokoroError::ExternalService(format!("failed to download registry content: {}", error.without_url()))
-        })?;
+        .map_err(|error| registry_request_error("registry download", error))?;
     require_success_status(response.status(), "registry download")?;
     if response
         .content_length()
@@ -151,9 +154,7 @@ async fn fetch_text(url: &str) -> Result<String, KokoroError> {
         .get(parsed)
         .send()
         .await
-        .map_err(|error| {
-            KokoroError::ExternalService(format!("failed to fetch registry index: {error}"))
-        })?;
+        .map_err(|error| registry_request_error("registry index request", error))?;
     require_success_status(response.status(), "registry index request")?;
     let bytes = read_response_bytes(response, MAX_REGISTRY_INDEX_BYTES, "registry index").await?;
     String::from_utf8(bytes).map_err(|error| {
@@ -187,9 +188,7 @@ async fn read_response_bytes(
     let mut stream = response.bytes_stream();
     let mut bytes = Vec::new();
     while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|error| {
-            KokoroError::ExternalService(format!("failed to read {label}: {error}"))
-        })?;
+        let chunk = chunk.map_err(|error| registry_request_error(label, error))?;
         if append_limited_chunk(&mut bytes, &chunk, limit).is_err() {
             return Err(KokoroError::Validation(format!(
                 "{label} exceeds download size limit of {limit} bytes"

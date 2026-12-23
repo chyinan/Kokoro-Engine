@@ -222,10 +222,18 @@
       "bot": "Bot: {{name}}"
     },
     "errors": {
+      "status": "Could not read which MODs are running. Try again.",
       "incompatible": "This package is not compatible with the current engine. Review the compatibility range and choose another version.",
-      "validation": "Package validation failed. Check the source and checksum, then review before retrying.",
-      "download": "Download failed. Check your connection and retry.",
-      "generic": "Content operation failed. Review the package and retry."
+      "validation": "The package is incomplete or differs from the listing. Refresh the market and verify the source before installing.",
+      "download": "The download was interrupted. Check your connection and retry.",
+      "generic": "Content operation failed. Review the package and retry.",
+      "timeout": "The download timed out. Check your connection and retry.",
+      "busy": "The server is busy. Try again later.",
+      "missing": "This file is no longer available. Refresh the market or check the link.",
+      "disk": "Free up disk space and retry.",
+      "access": "Check write access to the installation folder and retry.",
+      "size": "The package is too large. Choose a smaller version.",
+      "enable": "Installed, but activation failed. Retry to enable it without downloading again."
     }
   },
     "startup": {
@@ -1336,6 +1344,8 @@
             "refresh_tooltip": "Refresh tools from all servers",
             "refresh_failed": "Could not refresh MCP tools.",
             "server_status_unavailable": "Could not load server status.",
+            "settings_read_failed": "Tool permissions could not be loaded. Editing is paused.",
+            "settings_save_failed": "Could not save. Your previous settings are still shown. Try again.",
             "tool_list_unavailable": "Could not load the tool list.",
             "add_button": "ADD",
             "add_modal": {

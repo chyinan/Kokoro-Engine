@@ -223,10 +223,18 @@
       "bot": "機器人：{{name}}"
     },
     "errors": {
+      "status": "無法讀取模組執行狀態，請重試。",
       "incompatible": "此內容包與目前引擎不相容。請檢查相容範圍並選擇其他版本。",
-      "validation": "內容包驗證失敗。請檢查來源與校驗碼後重試。",
-      "download": "下載失敗。請檢查網路連線後重試。",
-      "generic": "內容操作失敗。請檢查內容包後重試。"
+      "validation": "安裝包不完整或與發布資訊不符。請重新整理市場，確認來源後再安裝。",
+      "download": "下載中斷。請檢查網路連線後重試。",
+      "generic": "內容操作失敗。請檢查內容包後重試。",
+      "timeout": "連線逾時。請檢查網路，稍後重試。",
+      "busy": "伺服器忙碌中，請稍後重試。",
+      "missing": "下載網址已失效。請重新整理市場或檢查連結。",
+      "disk": "磁碟空間不足，請清理空間後重試。",
+      "access": "無法寫入安裝目錄。請檢查資料夾權限後重試。",
+      "size": "安裝包過大，請選擇較小的版本。",
+      "enable": "已安裝，但啟用失敗。重試只會重新啟用。"
     }
   },
     "startup": {
@@ -1327,6 +1335,8 @@
             "refresh_tooltip": "重新整理所有伺服器的工具",
             "refresh_failed": "無法重新整理 MCP 工具。",
             "server_status_unavailable": "無法讀取伺服器狀態。",
+            "settings_read_failed": "無法讀取工具權限，已暫停編輯。",
+            "settings_save_failed": "儲存失敗，已保留原設定。請再試一次。",
             "tool_list_unavailable": "無法讀取工具清單。",
             "add_button": "新增",
             "add_modal": {

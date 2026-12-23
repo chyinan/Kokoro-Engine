@@ -156,24 +156,35 @@ export default function ContentLibrary(props: Readonly<ContentLibraryProps>) {
   const sequence = useRef({ registry: 0, characters: 0, mods: 0 });
   const [readErrors, setReadErrors] = useState<Record<RefreshScope, ContentActionableError | null>>({ registry: null, characters: null, mods: null });
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
-  const [lastAction, setLastAction] = useState<(() => Promise<void>) | null>(null);
+  const [lastAction, setLastAction] = useState<{ name?: string; retry: () => Promise<void> } | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
   const [progress, setProgress] = useState("");
-  const [updateErrors, setUpdateErrors] = useState<string[]>([]);
+  const [updateErrors, setUpdateErrors] = useState<{ entry: ContentLibraryEntry; issue: ContentActionableError }[]>([]);
   const [working, setWorking] = useState(false);
+  const [statusUnavailable, setStatusUnavailable] = useState(false);
+  const [statusRetry, setStatusRetry] = useState(0);
   useEffect(() => {
     if (!isActive || working) return;
     let cancelled = false;
-    const refresh = () => void dependencies.activeModIds().then(ids => {
-      if (!cancelled) setEnabled(ids);
-    }).catch(console.error);
+    let revision = 0;
+    const refresh = async () => {
+      const request = ++revision;
+      try {
+        const ids = await dependencies.activeModIds();
+        if (cancelled || request !== revision) return;
+        setEnabled(ids);
+        setStatusUnavailable(false);
+      } catch {
+        if (!cancelled && request === revision) setStatusUnavailable(true);
+      }
+    };
     refresh();
     window.addEventListener("kokoro:mod-state-changed", refresh);
     return () => {
       cancelled = true;
       window.removeEventListener("kokoro:mod-state-changed", refresh);
     };
-  }, [dependencies, isActive, working, mods]);
+  }, [dependencies, isActive, working, mods, statusRetry]);
   const locked = useRef(false);
   const focusMod = useRef<string | null>(null);
   const installedSection = useRef<HTMLElement>(null);
@@ -269,6 +280,7 @@ export default function ContentLibrary(props: Readonly<ContentLibraryProps>) {
     setWorking(true);
     setSuccess(null);
     setUpdateErrors([]);
+    setLastAction(null);
     dispatch({ type: "error-dismissed" });
     try {
       await task();
@@ -361,7 +373,7 @@ export default function ContentLibrary(props: Readonly<ContentLibraryProps>) {
       run: () => {
         setConfirmation(null);
         void run(async () => {
-          const failures: string[] = [];
+          const failures: typeof updateErrors = [];
           let completed = 0;
           try {
             for (const [index, entry] of batch.entries()) {
@@ -376,22 +388,22 @@ export default function ContentLibrary(props: Readonly<ContentLibraryProps>) {
                   await recordMod(manifest);
                 }
                 completed++;
-                if (wasActive && (await dependencies.activeModIds()).includes(entry.id)) {
+                if (wasActive) {
                   try {
-                    await dependencies.loadMod(entry.id);
+                    if ((await dependencies.activeModIds()).includes(entry.id)) await dependencies.loadMod(entry.id);
                   } catch {
-                    failures.push(name + " · " + t("contentLibrary.reloadFailed"));
+                    failures.push({ entry, issue: { messageKey: "contentLibrary.reloadFailed", message: "Installed. Enable it again.", action: "review" } });
                   }
                 }
               } catch (error) {
                 const issue = errorFor(error);
-                failures.push(name + " · " + t(issue.messageKey, { defaultValue: issue.message }));
+                failures.push({ entry, issue });
               }
             }
           } finally {
             setProgress("");
             setUpdateErrors(failures);
-            setSuccess(t("contentLibrary.updated", { completed, total: batch.length }));
+            setSuccess(completed ? t("contentLibrary.updated", { completed, total: batch.length }) : null);
           }
         });
       },
@@ -426,12 +438,17 @@ export default function ContentLibrary(props: Readonly<ContentLibraryProps>) {
             await recordMod(manifest);
             if ((featuredTheme(entry) || isTimer(entry) || isTool(entry)) && !manifest.entry && !manifest.ui_entry && !manifest.scripts.length &&
                 !manifest.permissions.length && !manifest.capabilities.length && !Object.keys(manifest.components).length) {
-              await enableMod(manifest);
+              try {
+                await enableMod(manifest);
+              } catch {
+                setLastAction({ name: display(manifest).name, retry: localCommand(() => enableMod(manifest), manifest.id) });
+                dispatch({ type: "operation-failed", operation, contentType: "mod", entryId: manifest.id, error: "installed_not_enabled" });
+              }
             }
           }
         }
       } catch (error) {
-        setLastAction(() => handle);
+        setLastAction({ name: display(entry).name, retry: handle });
         dispatch({ type: "operation-failed", operation, contentType: entry.content_type, entryId: entry.id, error });
       }
     });
@@ -466,7 +483,7 @@ export default function ContentLibrary(props: Readonly<ContentLibraryProps>) {
         }
         setUrl("");
       } catch (error) {
-        setLastAction(() => handle);
+        setLastAction({ name: t("contentLibrary.installUrl"), retry: handle });
         dispatch({ type: "operation-failed", operation: "install", contentType: target.contentType, entryId: target.url, error });
       }
     });
@@ -491,7 +508,7 @@ export default function ContentLibrary(props: Readonly<ContentLibraryProps>) {
         await loadMods({ removed: mod.id });
         installedSection.current?.focus();
       } catch (error) {
-        setLastAction(() => handle);
+        setLastAction({ name: display(mod).name, retry: handle });
         dispatch({ type: "operation-failed", contentType: "mod", operation: "remove", entryId: mod.id, error });
       }
     });
@@ -508,7 +525,8 @@ export default function ContentLibrary(props: Readonly<ContentLibraryProps>) {
       try {
         await command();
       } catch (error) {
-        setLastAction(() => localCommand(command, failureId));
+        const item = mods.find(mod => mod.id === failureId);
+        setLastAction({ name: item ? display(item).name : undefined, retry: localCommand(command, failureId) });
         dispatch({ type: "operation-failed", contentType: "mod", operation: "install", entryId: failureId, error });
       }
     });
@@ -531,9 +549,14 @@ export default function ContentLibrary(props: Readonly<ContentLibraryProps>) {
   const refreshing = relevantScopes.some(scope => loading[scope]);
   const error = state.error && state.error.message.includes("steam_mod_restricted")
     ? errorFor("steam_mod_restricted") : state.error;
+  const scopeNames = { registry: "browse", characters: "characters", mods: "installedMods" };
+  const retryUpdates = updateErrors.flatMap(({ entry, issue }) => {
+    const current = updates.get(entry.id);
+    return issue.action === "retry" && current ? [current] : [];
+  });
   const notices = [
-    { key: "operation", error, retry: lastAction, dismiss: () => dispatch({ type: "error-dismissed" }) },
-    ...relevantScopes.map(scope => ({ key: scope, error: readErrors[scope], retry: readFunctions[scope], dismiss: () => setReadError(scope, null) })),
+    { key: "operation", name: lastAction?.name, error, retry: lastAction?.retry, dismiss: () => dispatch({ type: "error-dismissed" }) },
+    ...relevantScopes.map(scope => ({ key: scope, name: t("contentLibrary." + scopeNames[scope]), error: readErrors[scope], retry: readFunctions[scope], dismiss: () => setReadError(scope, null) })),
   ];
   const toggleMod = (id: string) => localCommand(async () => {
     if (enabled.includes(id)) await dependencies.disableMod(id);
@@ -572,6 +595,53 @@ export default function ContentLibrary(props: Readonly<ContentLibraryProps>) {
 
   return (
     <section data-content-library className="settings-section content-workspace" aria-labelledby={id + "-title"}>
+      <div className="content-feedback" data-content-feedback>
+        {statusUnavailable && relevantScopes.includes("mods") && (
+          <div className="content-notice" role="alert">
+            <span>{t("contentLibrary.errors.status")}</span>
+            <button type="button" className="content-action" disabled={working}
+              onClick={() => setStatusRetry(value => value + 1)}>{t("contentLibrary.retry")}</button>
+          </div>
+        )}
+        {missingInstance && <div className="content-notice" role="alert">
+          <span>{t("contentLibrary.addFailed")}</span>
+          <button type="button" className="content-action" disabled={working}
+            onClick={() => void run(() => reconcileCharacters(missingInstance))}>{t("contentLibrary.retry")}</button>
+        </div>}
+        {progress && <p className="settings-description" role="status">{progress}</p>}
+        {updateErrors.length > 0 && (
+          <div className="content-notice" role="alert" data-content-error="updates">
+            <ul>{updateErrors.map(({ entry, issue }) => (
+              <li key={entry.id}><strong>{display(entry).name}</strong> · {t(issue.messageKey, { defaultValue: issue.message })}</li>
+            ))}</ul>
+            <div className="content-actions">
+              {retryUpdates.length > 0 && <button type="button" className="content-action" disabled={working || refreshing}
+                data-content-action="retry-updates" onClick={() => reviewUpdates(retryUpdates)}>
+                {t("contentLibrary.retry")} ({retryUpdates.length})
+              </button>}
+              <button type="button" className="content-action" onClick={() => setUpdateErrors([])}
+                aria-label={t("contentLibrary.dismissError")}><X size={13} /></button>
+            </div>
+          </div>
+        )}
+        {notices.map(notice => notice.error && (
+          <div key={notice.key} role="alert" data-content-error={notice.key} className="content-notice">
+            <span><AlertCircle size={16} aria-hidden="true" /><span>
+              {notice.name && <strong>{notice.name}</strong>}
+              {t(notice.error.messageKey, { defaultValue: notice.error.message })}
+            </span></span>
+            <div className="content-actions">
+              {notice.error.action === "retry" && notice.retry && (
+                <button type="button" className="content-action" data-content-action="retry" disabled={working} onClick={() => void notice.retry?.()}>
+                  {t("contentLibrary.retry", { defaultValue: "Retry" })}
+                </button>
+              )}
+              <button type="button" className="content-action" data-content-action="dismiss-error" onClick={notice.dismiss}
+                aria-label={t("contentLibrary.dismissError", { defaultValue: "Dismiss error" })}><X size={13} aria-hidden="true" /></button>
+            </div>
+          </div>
+        ))}
+      </div>
       <header className="content-workspace-header">
         <h3 id={id + "-title"} className="settings-heading">{t("contentLibrary.title", { defaultValue: "Characters & MODs" })}</h3>
         <div className="content-workspace-toolbar">
@@ -606,30 +676,7 @@ export default function ContentLibrary(props: Readonly<ContentLibraryProps>) {
 
       {distribution.channel === "steam" && <p className="settings-description" data-content-steam-policy>{t("settings.privacy.mods")}</p>}
 
-      {missingInstance && <div className="content-notice" role="alert">
-        <span>{t("contentLibrary.addFailed")}</span>
-        <button type="button" className="content-action" disabled={working}
-          onClick={() => void run(() => reconcileCharacters(missingInstance))}>{t("contentLibrary.retry")}</button>
-      </div>}
-      {progress && <p className="settings-description" role="status">{progress}</p>}
-      {updateErrors.length > 0 && <ul role="alert" className="content-notice text-sm">{updateErrors.map((message, index) =>
-        <li key={index}>{message}</li>)}</ul>}
       {success && <p className="settings-description" role="status">{success}</p>}
-      {notices.map(notice => notice.error && (
-        <div key={notice.key} role="alert" data-content-error={notice.key} className="content-notice">
-          <span><AlertCircle size={14} aria-hidden="true" />{t(notice.error.messageKey, { defaultValue: notice.error.message })}</span>
-          <div className="content-actions">
-            {notice.error.action === "retry" && notice.retry && (
-              <button type="button" className="content-action" data-content-action="retry" disabled={working} onClick={() => void notice.retry?.()}>
-                {t("contentLibrary.retry", { defaultValue: "Retry" })}
-              </button>
-            )}
-            <button type="button" className="content-action" data-content-action="dismiss-error" onClick={notice.dismiss}
-              aria-label={t("contentLibrary.dismissError", { defaultValue: "Dismiss error" })}><X size={13} aria-hidden="true" /></button>
-          </div>
-        </div>
-      ))}
-
       {view === "browse" ? (
         <>
           <div className="content-source">

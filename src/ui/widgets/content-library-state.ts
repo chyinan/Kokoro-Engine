@@ -284,25 +284,27 @@ export function getActionableContentError(error: unknown): ContentActionableErro
       action: "review",
     };
   }
-  if (normalized.includes("checksum") || normalized.includes("validation") || normalized.includes("corrupt")) {
-    return {
-      message: "Package validation failed. Check the source and checksum, then review before retrying.",
-      messageKey: "contentLibrary.errors.validation",
-      action: "review",
-    };
-  }
-  if (normalized.includes("network") || normalized.includes("timeout") || normalized.includes("download")) {
-    return {
-      message: "download failed. Check your connection and retry.",
-      messageKey: "contentLibrary.errors.download",
-      action: "retry",
-    };
-  }
-  return {
-    message: "Content operation failed. Review the package and retry.",
-    messageKey: "contentLibrary.errors.generic",
-    action: "retry",
-  };
+  const issue = (key: string, message: string, action: ContentActionableError["action"] = "retry") =>
+    ({ messageKey: "contentLibrary.errors." + key, message, action });
+  if (normalized === "installed_not_enabled")
+    return issue("enable", "Installed, but activation failed. Retry to enable it.");
+  if (/no space left|disk full|os error (?:28|112)\b|磁盘空间不足/.test(normalized))
+    return issue("disk", "Free up disk space and retry.");
+  if (/permission denied|access is denied|os error (?:5|13)\b|拒绝访问/.test(normalized))
+    return issue("access", "Check write access to the installation folder and try again.");
+  if (/exceeds download size limit|archive too large/.test(normalized))
+    return issue("size", "The package is too large. Choose a smaller package.", "review");
+  if (/checksum|validation|corrupt|size mismatch|invalid .*archive|unsafe archive|does not match package/.test(normalized))
+    return issue("validation", "Package validation failed. Check the source before installing.", "review");
+  if (/http(?: status)? (?:404|410)\b/.test(normalized))
+    return issue("missing", "This file is no longer available. Refresh the market or check the link.", "review");
+  if (/http(?: status)? (?:429|5\d\d)\b/.test(normalized))
+    return issue("busy", "The server is temporarily unavailable. Try again later.");
+  if (/timeout|timed out|超时/.test(normalized))
+    return issue("timeout", "The download timed out. Check your connection and retry.");
+  if (/network|download|failed to fetch|error sending request|failed to read (archive|registry index)|dns|connection|连接失败/.test(normalized))
+    return issue("download", "The download failed. Check your connection and retry.");
+  return issue("generic", "Content operation failed. Review the package and retry.");
 }
 
 const modSections = {

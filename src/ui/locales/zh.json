@@ -223,10 +223,18 @@
       "bot": "机器人：{{name}}"
     },
     "errors": {
+      "status": "未能读取模组运行状态，请重试。",
       "incompatible": "此内容包与当前引擎不兼容。请检查兼容范围并选择其他版本。",
-      "validation": "内容包校验失败。请检查来源和校验和后重试。",
-      "download": "下载失败。请检查网络连接后重试。",
-      "generic": "内容操作失败。请检查内容包后重试。"
+      "validation": "安装包不完整或内容与发布信息不符。请刷新市场，确认来源后再安装。",
+      "download": "下载中断。请检查网络连接后重试。",
+      "generic": "内容操作失败。请检查内容包后重试。",
+      "timeout": "连接超时。请检查网络，稍后重试。",
+      "busy": "服务器暂时繁忙，请稍后重试。",
+      "missing": "下载地址已失效。请刷新市场或检查链接。",
+      "disk": "磁盘空间不足。请清理空间后重试。",
+      "access": "无法写入安装目录。请检查文件夹权限后重试。",
+      "size": "安装包过大，请选择更小的版本。",
+      "enable": "已安装，但启用失败。重试只会重新启用，无需重复下载。"
     }
   },
     "startup": {
@@ -1336,6 +1344,8 @@
             "refresh_tooltip": "刷新所有服务器的工具",
             "refresh_failed": "无法刷新 MCP 工具。",
             "server_status_unavailable": "无法读取服务器状态。",
+            "settings_read_failed": "无法读取工具权限，已暂停编辑。",
+            "settings_save_failed": "保存失败，已保留原设置。请重新操作。",
             "tool_list_unavailable": "无法读取工具列表。",
             "add_button": "添加",
             "add_modal": {

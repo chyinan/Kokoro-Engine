@@ -4,6 +4,7 @@
 import { act } from "react";
 import { createInstance } from "i18next";
 import en from "../locales/en.json";
+import zh from "../locales/zh.json";
 import echo from "../../../characters/echo/character.json";
 import timer from "../../../mods/focus-timer/mod.json";
 import { createRoot, type Root } from "react-dom/client";
@@ -167,8 +168,10 @@ describe("ContentLibrary", () => {
     expect(container.querySelector('[role="alert"]')?.textContent).toContain("focus-timer");
     expect(container.querySelectorAll('[data-content-action^="update:"]')).toHaveLength(1);
     update.mockImplementationOnce(async entry => ({ ...installed[1], version: entry.version }));
-    await action("update:focus-timer");
+    await action("retry-updates");
+    expect(container.querySelector("dialog")?.textContent).not.toContain("music-companion");
     await action("confirm-update");
+    expect(update).toHaveBeenCalledTimes(4);
     expect(container.querySelector('[data-content-action="update-all"]')).toBeNull();
     expect(dependencies.loadMod).toHaveBeenCalledTimes(1);
     act(() => root.unmount());
@@ -435,6 +438,64 @@ describe("ContentLibrary", () => {
     click(container, '[data-content-action="confirm-url"]');
     await act(async () => { await Promise.resolve(); });
     expect(installCharacterFromUrl).toHaveBeenCalledWith("https://community.example/custom.zip");
+    act(() => root.unmount());
+  });
+
+  it("makes the running MOD status read retryable", async () => {
+    const activeModIds = vi.fn().mockRejectedValue(new Error("unavailable"));
+    const { container, root } = renderLibrary({ dependencies: deps({ activeModIds }) });
+    await act(async () => {});
+    click(container, '[data-content-tab="mod"]');
+    expect(container.textContent).toContain("contentLibrary.errors.status");
+    activeModIds.mockResolvedValue([]);
+    click(container, '[data-content-feedback] [role="alert"] button');
+    await act(async () => {});
+    expect(container.textContent).not.toContain("contentLibrary.errors.status");
+    act(() => root.unmount());
+  });
+
+  it("keeps a localized timeout visible above the scrolled MOD list and retries that package", async () => {
+    language = createInstance();
+    await language.init({ lng: "zh", resources: { zh: { translation: zh } } });
+    const installMod = vi.fn().mockRejectedValueOnce({ message: "registry download: timeout: secret-url" })
+      .mockResolvedValueOnce(undefined);
+    const { container, root } = renderLibrary({ dependencies: deps({ installMod }) });
+    await act(async () => {});
+    click(container, '[data-content-tab="mod"]');
+    click(container, '[data-content-action="install:night-theme"]');
+    click(container, '[data-content-action="confirm-permission"]');
+    await act(async () => {});
+    const notice = container.querySelector('[data-content-feedback] [role="alert"]');
+    expect(notice?.textContent).toContain("Night Theme");
+    expect(notice?.textContent).toContain("连接超时");
+    expect(notice?.textContent).not.toContain("secret-url");
+    click(container, '[data-content-action="retry"]');
+    await act(async () => {});
+    expect(installMod).toHaveBeenCalledTimes(2);
+    expect(installMod).toHaveBeenLastCalledWith(mod, true, undefined);
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    act(() => root.unmount());
+  });
+
+  it("retries activation without downloading a successfully installed MOD again", async () => {
+    const entry = { ...character, content_type: "mod", id: "focus-timer", name: "Focus" };
+    const installed = { ...entry, layout: "layout.json", theme: null, components: {}, scripts: [], capabilities: [], entry: null, ui_entry: null };
+    const installMod = vi.fn().mockResolvedValue(installed);
+    const loadMod = vi.fn().mockRejectedValueOnce(new Error("activation")).mockResolvedValueOnce(undefined);
+    const { container, root } = renderLibrary({ dependencies: deps({
+      listRegistry: async () => ({ schema_version: 1, registry_version: 1, entries: [entry], generated_at: null }),
+      installMod, loadMod,
+    }) });
+    await act(async () => {});
+    click(container, '[data-content-tab="mod"]');
+    click(container, '[data-content-action="install:focus-timer"]');
+    click(container, '[data-content-action="confirm-permission"]');
+    await act(async () => {});
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain("activation failed");
+    click(container, '[data-content-action="retry"]');
+    await act(async () => {});
+    expect(installMod).toHaveBeenCalledOnce();
+    expect(loadMod).toHaveBeenCalledTimes(2);
     act(() => root.unmount());
   });
 

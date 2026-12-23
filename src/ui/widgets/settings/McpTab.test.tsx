@@ -54,6 +54,7 @@ describe("McpTab refresh", () => {
     let delayedRead: Promise<void> | undefined;
     let refreshFails: boolean;
     let readsFail: boolean;
+    let permissionsFail = false;
 
     beforeEach(() => {
         container = document.createElement("div");
@@ -64,6 +65,7 @@ describe("McpTab refresh", () => {
         delayedRead = undefined;
         refreshFails = true;
         readsFail = false;
+        permissionsFail = false;
         invoke.mockImplementation(async command => {
             switch (command) {
                 case "list_mcp_servers": {
@@ -79,6 +81,7 @@ describe("McpTab refresh", () => {
                     return actions;
                 }
                 case "get_tool_settings":
+                    if (permissionsFail) throw new Error("settings read failed");
                     return settings;
                 case "remove_mcp_server":
                     return null;
@@ -144,6 +147,23 @@ describe("McpTab refresh", () => {
         expect(container.querySelector('[aria-label="mcp__fixture__search"]')).toBeNull();
         expect(container.querySelector("details[open]")).toBeNull();
         expect(invoke.mock.calls.some(([cmd]) => cmd === "save_tool_settings")).toBe(false);
+    });
+
+    it("blocks edits until permissions load and reports failed saves instead of claiming success", async () => {
+        permissionsFail = true;
+        await act(async () => root.render(<McpTab />));
+        const toggle = () => container.querySelector<HTMLButtonElement>(`[aria-label="${initialTools[0].id}"]`)!;
+        expect(toggle().disabled).toBe(true);
+        expect(container.textContent).toContain("settings.mcp.settings_read_failed");
+        permissionsFail = false;
+        await act(async () => container.querySelector<HTMLButtonElement>('[role="alert"] button')!.click());
+        expect(toggle().disabled).toBe(false);
+        const before = toggle().getAttribute("aria-checked");
+        invoke.mockRejectedValueOnce(new Error("save failed"));
+        await act(async () => toggle().click());
+        expect(toggle().getAttribute("aria-checked")).toBe(before);
+        expect(container.textContent).toContain("settings.mcp.settings_save_failed");
+        expect(container.textContent).not.toContain("settings.mcp.builtin_tools.saved_auto");
     });
 
     it("updates the server count and tool list and announces a refresh failure", async () => {

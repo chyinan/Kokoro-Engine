@@ -72,6 +72,11 @@ export default function McpTab({ initialServers, visionEnabled, isActive = false
         blocked_risk_tags: [],
     });
     const [savingToolSettings, setSavingToolSettings] = useState(false);
+    const [settingsRead, setSettingsRead] = useState<"loading" | "ready" | "failed">("loading");
+    const [failedSetting, setFailedSetting] = useState<string | null>(null);
+    const settingsLocked = settingsRead !== "ready" || savingToolSettings;
+    const writeRevision = useRef(0);
+    const writing = useRef(false);
     const serverRead = useRef(0);
     const toolStateRead = useRef(0);
 
@@ -93,6 +98,7 @@ export default function McpTab({ initialServers, visionEnabled, isActive = false
 
     const fetchToolState = useCallback(async () => {
         const read = ++toolStateRead.current;
+        const revision = writeRevision.current;
         const [toolDirectory, settings] = await Promise.allSettled([
             listActions(),
             getToolSettings(),
@@ -104,6 +110,8 @@ export default function McpTab({ initialServers, visionEnabled, isActive = false
         } else {
             console.error("[McpTab] Failed to list tools:", toolDirectory.reason);
         }
+        if (revision !== writeRevision.current || writing.current) return;
+        setSettingsRead(settings.status === "fulfilled" ? "ready" : "failed");
         if (settings.status === "fulfilled") {
             setToolSettings(settings.value);
         } else {
@@ -243,14 +251,20 @@ export default function McpTab({ initialServers, visionEnabled, isActive = false
         }
     };
 
-    const persistToolSettings = useCallback(async (next: ToolSettings) => {
+    const persistToolSettings = useCallback(async (next: ToolSettings, setting: string) => {
+        if (writing.current) return;
+        writing.current = true;
+        setFailedSetting(null);
         setSavingToolSettings(true);
         try {
             await saveToolSettings(next);
             setToolSettings(next);
         } catch (e) {
+            setFailedSetting(setting);
             console.error("[McpTab] Failed to save tool settings:", e);
         } finally {
+            writing.current = false;
+            writeRevision.current++;
             setSavingToolSettings(false);
         }
     }, []);
@@ -263,7 +277,7 @@ export default function McpTab({ initialServers, visionEnabled, isActive = false
                 [toolId]: enabled,
             },
         };
-        await persistToolSettings(next);
+        await persistToolSettings(next, toolId);
     };
 
     const handleMaxToolRoundsChange = async (value: string) => {
@@ -272,8 +286,7 @@ export default function McpTab({ initialServers, visionEnabled, isActive = false
             ...toolSettings,
             max_tool_rounds: Number.isFinite(parsed) ? Math.max(1, Math.min(20, parsed)) : 10,
         };
-        setToolSettings(next);
-        await persistToolSettings(next);
+        await persistToolSettings(next, maxRoundsId);
     };
 
     // Dismiss success after 3s
@@ -575,9 +588,18 @@ export default function McpTab({ initialServers, visionEnabled, isActive = false
                     <h3 className="settings-heading flex items-center gap-2">
                         <Wrench size={16} className="text-[var(--settings-accent)]" />{label("tools")}
                     </h3>
-                    <span className="settings-description" role="status">
-                        {t(savingToolSettings ? "settings.mcp.builtin_tools.saving" : "settings.mcp.builtin_tools.saved_auto")}
-                    </span>
+                    {settingsRead === "failed" ? (
+                        <div role="alert" className="text-xs text-[var(--color-error)]">
+                            {t("settings.mcp.settings_read_failed")}
+                            <button type="button" className="ml-2 underline" onClick={() => void fetchToolState()}>
+                                {t("contentLibrary.retry")}
+                            </button>
+                        </div>
+                    ) : !failedSetting && settingsRead === "ready" && (
+                        <span className="settings-description" role="status">
+                            {t(savingToolSettings ? "settings.mcp.builtin_tools.saving" : "settings.mcp.builtin_tools.saved_auto")}
+                        </span>
+                    )}
                 </div>
                 <div className="flex flex-wrap items-center justify-between gap-3">
                     <div role="group" aria-label={label("tools")} className="flex gap-1 rounded-lg bg-black/20 p-1">
@@ -631,8 +653,9 @@ export default function McpTab({ initialServers, visionEnabled, isActive = false
                                             </div>
                                         </details>
                                         {description && <p className="settings-description mt-1 break-words">{description}</p>}
+                                        {failedSetting === tool.id && <p role="alert" className="text-xs text-[var(--color-error)]">{t("settings.mcp.settings_save_failed")}</p>}
                                     </div>
-                                    <SettingsSwitch checked={allowed} label={tool.id}
+                                    <SettingsSwitch disabled={settingsLocked} checked={allowed} label={tool.id}
                                         onClick={() => void handleToolToggle(tool.id, !allowed)} title={getToolToggleTitle(allowed, t)} />
                                 </div>
                             );
@@ -647,8 +670,9 @@ export default function McpTab({ initialServers, visionEnabled, isActive = false
                     <div className="min-w-0 flex-1">
                         <label htmlFor={maxRoundsId} className="settings-caption">{label("limit")}</label>
                         <p className="settings-description">{label("limitHelp")}</p>
+                        {failedSetting === maxRoundsId && <p role="alert" className="text-xs text-[var(--color-error)]">{t("settings.mcp.settings_save_failed")}</p>}
                     </div>
-                    <input id={maxRoundsId} type="number" min={1} max={20} value={toolSettings.max_tool_rounds}
+                    <input disabled={settingsLocked} id={maxRoundsId} type="number" min={1} max={20} value={toolSettings.max_tool_rounds}
                         onChange={event => void handleMaxToolRoundsChange(event.target.value)}
                         className="w-20 rounded-lg border border-[var(--color-border)] bg-black/20 px-3 py-2 text-sm" />
                 </div>

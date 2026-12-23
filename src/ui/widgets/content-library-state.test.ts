@@ -197,6 +197,20 @@ describe("content library state", () => {
     ], "character")).toEqual([]);
   });
 
+  it.each([
+    ["registry index request: timeout", "timeout", "retry"],
+    ["failed to fetch registry index: error sending request", "download", "retry"],
+    ["failed to read archive: error decoding response body", "download", "retry"],
+    ["registry download returned unexpected HTTP status 503", "busy", "retry"],
+    ["registry download returned unexpected HTTP status 404", "missing", "review"],
+    ["archive exceeds download size limit", "size", "review"],
+    ["archive size mismatch", "validation", "review"],
+    ["IO error: disk full (os error 112)", "disk", "retry"],
+    ["access is denied (os error 5)", "access", "retry"],
+  ])("explains %s", (message, key, action) => {
+    expect(getActionableContentError({ message })).toMatchObject({ messageKey: "contentLibrary.errors." + key, action });
+  });
+
   it("turns transport and compatibility failures into actionable recovery text", () => {
     expect(getActionableContentError(new Error("network timeout"))).toMatchObject({
       message: expect.stringContaining("download"),
