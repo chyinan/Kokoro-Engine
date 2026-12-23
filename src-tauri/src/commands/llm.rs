@@ -58,6 +58,20 @@ async fn test_mod_llm_connection_inner(
 
 #[tauri::command]
 #[specta::specta]
+pub async fn pull_ollama_model(
+    window: tauri::WebviewWindow,
+    base_url: String,
+    model: String,
+) -> Result<(), KokoroError> {
+    crate::llm::ollama::pull_model(&base_url, &model, |progress| {
+        crate::ipc::wire::emit_to(&window, window.label(), progress).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(KokoroError::Llm)
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn list_ollama_models(base_url: String) -> Result<Response<Vec<OllamaModelInfo>>, KokoroError> {
     OllamaProvider::list_models(&base_url)
         .await

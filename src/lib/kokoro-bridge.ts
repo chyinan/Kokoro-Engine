@@ -203,6 +203,19 @@ export async function testLlmConnection(config: LlmConfig): Promise<LlmConnectio
     return withKokoroError(commands.testLlmConnection(config));
 }
 
+export type OllamaPullProgress = IpcEventPayload<typeof events.ollamaPullProgress>;
+
+export async function pullOllamaModel(baseUrl: string, model: string, update: (p: OllamaPullProgress) => void) {
+    const stop = await events.ollamaPullProgress.listen(({ payload }) => {
+        if (payload.base_url === baseUrl && payload.model === model) update(payload);
+    });
+    try {
+        await withKokoroError(commands.pullOllamaModel(baseUrl, model));
+    } finally {
+        stop();
+    }
+}
+
 export async function listOllamaModels(baseUrl: string): Promise<OllamaModelInfo[]> {
     return withKokoroError(commands.listOllamaModels(baseUrl));
 }

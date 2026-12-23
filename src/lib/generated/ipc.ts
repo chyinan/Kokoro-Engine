@@ -164,6 +164,7 @@ export const commands = {
 	 */
 	testModLlmConnection: (config: JsonPayload_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<LlmConnectionTestResult_Serialize>("test_mod_llm_connection", { config }, options),
 	listOllamaModels: (baseUrl: string, options?: InvokeOptions) => __TAURI_INVOKE<Response<OllamaModelInfo_Serialize[]>>("list_ollama_models", { baseUrl }, options),
+	pullOllamaModel: (baseUrl: string, model: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("pull_ollama_model", { baseUrl, model }, options),
 	listAnthropicModels: (baseUrl: string, apiKey: string, options?: InvokeOptions) => __TAURI_INVOKE<AnthropicModelInfo[]>("list_anthropic_models", { baseUrl, apiKey }, options),
 	getLlamaCppStatus: (baseUrl: string, options?: InvokeOptions) => __TAURI_INVOKE<Response<LlamaCppStatus_Serialize>>("get_llama_cpp_status", { baseUrl }, options),
 	getCodexRuntimeStatus: (options?: InvokeOptions) => __TAURI_INVOKE<CodexRuntimeInfo_Serialize>("get_codex_runtime_status", undefined, options),
@@ -279,6 +280,7 @@ export const events = {
 	modThemeOverride: makeEvent<ModThemeOverride_Serialize, ModThemeOverride_Deserialize>("mod:theme-override"),
 	modUiMessage: makeEvent<UiMessagePayload_Serialize, UiMessagePayload_Deserialize>("mod:ui-message"),
 	modUnload: makeEvent<ModUnload, ModUnload>("mod:unload"),
+	ollamaPullProgress: makeEvent<OllamaPullProgress, OllamaPullProgress>("ollama:pull-progress"),
 	petConfigUpdated: makeEvent<PetConfigUpdated_Serialize, PetConfigUpdated_Deserialize>("pet-config-updated"),
 	petWindowClosed: makeEvent<PetWindowClosed, PetWindowClosed>("pet-window-closed"),
 	proactiveTrigger: makeEvent<ProactiveTrigger_Serialize, ProactiveTrigger_Deserialize>("proactive-trigger"),
@@ -2571,6 +2573,13 @@ export type OllamaModelInfo_Serialize = {
 	name: string,
 	size: number | null,
 	modified_at: string | null,
+};
+
+export type OllamaPullProgress = {
+	base_url: string,
+	model: string,
+	completed: number,
+	total: number,
 };
 
 export type PackageAssetReference = { source: "package"; template_id: string; template_version: string; path: string } | { source: "library"; model_id: string };

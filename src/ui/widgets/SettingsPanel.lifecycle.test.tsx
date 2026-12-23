@@ -1690,6 +1690,26 @@ describe("SettingsPanel persona lifecycle and isolation", () => {
     expect(getAutoBackupConfig).toHaveBeenCalledOnce();
   });
 
+  it("tours real settings pages and remembers dismissal", async () => {
+    vi.mocked(invoke).mockImplementation(async name => name === "get_live2d_model_profile" ? null : {});
+    const onClose = vi.fn();
+    await act(async () => root.render(createElement(SettingsPanel, {
+      isOpen: true, onClose,
+      backgroundControls: { ...dummyBackgroundControls(), config: DEFAULT_BACKGROUND_CONFIG },
+      displayMode: "full", onDisplayModeChange: vi.fn(), customModelPath: null,
+      onCustomModelChange: vi.fn(), renderFps: 60, onRenderFpsChange: vi.fn(),
+      onActivateCharacter: vi.fn(), onCharacterRuntimeChange: vi.fn(),
+    })));
+    const advance = () => act(async () => container.querySelector<HTMLButtonElement>(".settings-tour-next")!.click());
+    await advance();
+    expect(container.querySelector(".settings-tour")?.textContent).toContain("settingsTour.persona");
+    await advance();
+    expect(container.querySelector(".settings-tour")?.textContent).toContain("settingsTour.model");
+    await act(async () => container.querySelector<HTMLButtonElement>(".settings-tour button:nth-last-child(2)")!.click());
+    expect(container.querySelector(".settings-tour")).toBeNull();
+    expect(localStorage.getItem(APP_SETTING_KEYS.settingsTourSeen)).toBe("true");
+  });
+
   it("opens sidebar search, reaches nested pages and dismisses the search first", async () => {
     vi.mocked(invoke).mockImplementation(async cmd => cmd === "get_pet_config"
       ? { enabled: false, shortcut: "CmdOrCtrl+Shift+Space", render_fps: 60 } : {});

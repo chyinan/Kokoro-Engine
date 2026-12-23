@@ -87,6 +87,7 @@ export interface BackgroundControls {
 
 interface SettingsPanelProps extends ProviderSettingsProps {
     onClose: () => void;
+    tourFromWelcome?: boolean;
     activeTab?: SettingsTabId;
     onActiveTabChange?: (tab: SettingsTabId) => void;
     backgroundControls: BackgroundControls;
@@ -682,6 +683,7 @@ export default function SettingsPanel(props: SettingsPanelProps) {
 
     return (
         <SettingsDialog
+            tourFromWelcome={props.tourFromWelcome}
             isOpen={isOpen}
             activeTab={activeTab}
             onTabChange={handleActiveTabChange}

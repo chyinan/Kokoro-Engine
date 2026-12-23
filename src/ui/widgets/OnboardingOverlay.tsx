@@ -46,6 +46,7 @@ export type OnboardingOverlayProps = Readonly<{
   onChatSubmit: (message: string) => Promise<string>;
   onFirstReplySucceeded: (reply: string) => void;
   onSkipChat?: () => void;
+  onSettingsTour?: () => void;
   onDismiss: () => void;
   onResume: () => void;
 }>;
@@ -75,7 +76,7 @@ function stepLabel(step: OnboardingStep, t: (key: string, options?: { defaultVal
   return t(`onboarding.workflow.steps.${step}`, { defaultValue: step === "connection-test" ? "Test connection" : step });
 }
 
-function Welcome({ onLanguageSelect, onProviderChange, providerSetup, onDismiss }: OnboardingOverlayProps) {
+function Welcome({ onLanguageSelect, onProviderChange, providerSetup, onDismiss, onSettingsTour }: OnboardingOverlayProps) {
   const { t, i18n } = useTranslation();
   const [step, setStep] = useState<"welcome" | "hello" | "ask" | "done">("welcome");
   const language = LANGUAGE_OPTIONS.find(option => option.code === i18n?.resolvedLanguage)?.code ??
@@ -133,7 +134,13 @@ function Welcome({ onLanguageSelect, onProviderChange, providerSetup, onDismiss 
             <button className={secondary} data-intro="local" onClick={() => connect(true)}>{label("local")}</button>
             <button className={secondary} data-intro="cloud" onClick={() => connect(false)}>{label("cloud")}</button>
           </>}
-          <button className="w-full py-2 text-xs text-[var(--color-text-secondary)]" data-onboarding-action="dismiss" onClick={onDismiss}>{label("later")}</button>
+          <div className="flex flex-wrap items-center justify-center gap-x-5 text-xs">
+            {onSettingsTour && (step === "welcome" || step === "done") && (
+              <button type="button" className="py-2 text-[var(--color-accent)] hover:underline"
+                data-intro="tour" onClick={onSettingsTour}>{t("settingsTour.start")}</button>
+            )}
+            <button className="py-2 text-[var(--color-text-secondary)]" data-onboarding-action="dismiss" onClick={onDismiss}>{label("later")}</button>
+          </div>
         </div>
       </section>
     </div>

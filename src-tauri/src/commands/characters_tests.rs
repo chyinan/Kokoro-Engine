@@ -152,6 +152,33 @@ fn template_catalog_omits_the_documentation_scaffold() {
 }
 
 #[tokio::test]
+async fn concurrent_template_provisioning_preserves_existing_edits() {
+    let pool = migrated_pool().await;
+    let (_temp, catalog) = catalog_with_template("1.1.0", "Hello");
+    let request = InstantiateCharacterTemplateRequest {
+        language: None,
+        template_id: "kokoro".into(),
+        template_version: "1.1.0".into(),
+        instance_id: "kokoro".into(),
+        user_nickname: "Friend".into(),
+        created_at: 600,
+        updated_at: 600,
+    };
+    let provision = || instantiate_character_template_in_pool(&pool, &catalog, request.clone());
+    tokio::try_join!(provision(), provision()).unwrap();
+    sqlx::query("UPDATE characters SET name = 'Edited' WHERE id = 'kokoro'")
+        .execute(&pool).await.unwrap();
+    provision().await.unwrap();
+    let rows = list_characters_from_pool(&pool).await.unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].name, "Edited");
+    assert!(create_character_in_pool(&pool, complete_create_request("kokoro")).await.is_err());
+    sqlx::query("UPDATE characters SET template_id = 'other' WHERE id = 'kokoro'")
+        .execute(&pool).await.unwrap();
+    assert!(provision().await.is_err());
+}
+
+#[tokio::test]
 async fn instantiate_creates_user_owned_instance_with_unconsumed_greeting() {
     let pool = migrated_pool().await;
     let (_temp, catalog) = catalog_with_template("1.1.0", "Hello from catalog");

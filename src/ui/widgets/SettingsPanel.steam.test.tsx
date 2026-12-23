@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
-import { act } from "react";
+import { act, useState } from "react";
+import { SettingsDialog } from "./settings/SettingsDialog";
+import { SETTINGS_TAB_IDS } from "./settings/settings-groups";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
@@ -385,4 +387,34 @@ it("still lets Live2D supersede an import in flight", async () => {
   expect(save().disabled).toBe(false);
   await act(async () => save().click());
   expect(saveRuntime).not.toHaveBeenCalled();
+});
+
+it("walks every Steam settings page, including paired tabs, without saving", async () => {
+  const onSave = vi.fn();
+  function Tour() {
+    const [activeTab, setActiveTab] = useState<SettingsTabId>("persona");
+    return (
+      <SettingsDialog isOpen tourFromWelcome activeTab={activeTab} onTabChange={setActiveTab}
+        onCancel={vi.fn()} onSave={onSave} saved={false} saveError={null}
+        settingsWritePending={false} displayDirty={false} resetDisplay={vi.fn()}>
+        <div data-current={activeTab} />
+      </SettingsDialog>
+    );
+  }
+  await act(async () => root.render(<Tour />));
+  const pages = ["persona", "model", "tts", "memory", "api", "stt", "vision", "imagegen",
+    "bot", "mods", "mcp", "bg", "pet", "privacy", "backup", "about"];
+  expect(new Set(pages)).toEqual(new Set(SETTINGS_TAB_IDS));
+  const next = () => act(async () => host.querySelector<HTMLButtonElement>(".settings-tour-next")!.click());
+  await next();
+  await act(async () => button("settingsTour.prev")!.click());
+  for (const page of pages) {
+    expect(host.querySelector("[data-current]")?.getAttribute("data-current")).toBe(page);
+    expect(host.querySelector(".settings-tour-copy")?.textContent).toContain("settingsTour." + page);
+    await next();
+  }
+  expect(host.querySelector(".settings-tour")).toBeNull();
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="settingsTour.start"]')!.click());
+  expect(host.querySelector(".settings-tour-copy")?.textContent).toContain("settingsTour.about");
+  expect(onSave).not.toHaveBeenCalled();
 });

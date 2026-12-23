@@ -2,14 +2,17 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "re
 import { useTranslation } from "react-i18next";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import {
-    X, Plug, UserRound, AudioLines, Blocks, Box, Check, Sparkles, Search, ChevronRight,
+    CircleHelp, X, Plug, UserRound, AudioLines, Blocks, Box, Check, Sparkles, Search, ChevronRight,
     BrainCircuit, Mic, ScanEye, Server, Bot, Shield, DatabaseBackup, Ghost, Info, RotateCcw, Globe2, Monitor,
 } from "lucide-react";
+import { APP_SETTING_KEYS, readBooleanSetting, writeBooleanSetting } from "@/lib/app-settings";
 import logo from "../../../../src-tauri/icons/128x128.png";
 import { version } from "../../../../package.json";
 import { SETTINGS_GROUPS, getSettingsGroupForTab, relatedSettingsTabs, type SettingsTabId } from "./settings-groups";
 import { settingsApplyMode } from "./settings-workflow";
 import "./settings-dialog.css";
+
+const tourPages = Object.values(SETTINGS_GROUPS).flatMap(group => group.tabs);
 
 const icons = {
     persona: UserRound, model: Box, tts: AudioLines, stt: Mic, bg: Monitor, imagegen: Sparkles,
@@ -39,6 +42,7 @@ const searchableLabels: Partial<Record<SettingsTabId, string[]>> = {
 };
 
 interface SettingsDialogProps {
+    tourFromWelcome?: boolean;
     isOpen: boolean;
     activeTab: SettingsTabId;
     onTabChange: (tab: SettingsTabId) => void;
@@ -55,7 +59,7 @@ interface SettingsDialogProps {
 }
 
 export function SettingsDialog({
-    isOpen, activeTab, onTabChange, onCancel, onSave, characterName, portrait,
+    isOpen, tourFromWelcome, activeTab, onTabChange, onCancel, onSave, characterName, portrait,
     saved, saveError, settingsWritePending, displayDirty, resetDisplay, children,
 }: SettingsDialogProps) {
     const { t } = useTranslation();
@@ -66,6 +70,12 @@ export function SettingsDialog({
     const reduceMotion = useReducedMotion();
     const nav = useRef<HTMLElement>(null);
     const [query, setQuery] = useState("");
+    const [tour, setTour] = useState<"invite" | "active" | "closed">(() =>
+        readBooleanSetting(APP_SETTING_KEYS.settingsTourSeen, false) ? "closed" : "invite");
+    const index = tourPages.indexOf(activeTab);
+    const last = index === tourPages.length - 1;
+    const nextPage = tourPages[index + 1];
+    const guide = (key: string) => t(`settingsTour.${key}`);
     const term = query.trim().toLowerCase();
     const group = getSettingsGroupForTab(activeTab);
     const peers = relatedSettingsTabs(activeTab);
@@ -92,6 +102,21 @@ export function SettingsDialog({
     };
 
     // Selected search results can disappear when the paired sidebar entry returns.
+    const changeTour = (state: "active" | "closed", firstPage = false) => {
+        writeBooleanSetting(APP_SETTING_KEYS.settingsTourSeen, true);
+        setTour(state);
+        if (firstPage) navigate(tourPages[0], true);
+    };
+    useLayoutEffect(() => {
+        if (isOpen && tourFromWelcome) {
+            writeBooleanSetting(APP_SETTING_KEYS.settingsTourSeen, true);
+            setTour("active");
+        }
+    }, [isOpen, tourFromWelcome]);
+    useEffect(() => {
+        if (!isOpen && tour === "active") setTour("closed");
+    }, [isOpen, tour]);
+
     // Move focus after the new heading has rendered, rather than blurring to the page.
     useLayoutEffect(() => {
         if (!isOpen) {
@@ -230,6 +255,12 @@ export function SettingsDialog({
                                 {group !== "character" && activeTab !== "about" && (
                                     <span className="settings-scope"><Globe2 size={13} />{t("settings.model.preview.global")}</span>
                                 )}
+                                {tour === "closed" && (
+                                    <button type="button" className="settings-close" title={guide("start")}
+                                        aria-label={guide("start")} onClick={() => changeTour("active")}>
+                                        <CircleHelp size={17} />
+                                    </button>
+                                )}
                                 <button className="settings-close" type="button" onClick={onCancel}
                                     data-onboarding-id="settings-close-button" aria-label={t("settings.sidebar.close")}>
                                     <X size={18} />
@@ -241,6 +272,36 @@ export function SettingsDialog({
                                         <button type="button" key={id} aria-pressed={id === activeTab}
                                             data-settings-subtab={id} onClick={event => navigate(id, event.detail === 0)}>{label(id)}</button>
                                     ))}
+                                </div>
+                            )}
+                            {tour !== "closed" && (
+                                <div className="settings-tour" data-settings-tour={tour}>
+                                    <div className="settings-tour-copy" aria-live="polite" aria-atomic="true">
+                                        {tour === "active" ? <>
+                                            <strong>
+                                                <span>{index + 1} / {tourPages.length}</span>
+                                                {label(activeTab)}
+                                            </strong>
+                                            <p>{guide(activeTab)}</p>
+                                        </> : guide("intro")}
+                                    </div>
+                                    {tour === "active" && (
+                                        <div className="settings-tour-progress" aria-hidden="true"
+                                            style={{ width: `${100 * (index + 1) / tourPages.length}%` }} />
+                                    )}
+                                    {tour === "active" && index > 0 && (
+                                        <button type="button" onClick={() => navigate(tourPages[index - 1])}>{guide("prev")}</button>
+                                    )}
+                                    {(tour === "invite" || !last) && (
+                                        <button type="button" onClick={() => changeTour("closed")}>{guide("skip")}</button>
+                                    )}
+                                    <button type="button" className="settings-tour-next"
+                                        title={tour === "active" && nextPage ? label(nextPage) : undefined}
+                                        onClick={() => {
+                                            if (tour === "invite") changeTour("active", true);
+                                            else if (last) changeTour("closed");
+                                            else navigate(nextPage);
+                                        }}>{guide(tour === "invite" ? "start" : last ? "finish" : "next")}</button>
                                 </div>
                             )}
                             {children}

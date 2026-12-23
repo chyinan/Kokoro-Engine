@@ -122,6 +122,17 @@ describe("OnboardingOverlay workflow", () => {
     unmount();
   });
 
+  test("offers the settings tour before and after the demo without sending chat", () => {
+    const onSettingsTour = vi.fn();
+    const onChatSubmit = vi.fn();
+    const { container, unmount } = renderOverlay({ onSettingsTour, onChatSubmit });
+    expect(container.querySelector('[data-intro="tour"]')).not.toBeNull();
+    for (const step of ["demo", "hello", "ask", "tour"]) click(container, `[data-intro="${step}"]`);
+    expect(onSettingsTour).toHaveBeenCalledOnce();
+    expect(onChatSubmit).not.toHaveBeenCalled();
+    unmount();
+  });
+
   test("keeps the scripted greeting separate from provider setup and persisted chat", () => {
     const onChatSubmit = vi.fn();
     const onFirstReplySucceeded = vi.fn();

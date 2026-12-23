@@ -143,3 +143,141 @@ fn normalize_ollama_chat_base_url(base_url: &str) -> String {
         format!("{}/v1", trimmed)
     }
 }
+
+#[derive(Clone, Serialize, specta::Type, tauri_specta::Event)]
+#[tauri_specta(event_name = "ollama:pull-progress")]
+pub struct OllamaPullProgress {
+    pub base_url: String,
+    pub model: String,
+    pub completed: u64,
+    pub total: u64,
+}
+
+fn pull_endpoint(base: &str) -> Result<reqwest::Url, String> {
+    let invalid = "Model installation requires a local Ollama server";
+    let mut url = reqwest::Url::parse(base).map_err(|_| invalid)?;
+    if !matches!(url.scheme(), "http" | "https")
+        || !matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
+        || !matches!(url.path().trim_end_matches('/'), "" | "/v1")
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(invalid.into());
+    }
+    url.set_path("/api/pull");
+    Ok(url)
+}
+
+#[derive(Deserialize)]
+struct PullLine {
+    status: Option<String>,
+    error: Option<String>,
+    completed: Option<u64>,
+    total: Option<u64>,
+}
+
+pub async fn pull_model(
+    base: &str,
+    model: &str,
+    mut progress: impl FnMut(OllamaPullProgress) -> Result<(), String>,
+) -> Result<(), String> {
+    let endpoint = pull_endpoint(base)?;
+    if model.is_empty()
+        || model.len() > 200
+        || model.contains("..")
+        || !model
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-:/".contains(&b))
+    {
+        return Err("Invalid model name".into());
+    }
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(std::time::Duration::from_secs(8))
+        .read_timeout(std::time::Duration::from_secs(180))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let mut response = client
+        .post(endpoint)
+        .json(&serde_json::json!({"model": model, "stream": true}))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    // Ollama reports progress per layer. Only a terminal success confirms installation.
+    let mut line = Vec::new();
+    loop {
+        let chunk = response.chunk().await.map_err(|e| e.to_string())?;
+        for byte in chunk.as_deref().unwrap_or(b"\n") {
+            if *byte != b'\n' {
+                if line.len() >= 65536 {
+                    return Err("Invalid Ollama response".into());
+                }
+                line.push(*byte);
+                continue;
+            }
+            if !line.iter().all(u8::is_ascii_whitespace) {
+                let item: PullLine = serde_json::from_slice(&line).map_err(|e| e.to_string())?;
+                if let Some(error) = item.error {
+                    return Err(error);
+                }
+                if !response.status().is_success() {
+                    return Err(response.status().to_string());
+                }
+                if item.status.as_deref() == Some("success") {
+                    return Ok(());
+                }
+                progress(OllamaPullProgress {
+                    base_url: base.into(),
+                    model: model.into(),
+                    completed: item.completed.unwrap_or_default(),
+                    total: item.total.unwrap_or_default(),
+                })?;
+            }
+            line.clear();
+        }
+        if chunk.is_none() {
+            return Err("Ollama stopped before installation completed".into());
+        }
+    }
+}
+
+#[cfg(test)]
+mod pull_tests {
+    use super::*;
+    use wiremock::{
+        matchers::{body_json, method, path},
+        Mock, MockServer, ResponseTemplate,
+    };
+
+    #[tokio::test]
+    async fn pull_requires_local_server_and_terminal_success() {
+        assert!(pull_endpoint("https://example.org/v1").is_err());
+        assert!(pull_endpoint("http://localhost:11434/other").is_err());
+        let server = MockServer::start().await;
+        for (model, end, ok) in [
+            ("minicpm-v", r#"{"status":"success"}"#, true),
+            ("unknown", r#"{"error":"not found"}"#, false),
+            ("partial", "", false),
+        ] {
+            Mock::given(method("POST"))
+                .and(path("/api/pull"))
+                .and(body_json(serde_json::json!({"model": model,"stream":true})))
+                .respond_with(ResponseTemplate::new(200).set_body_string(format!(
+                    "{{\"status\":\"pulling\",\"completed\":3,\"total\":6}}\n{end}"
+                )))
+                .mount(&server)
+                .await;
+            let mut counts = vec![];
+            let result = pull_model(&format!("{}/v1", server.uri()), model, |p| {
+                counts.push((p.completed, p.total));
+                Ok(())
+            })
+            .await;
+            assert_eq!(result.is_ok(), ok);
+            assert_eq!(counts, [(3, 6)]);
+        }
+    }
+}

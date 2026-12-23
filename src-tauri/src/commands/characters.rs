@@ -540,7 +540,7 @@ pub(crate) async fn instantiate_character_template_in_pool(
     let entry = find_catalog_entry(catalog, &request.template_id, &request.template_version)?;
     let create_request =
         create_request_from_manifest(&entry.manifest, &request).map_err(KokoroError::Validation)?;
-    create_character_in_pool(pool, create_request).await
+    insert_character(pool, create_request, true).await
 }
 
 pub(crate) async fn reconcile_character_template_from_pool(
@@ -680,13 +680,21 @@ pub(crate) async fn create_character_in_pool(
     pool: &SqlitePool,
     request: CreateCharacterRequest,
 ) -> Result<(), KokoroError> {
+    insert_character(pool, request, false).await
+}
+
+async fn insert_character(
+    pool: &SqlitePool,
+    request: CreateCharacterRequest,
+    reuse_template: bool,
+) -> Result<(), KokoroError> {
     validate_create_request(&request).map_err(KokoroError::Validation)?;
-    sqlx::query(
+    let result = sqlx::query(
         "INSERT INTO characters (\
             id, name, persona, user_nickname, source_format, created_at, updated_at, \
             template_id, template_version, template_snapshot_json, description, avatar_path, \
             greeting, example_dialogue, runtime_profile_json, user_modified_at\
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING",
     )
     .bind(&request.id)
     .bind(&request.name)
@@ -706,6 +714,20 @@ pub(crate) async fn create_character_in_pool(
     .bind(request.user_modified_at)
     .execute(pool)
     .await?;
+    if result.rows_affected() == 0 {
+        // Startup and a catalog refresh can provision the same template concurrently.
+        if reuse_template && sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM characters WHERE id = ? AND source_format = 'template' AND template_id = ? AND template_version = ?)",
+        )
+        .bind(&request.id)
+        .bind(&request.template_id)
+        .bind(&request.template_version)
+        .fetch_one(pool)
+        .await? {
+            return Ok(());
+        }
+        return Err(KokoroError::Validation("Character ID already in use".into()));
+    }
     Ok(())
 }
 

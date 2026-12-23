@@ -19,6 +19,7 @@ export const APP_SETTING_KEYS = {
   persona: "kokoro_persona",
   proactiveEnabled: "kokoro_proactive_enabled",
   responseLanguage: "kokoro_response_language",
+  settingsTourSeen: "kokoro_settings_tour_seen",
   settingsActiveTab: "kokoro_settings_active_tab",
   sttAutoSend: "kokoro_stt_auto_send",
   sttContinuousListening: "kokoro_stt_continuous_listening",

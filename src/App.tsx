@@ -232,6 +232,7 @@ function App({ revealApp }: { revealApp?: () => void }) {
   const { i18n, t } = useTranslation();
   const { ask: askTts, dialog: ttsDialog } = useActionDialog();
   const { ask: askBot, dialog: botDialog } = useActionDialog();
+  const [tourFromWelcome, setTourFromWelcome] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [activeSettingsTab, setActiveSettingsTab] = useState<SettingsTabId>(() => {
     const saved = readStringSetting(APP_SETTING_KEYS.settingsActiveTab, "");
@@ -308,6 +309,7 @@ function App({ revealApp }: { revealApp?: () => void }) {
   const [characterToEditId, setCharacterToEditId] = useState<string | null>(null);
   const closeSettings = useCallback(() => {
     setSettingsOpen(false);
+    setTourFromWelcome(false);
     setCharacterToEditId(null);
   }, []);
 
@@ -782,8 +784,10 @@ function App({ revealApp }: { revealApp?: () => void }) {
     }
     // Backend committed runtime is authoritative for startup and window recreation.
     userProfileHydration.finally(async () => {
+      if (!active) return;
       try {
         await migrateLegacyCharactersToSqlite();
+        if (!active) return;
         const { all, templates } = await loadCharacterCatalog();
         const refreshed = new Set<string>();
         for (const record of all.filter(isOriginalBundledProfile)) {
@@ -1730,7 +1734,7 @@ function App({ revealApp }: { revealApp?: () => void }) {
         const isMod = registry.isModComponent("SettingsPanel");
         const component = (
             <SettingsComponent
-            {...(isMod ? modSpeech : { onInstallMemoryModel: memoryModelDialog.installOptional })}
+            {...(isMod ? modSpeech : { onInstallMemoryModel: memoryModelDialog.installOptional, tourFromWelcome })}
             isOpen={settingsOpen}
             onClose={closeSettings}
             activeTab={activeSettingsTab}
@@ -1824,7 +1828,7 @@ function App({ revealApp }: { revealApp?: () => void }) {
         return component;
       })()}
 
-      {onboarding.overlay.draft.dismissed && !onboarding.open && (
+      {onboarding.overlay.draft.dismissed && !onboarding.open && !settingsOpen && (
         <button
           type="button"
           onClick={onboarding.show}
@@ -1837,6 +1841,12 @@ function App({ revealApp }: { revealApp?: () => void }) {
         <Suspense fallback={null}>
           <OnboardingOverlay
             {...onboarding.overlay}
+            onSettingsTour={registry.isModComponent("SettingsPanel") ? undefined : () => {
+              onboarding.overlay.onDismiss();
+              setActiveSettingsTab("persona");
+              setTourFromWelcome(true);
+              setSettingsOpen(true);
+            }}
             onInstallMemoryModel={memoryModelDialog.installOptional}
             characters={characters.map<OnboardingCharacter>((character) => ({
               id: character.id,

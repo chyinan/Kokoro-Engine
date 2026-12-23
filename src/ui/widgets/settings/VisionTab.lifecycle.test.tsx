@@ -6,7 +6,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { VisionConfig } from "@/lib/kokoro-bridge";
-import { getLlamaCppStatus, getVisionConfig, listOllamaModels, saveVisionConfig } from "@/lib/kokoro-bridge";
+import { pullOllamaModel, getLlamaCppStatus, getVisionConfig, listOllamaModels, saveVisionConfig } from "@/lib/kokoro-bridge";
 import VisionTab from "./VisionTab";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -25,6 +25,7 @@ vi.mock("@/lib/kokoro-bridge", () => ({
   saveVisionConfig: vi.fn(async () => undefined),
   captureScreenNow: vi.fn(async () => "test capture"),
   listOllamaModels: vi.fn(async () => []),
+  pullOllamaModel: vi.fn(),
   listAnthropicModels: vi.fn(async () => []),
   getLlamaCppStatus: vi.fn(async () => ({ available_models: [], current_model: null })),
   listVisionScreens: vi.fn(async () => []),
@@ -124,6 +125,38 @@ describe("VisionTab lifecycle", () => {
       expect(container.textContent).not.toContain("settings.vision.test.save_first");
     } finally {
       act(() => root.unmount());
+    }
+  });
+
+  it("installs a missing Ollama model from an empty list and restores progress after reopening", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    const config = { ...defaultConfig, camera_enabled: false, vlm_provider: "ollama", vlm_model: "minicpm-v", vlm_base_url: "http://localhost:11434/v1" };
+    let finish!: () => void;
+    vi.mocked(pullOllamaModel).mockImplementationOnce((base, model, update) => {
+      update({ base_url: base, model, completed: 45, total: 100 });
+      return new Promise<void>(resolve => { finish = resolve; });
+    });
+    const render = () => act(async () => root.render(<VisionTab initialConfig={config} />));
+    try {
+      await render();
+      await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+      const install = () => [...container.querySelectorAll("button")].find(b => b.textContent === "settings.vision.model.install");
+      await act(async () => install()!.click());
+      expect(pullOllamaModel).toHaveBeenCalledWith(config.vlm_base_url, "minicpm-v", expect.any(Function));
+      expect(container.textContent).toContain("45%");
+      await act(async () => root.render(null));
+      await render();
+      expect(container.textContent).toContain("45%");
+      vi.mocked(listOllamaModels).mockResolvedValueOnce([{ name: "minicpm-v:latest", modified_at: null, size: null }]);
+      await act(async () => finish());
+      await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+      expect(install()).toBeUndefined();
+      expect(container.textContent).toContain("minicpm-v:latest");
+    } finally {
+      act(() => root.unmount());
+      vi.useRealTimers();
     }
   });
 
