@@ -11,7 +11,7 @@
  */
 import { events } from "@/lib/generated/ipc";
 import { createEventSubscriptions } from "@/lib/event-subscriptions";
-import { useEffect, useRef, useCallback, forwardRef, useImperativeHandle } from "react";
+import { useEffect, useState, useRef, useCallback, forwardRef, useImperativeHandle } from "react";
 import { Live2DModel } from "pixi-live2d-display/cubism4";
 import { Live2DController } from "./Live2DController";
 import { APP_SETTING_KEYS, readJsonSetting } from "../../lib/app-settings";
@@ -64,6 +64,7 @@ export interface Live2DViewerProps extends AvatarViewProps {
 const Live2DViewer = forwardRef<Live2DViewerHandle, Live2DViewerProps>(
     ({ modelUrl, previewOnly = false, onModelError, modelPath = null, modelSource = "none", controller, onHitAreaTap, className, backgroundAlpha = 0, displayMode = "full", gazeTracking = true, fixedSize, scaleMultiplier = 1, maxFps = 60, onModelLoaded, enableHorizontalDrag, horizontalOffsetStorageKey, enableVerticalDrag, verticalOffsetStorageKey }, ref) => {
         const containerRef = useRef<HTMLDivElement>(null);
+        const [rendererRevision, setRendererRevision] = useState(0);
         const appRef = useRef<Application | null>(null);
         const modelRef = useRef<Live2DModel | null>(null);
         const gazeTrackingRef = useRef(gazeTracking);
@@ -228,8 +229,59 @@ const Live2DViewer = forwardRef<Live2DViewerHandle, Live2DViewerProps>(
                 longPressTimer = null;
             };
             let tick: ((delta: number) => void) | null = null;
-            let syncTickerState: (() => void) | null = null;
             const placement = new AbortController();
+            const canvas = app.view as HTMLCanvasElement;
+            const { signal } = placement;
+            let lost = false;
+            let rebuilding = false;
+            let recoveryTimer: number | undefined;
+            const rebuild = () => {
+                if (cancelled || rebuilding || document.hidden || !lost) return;
+                rebuilding = true;
+                setRendererRevision(value => value + 1);
+            };
+            const resizeStage = () => {
+                if (cancelled || lost || document.hidden || fixedSize) return;
+                const { clientWidth: width, clientHeight: height } = container;
+                if (width <= 0 || height <= 0) return;
+                if (width !== app.screen.width || height !== app.screen.height || !canvas.width || !canvas.height) {
+                    app.renderer.resize(width, height);
+                    fitModelRef.current?.();
+                }
+            };
+            const resumeStage = () => {
+                if (cancelled) return;
+                if (document.hidden) {
+                    app.stop();
+                    return;
+                }
+                if (lost) {
+                    rebuild();
+                    return;
+                }
+                // Re-arm the frame request even if the WebView suspended it
+                // without ever reporting a hidden document.
+                app.stop();
+                resizeStage();
+                app.start();
+            };
+            canvas.addEventListener("webglcontextlost", event => {
+                event.preventDefault();
+                if (lost) return;
+                lost = true;
+                app.stop();
+                // Cubism textures belong to the old context. Some WebViews never
+                // dispatch a restore event, so allow a fresh canvas after a delay.
+                recoveryTimer = window.setTimeout(rebuild, 1500);
+            }, { signal });
+            canvas.addEventListener("webglcontextrestored", rebuild, { signal });
+            document.addEventListener("visibilitychange", resumeStage, { signal });
+            window.addEventListener("pageshow", resumeStage, { signal });
+            window.addEventListener("focus", resumeStage, { signal });
+            const observer = !fixedSize && typeof ResizeObserver !== "undefined"
+                ? new ResizeObserver(resizeStage) : undefined;
+            observer?.observe(container);
+            resumeStage();
 
             // Clear PIXI texture cache to avoid stale error results from previous loads
             clearTextureCache();
@@ -240,7 +292,7 @@ const Live2DViewer = forwardRef<Live2DViewerHandle, Live2DViewerProps>(
                         autoInteract: false, // We handle interaction manually via controller
                     });
 
-                    if (cancelled) {
+                    if (cancelled || lost) {
                         model.destroy();
                         return;
                     }
@@ -301,6 +353,7 @@ const Live2DViewer = forwardRef<Live2DViewerHandle, Live2DViewerProps>(
 
                     // Scale model to fit container based on display mode
                     const fitModel = () => {
+                        if (cancelled || lost || app.screen.width <= 0 || app.screen.height <= 0) return;
                         const scaleX = app.screen.width / originalWidth;
                         const scaleY = app.screen.height / originalHeight;
 
@@ -500,19 +553,9 @@ const Live2DViewer = forwardRef<Live2DViewerHandle, Live2DViewerProps>(
                     };
                     app.ticker.add(tick);
 
-                    syncTickerState = () => {
-                        if (document.hidden) {
-                            app.stop();
-                        } else {
-                            app.start();
-                        }
-                    };
-
-                    document.addEventListener("visibilitychange", syncTickerState);
-                    syncTickerState();
-
+                    resumeStage();
                 } catch (err) {
-                    if (!cancelled) onModelError?.();
+                    if (!cancelled && !lost) onModelError?.();
                     console.error("[Live2DViewer] Failed to load model:", err);
                 }
             };
@@ -524,6 +567,8 @@ const Live2DViewer = forwardRef<Live2DViewerHandle, Live2DViewerProps>(
                 cancelled = true;
                 clearLongPress();
                 placement.abort();
+                observer?.disconnect();
+                window.clearTimeout(recoveryTimer);
                 const model = modelRef.current;
                 if (model) {
                     getActiveController()?.detachModel(model);
@@ -533,9 +578,6 @@ const Live2DViewer = forwardRef<Live2DViewerHandle, Live2DViewerProps>(
                 fitModelRef.current = null;
 
                 app.stage.off("pointermove", handlePointerMove);
-                if (syncTickerState) {
-                    document.removeEventListener("visibilitychange", syncTickerState);
-                }
                 if (tick) {
                     app.ticker.remove(tick);
                 }
@@ -544,9 +586,10 @@ const Live2DViewer = forwardRef<Live2DViewerHandle, Live2DViewerProps>(
                 } catch (e) {
                     // Ignore destroy errors
                 }
+                canvas.remove();
                 appRef.current = null;
             };
-        }, [modelUrl, modelPath, previewOnly, onModelError, usesPackageProfile, backgroundAlpha, handlePointerMove, onHitAreaTap, getActiveController]);
+        }, [rendererRevision, modelUrl, modelPath, previewOnly, onModelError, usesPackageProfile, backgroundAlpha, handlePointerMove, onHitAreaTap, getActiveController]);
 
         useEffect(() => {
             if (!fixedSize) return;

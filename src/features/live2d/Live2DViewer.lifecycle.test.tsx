@@ -15,6 +15,12 @@ import { listen } from "@tauri-apps/api/event";
 import { HOME_AVATAR_POSITION } from "../avatar/avatar-position";
 
 vi.mock("../../lib/chat/application", () => ({ chatApplication: { getSnapshot: vi.fn() } }));
+const pixiApps = vi.hoisted(() => [] as Array<{
+  screen: { width: number; height: number };
+  stop: ReturnType<typeof vi.fn>;
+  start: ReturnType<typeof vi.fn>;
+  renderer: { resize: ReturnType<typeof vi.fn> };
+}>);
 vi.mock("./pixi-runtime", () => ({
   clearTextureCache: vi.fn(), Ticker: class {},
   Application: class {
@@ -25,7 +31,8 @@ vi.mock("./pixi-runtime", () => ({
     start = vi.fn();
     stop = vi.fn();
     renderer = { on: vi.fn(), resize: vi.fn() };
-    destroy = vi.fn();
+    constructor() { pixiApps.push(this); }
+    destroy = vi.fn(() => this.view.remove());
   },
 }));
 vi.mock("pixi-live2d-display/cubism4", () => ({ Live2DModel: { registerTicker: vi.fn(), from: vi.fn(() => new Promise(() => {})) } }));
@@ -51,6 +58,7 @@ describe("Live2DViewer subscription lifecycle", () => {
   let root: Root;
   let container: HTMLDivElement;
   beforeEach(() => {
+    pixiApps.length = 0;
     vi.clearAllMocks();
     localStorage.clear();
     container = document.createElement("div");
@@ -144,6 +152,86 @@ describe("Live2DViewer subscription lifecycle", () => {
       vi.advanceTimersByTime(600);
       b.handlers.get("pointerup")!(pointer);
       expect(onHitAreaTap).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("repairs a collapsed canvas on focus without reloading a healthy model", async () => {
+    const { model } = queueModel();
+    await act(async () => root.render(<Live2DViewer modelUrl="a" />));
+    const app = pixiApps[0];
+    const canvas = container.querySelector("canvas")!;
+    const host = canvas.parentElement!;
+    Object.defineProperties(host, { clientWidth: { value: 960 }, clientHeight: { value: 720 } });
+    app.screen.width = app.screen.height = 0;
+    app.renderer.resize.mockImplementation((width, height) => Object.assign(app.screen, { width, height }));
+    window.dispatchEvent(new Event("focus"));
+    expect(app.renderer.resize).toHaveBeenCalledWith(960, 720);
+    expect(model.scale.set).toHaveBeenLastCalledWith(1.8);
+    expect(Live2DModel.from).toHaveBeenCalledOnce();
+  });
+
+  it("rebuilds a lost context only once when the hidden window returns", async () => {
+    const first = queueModel();
+    const next = queueModel();
+    await act(async () => root.render(<Live2DViewer modelUrl="a" />));
+    const canvas = container.querySelector("canvas")!;
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+    const loss = new Event("webglcontextlost", { cancelable: true });
+    await act(async () => {
+      canvas.dispatchEvent(loss);
+      canvas.dispatchEvent(new Event("webglcontextrestored"));
+    });
+    expect(loss.defaultPrevented).toBe(true);
+    expect(pixiApps[0].stop).toHaveBeenCalled();
+    expect(first.model.destroy).not.toHaveBeenCalled();
+    hidden.mockReturnValue(false);
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+      window.dispatchEvent(new Event("focus"));
+    });
+    expect(first.model.destroy).toHaveBeenCalledOnce();
+    expect(next.model.scale.set).toHaveBeenCalled();
+    expect(container.querySelector("canvas")).not.toBe(canvas);
+    expect(Live2DModel.from).toHaveBeenCalledTimes(2);
+  });
+
+  it("recovers without a restore event and discards a late event from the replaced canvas", async () => {
+    vi.useFakeTimers();
+    try {
+      const first = queueModel();
+      const next = queueModel();
+      await act(async () => root.render(<Live2DViewer modelUrl="a" />));
+      const old = container.querySelector("canvas")!;
+      await act(async () => {
+        old.dispatchEvent(new Event("webglcontextlost", { cancelable: true }));
+        await vi.advanceTimersByTimeAsync(1600);
+      });
+      expect(first.model.destroy).toHaveBeenCalledOnce();
+      expect(next.model.scale.set).toHaveBeenCalled();
+      await act(async () => { old.dispatchEvent(new Event("webglcontextrestored")); });
+      expect(Live2DModel.from).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("cancels recovery when another character replaces the lost model", async () => {
+    vi.useFakeTimers();
+    try {
+      queueModel();
+      const next = queueModel();
+      await act(async () => root.render(<Live2DViewer modelUrl="a" />));
+      const old = container.querySelector("canvas")!;
+      old.dispatchEvent(new Event("webglcontextlost", { cancelable: true }));
+      await act(async () => root.render(<Live2DViewer modelUrl="b" />));
+      await act(async () => {
+        old.dispatchEvent(new Event("webglcontextrestored"));
+        await vi.advanceTimersByTimeAsync(2000);
+      });
+      expect(next.model.destroy).not.toHaveBeenCalled();
+      expect(Live2DModel.from).toHaveBeenCalledTimes(2);
     } finally {
       vi.useRealTimers();
     }
