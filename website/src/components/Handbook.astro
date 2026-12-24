@@ -1,0 +1,44 @@
+---
+import { Icon } from '@astrojs/starlight/components';
+const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+const groups = [
+  ['开始使用', ['start','安装与首次对话'], ['chat','聊天与翻译'], ['troubleshooting','常见问题']],
+  ['角色与陪伴', ['characters','角色档案'], ['avatars','Live2D 与 VRM'], ['memory','记忆与纪念日'], ['desktop','桌宠与背景']],
+  ['模型与服务', ['cloud','云端 API'], ['local','本地模型'], ['speech','语音合成'], ['voice-input','语音识别'], ['vision','视觉与绘图'], ['messaging','消息平台']],
+  ['工具与扩展', ['market','线上市场'], ['companions','官方模组'], ['mcp','MCP 工具']],
+  ['数据与隐私', ['privacy','数据与授权'], ['backup','备份与迁移']],
+  ['创作者与开发者', ['creation','制作角色包与模组'], ['development','源码构建与开发']],
+] as const;
+---
+<div class="manual not-content">
+  <div class="cover">
+    <div class="copy">
+      <span class="edition">KOKORO ENGINE　 /　0.5 系列</span>
+      <h1 id="_top" data-page-title>使用手册</h1>
+      <p>从第一声「你好」开始，给桌面上的伙伴选一副声音，留住一段回忆。</p>
+      <div class="links">
+        <a href={base+'/start/'}>快速开始 <Icon name="right-arrow" /></a>
+        <a href="https://github.com/chyinan/Kokoro-Engine/releases/latest">下载社区版 <Icon name="download" /></a>
+      </div>
+    </div>
+    <div class="stage" aria-hidden="true">
+      <div class="orbit"></div><i>✦</i><i>✧</i><i>✦</i>
+      <img class="tsumugi" src={base+'/media/vrm-bust.png'} alt="" />
+      <img class="kokoro" src={base+'/media/hiyori-bust.png'} alt="" />
+    </div>
+  </div>
+  <div class="jump">
+    <strong>常用教程</strong>
+    <a href={base+'/cloud/'}>接入 DeepSeek</a>
+    <a href={base+'/local/'}>用 Ollama 本地聊天</a>
+    <a href={base+'/speech/'}>让角色开口说话</a>
+    <a href={base+'/troubleshooting/'}>解决连接问题 →</a>
+  </div>
+  <h2>浏览手册</h2>
+  <div class="directory">
+    {groups.map(([title, ...pages], index) => <section>
+      <h3><span>0{index + 1}</span>{title}</h3>
+      <div>{pages.map(([path, label]) => <a href={base+'/'+path+'/'}>{label}</a>)}</div>
+    </section>)}
+  </div>
+</div>

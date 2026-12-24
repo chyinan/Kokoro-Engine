@@ -1,0 +1,56 @@
+---
+title: 使用 Ollama 或 llama.cpp
+description: 用本地运行的模型完成首次对话，避免地址、模型名和用途混淆。
+---
+
+import Walkthrough from "../../components/Walkthrough.astro";
+
+## 先在 Ollama 中试聊
+
+1. 从 [Ollama 官网](https://ollama.com/download) 选择自己的操作系统，下载并运行安装程序。完成后启动 Ollama。
+2. Windows 用户按 **Win + R**，输入 `powershell`，按回车。Mac 用户按 **Command + 空格**，搜索「终端」后打开。Linux 用户打开终端。
+3. 在新开的窗口中输入 `ollama --version` 并回车。看到版本号说明命令可用。若提示找不到命令，先关闭终端，重新打开再试。
+4. 在[模型库](https://ollama.com/library)选择一个适合电脑内存的聊天模型。先用小模型试通流程。例如在终端输入以下命令，首次运行会下载模型文件。
+
+```shell
+ollama run qwen3:1.7b
+```
+
+第一次运行会看到类似下面的文字。进度会随网络状况变化，看到输入提示后再打字。
+
+```text
+pulling manifest
+pulling … 100%
+success
+>>> 你好
+```
+
+看到 `>>>` 时只输入「你好」，不要复制提示符。等模型用自己的话回答后，让服务保持运行。第一次下载可能需要几分钟，取决于网络和模型大小。
+
+[Ollama 命令参考](https://docs.ollama.com/cli) · [示例模型](https://ollama.com/library/qwen3:1.7b)
+
+## 在 Kokoro 中选择刚才的模型
+
+首次启动点 **连接本地模型**。如果已经进入主页，改走 **齿轮 → 模型与 API → 新增服务商 → Ollama**。在设置页，读取列表的按钮叫「获取可用模型」。
+
+<Walkthrough shot="local" alt="连接已经启动的 Ollama" narrow steps={[[65, 38, "确认服务商是「Ollama（本地）」。"], [81, 56, "本机安装保留图中地址，不需要填云端密钥。"], [79, 65, "点「发现模型」，选中刚刚下载的完整名称。"], [15, 81, "保存后继续测试连接，通过后再回主页。"]]} />
+
+**最后验证**：点击保存，回到 Kokoro 的聊天框问「我想学做一道菜，能推荐一个简单的做法吗？」。能收到与问题有关的回答，说明已接通。
+
+## 列表中有很多模型，该选哪个
+
+聊天请选能进行对话的模型。名称含 `embed` 的向量模型主要用来检索，通常不能直接聊天。看图需要有视觉能力的模型，例如视觉设置里预填的 `minicpm-v`。这三种用途可以分开配置。
+
+同一台电脑上，聊天页的 Ollama 地址与视觉页的 `http://localhost:11434/v1` 写法可能不同。先保留各页的预设，避免重复添加路径。
+
+## 已有 llama.cpp 服务
+
+先在自己的运行器中加载模型并启动 HTTP 服务。进入「模型与 API」选择 **llama.cpp**，填入服务实际监听的地址与端口，读取服务器状态并选择加载的模型。只下载 GGUF 文件还需要启动推理服务。
+
+## 连接失败时
+
+- **连接被拒绝**：检查后台服务是否仍在运行。其他电脑或容器中的 `localhost` 指向它们自己。
+- **列表为空**：先确认模型下载完成，启动服务的用户能访问该模型。
+- **第一条很慢**：模型可能还在加载。先到本地运行器单独测试，再尝试更小的模型。
+
+如果电脑已配置 Codex CLI，还可以阅读 [Codex Runtime 实验性接入说明](https://github.com/chyinan/Kokoro-Engine/blob/main/docs/codex-runtime.md)。

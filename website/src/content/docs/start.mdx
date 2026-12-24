@@ -1,0 +1,53 @@
+---
+title: 安装与首次对话
+description: 下载对应平台的社区版安装包，体验离线演示，接通第一个模型。
+---
+
+import Walkthrough from "../../components/Walkthrough.astro";
+
+第一次打开 Kokoro，先用两分钟完成一次试聊。只想体验角色的表情和动作，可以先跳过模型配置。
+
+## 下载安装包
+
+下面是 **0.5.1 社区版** 的官方安装包。只需下载与你的电脑对应的一个文件。要找其他版本，请打开 [最新发行页](https://github.com/chyinan/Kokoro-Engine/releases/latest)，在页面下方的 **Assets** 中找相同文件后缀。跳过名为 Source code 的源码包。
+
+| 你的电脑 | 点击下载 |
+| --- | --- |
+| Windows 64 位 | [Windows 安装程序 · .exe](https://github.com/chyinan/Kokoro-Engine/releases/download/v0.5.1/Kokoro.Engine_0.5.1_x64-setup-windows.exe) |
+| Mac，Apple 芯片 | [Apple Silicon · .dmg](https://github.com/chyinan/Kokoro-Engine/releases/download/v0.5.1/Kokoro.Engine_0.5.1_aarch64-macos-apple-silicon.dmg) |
+| Mac，Intel 处理器 | [Intel · .dmg](https://github.com/chyinan/Kokoro-Engine/releases/download/v0.5.1/Kokoro.Engine_0.5.1_x64-macos-intel.dmg) |
+| Debian、Ubuntu 64 位 | [Linux · .deb](https://github.com/chyinan/Kokoro-Engine/releases/download/v0.5.1/Kokoro.Engine_0.5.1_amd64-linux.deb) |
+| Fedora 等 RPM 发行版 | [Linux · .rpm](https://github.com/chyinan/Kokoro-Engine/releases/download/v0.5.1/Kokoro.Engine-0.5.1-1.x86_64-linux.rpm) |
+
+### 下载完了，接下来点哪里？
+
+- **Windows**：在浏览器按 Ctrl + J 打开下载列表。找到文件名以 `setup-windows.exe` 结尾的安装程序，打开它，按向导完成安装。随后按 Windows 键搜索「Kokoro Engine」启动。
+- **Mac**：点屏幕左上方苹果菜单 → 关于本机。芯片名称为 Apple M 系列时选 Apple Silicon，处理器为 Intel 时选 Intel。双击下载的 DMG，把应用拖到「应用程序」，从那里打开。
+- **Linux**：打开「下载」文件夹，用系统软件安装器打开对应的 DEB 或 RPM，确认安装后在应用列表中搜索 Kokoro Engine。
+
+**成功标志**：首次启动阅读许可后，能看到下图的欢迎卡片。如果直接进入聊天主页，说明可以从右上角齿轮继续设置，不需要重装。
+
+## 先和 Kokoro 打个招呼
+
+<Walkthrough shot="welcome" alt="首次启动的选项" narrow steps={[[82, 46, "只想先看看角色怎么回应，点「快速体验」。"], [82, 61, "已安装 Ollama，选「连接本地模型」。"], [82, 76, "手上有 DeepSeek 等服务的密钥，选「使用云端服务」。"], [31, 89, "想了解设置页，点「设置导览」，不需要先填密钥。"]]} />
+
+1. 在欢迎卡片右上角选择语言。
+2. 点 **快速体验 → 你好 → 以后怎么找你？**。这里播放预设对话，可离线体验。
+3. 想了解功能时点 **设置导览**。尝试「下一步」，也可以直接点侧栏。以后点设置标题旁的问号就能重看。
+4. 点击 **稍后设置** 进入主页。左边是聊天框，右上角能切换角色和打开设置。
+
+[![Kokoro 主界面与对话区域](/Kokoro-Engine/media/Homepage.png)](/Kokoro-Engine/media/Homepage.png)
+
+## 开始自由对话
+
+- **已有服务商密钥**，选 [使用云端服务](../cloud/)，填好 API 密钥和模型名称。云端费用由服务商收取。
+- **想在电脑上运行模型**，选 [连接本地模型](../local/)，先启动 Ollama 并准备一个聊天模型。
+- **暂时不想连接**，试试 [桌宠](../desktop/) 或去 [线上市场](../market/) 安装专注钟。下载需要网络，计时本身不依赖聊天模型。
+
+连接测试通过后，发一句演示里没有的话，例如「今天我想给书桌换个布置，你有什么建议？」能收到相关回复，就完成了第一轮真实聊天。语义记忆模型可以稍后下载。
+
+<Walkthrough shot="chat" alt="连接成功后的最后一步" narrow steps={[[13, 62, "在「打个招呼」中写一句自己的问题，点右侧「发送」。"], [12, 86, "要先逛主页，点「跳过，进入主页」。稍后随时可以聊。"]]} />
+
+## 社区版和 Steam 版
+
+本手册以 GitHub 社区版为主。Steam 版属于独立发行渠道，功能以实际提供的版本为准。社区版可导入自定义 Live2D 并运行脚本模组。Steam 构建限制 Live2D 导入，使用独立的模组目录，支持符合限制的主题与布局。两版共用角色资料，切换版本前先[备份](../backup/)。

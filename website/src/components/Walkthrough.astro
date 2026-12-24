@@ -1,0 +1,33 @@
+---
+interface Props {
+  shot: string;
+  alt: string;
+  steps: [number, number, string][];
+  narrow?: boolean;
+}
+const {shot, alt, steps, narrow} = Astro.props;
+const url = import.meta.env.BASE_URL.replace(/\/$/, '') + '/screens/' + shot + '.png';
+---
+<figure class:list={['walk', 'not-content', {narrow}]}>
+  <a href={url} target="_blank" rel="noopener" aria-label={alt+'，打开大图'}>
+    <img src={url} alt={alt} loading="lazy" />
+    {steps.map(([x,y],i) => <b aria-hidden="true" style={{left:x+'%',top:y+'%'}}>{i+1}</b>)}
+  </a>
+  <figcaption>
+    <small>{alt} · 点击图片放大</small>
+    <ol>{steps.map(([,,text],i) => <li><b aria-hidden="true">{i+1}</b>{text}</li>)}</ol>
+  </figcaption>
+</figure>
+<style>
+  .walk { margin: 1.5rem 0; }
+  a { position:relative; display:block; cursor:zoom-in; }
+  img { display:block; width:100%; margin:0; }
+  b { display:inline-grid; place-items:center; width:1.52rem; height:1.52rem; flex:none; background:#65f9f1; color:#0e1630; border-radius:50%; font:700 .88rem/1 sans-serif; }
+  a b { position:absolute; transform:translate(-50%,-50%); box-shadow:0 0 0 2px #111326,0 0 0 5px #5ffff94d; }
+  small { color:var(--sl-color-gray-3); font-size:.83rem; }
+  ol { padding:0; list-style:none; display:grid; gap:.62rem; margin:.7rem 0 0; }
+  li { display:flex; align-items:baseline; gap:.65rem; font-size:.96rem; line-height:1.75; }
+  li b { background:var(--sl-color-accent-low); color:var(--sl-color-text-accent); }
+  @media(min-width: 720px) { .narrow { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:1.45rem; align-items:center; } }
+  @media(max-width: 540px) { a b { width:1.13rem; height:1.13rem; font-size:.72rem; } }
+</style>
