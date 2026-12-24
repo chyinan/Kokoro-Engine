@@ -13,7 +13,10 @@ export default defineConfig({
     defaultLocale: 'root',
     locales: { root: { label: '简体中文', lang: 'zh-CN' } },
     social: [{ icon: 'github', label: 'GitHub', href: 'https://github.com/chyinan/Kokoro-Engine' }],
-    components: { Hero: './src/components/Handbook.astro' },
+    components: {
+      Hero: './src/components/Handbook.astro',
+      ThemeSelect: './src/components/ThemeSelect.astro',
+    },
     customCss: ['./src/styles/handbook.css'],
     sidebar: [
       { label: '开始使用', items: ['start', 'chat', 'troubleshooting'] },

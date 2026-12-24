@@ -1,0 +1,195 @@
+---
+import { Icon } from '@astrojs/starlight/components';
+
+const label = Astro.locals.t('themeSelect.accessibleLabel');
+const modes = [
+  { value: 'dark', icon: 'moon', name: Astro.locals.t('themeSelect.dark') },
+  { value: 'light', icon: 'sun', name: Astro.locals.t('themeSelect.light') },
+  { value: 'auto', icon: 'laptop', name: Astro.locals.t('themeSelect.auto') },
+] as const;
+---
+<kokoro-theme-select>
+  <button type="button" class="trigger" aria-haspopup="menu" aria-expanded="false" title={label}>
+    <span class="sr-only">{label}</span>
+    {modes.map(mode => (
+      <span class="value" data-mode={mode.value} hidden={mode.value !== 'auto'}>
+        <Icon name={mode.icon} size="1.1rem" /> <span>{mode.name}</span>
+      </span>
+    ))}
+    <Icon name="down-caret" size="1rem" class="caret" />
+  </button>
+  <div class="choices" role="menu" aria-label={label} hidden>
+    {modes.map(mode => (
+      <button type="button" role="menuitemradio" tabindex="-1" data-value={mode.value}
+        aria-checked={mode.value === 'auto' ? 'true' : 'false'}>
+        <Icon name={mode.icon} size="1.15rem" /> {mode.name}
+        <Icon name="approve-check" size="1.1rem" class="check" />
+      </button>
+    ))}
+  </div>
+</kokoro-theme-select>
+
+<script>
+  // Share Starlight's preference with its pre-paint theme script and both navigation layouts.
+  const key = 'starlight-theme';
+  const system = matchMedia('(prefers-color-scheme: light)');
+  const parse = (value: unknown) => value === 'light' || value === 'dark' ? value : 'auto';
+  let mode = parse(localStorage.getItem(key));
+
+  function syncTheme() {
+    document.documentElement.dataset.theme = mode === 'auto' ? (system.matches ? 'light' : 'dark') : mode;
+    document.querySelectorAll<HTMLElement>('kokoro-theme-select [data-mode]').forEach(el => {
+      el.hidden = el.dataset.mode !== mode;
+    });
+    document.querySelectorAll('kokoro-theme-select [role="menuitemradio"]').forEach(el => {
+      el.setAttribute('aria-checked', String(el.getAttribute('data-value') === mode));
+    });
+  }
+  syncTheme();
+  system.addEventListener('change', syncTheme);
+  window.addEventListener('storage', event => {
+    if (event.key === key || event.key === null) {
+      mode = parse(event.newValue);
+      syncTheme();
+    }
+  });
+
+  for (const picker of document.querySelectorAll<HTMLElement>('kokoro-theme-select')) {
+    const trigger = picker.querySelector<HTMLButtonElement>('.trigger')!;
+    const menu = picker.querySelector<HTMLElement>('.choices')!;
+    const options = Array.from(menu.querySelectorAll<HTMLButtonElement>('button'));
+    function close(focus = false) {
+      menu.hidden = true;
+      trigger.setAttribute('aria-expanded', 'false');
+      if (focus) trigger.focus({ preventScroll: true });
+    }
+    function open(option = options.find(item => item.dataset.value === mode)) {
+      menu.hidden = false;
+      trigger.setAttribute('aria-expanded', 'true');
+      option?.focus({ preventScroll: true });
+    }
+    trigger.addEventListener('click', () => menu.hidden ? open() : close());
+    trigger.addEventListener('keydown', event => {
+      if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+      event.preventDefault();
+      open(event.key === 'ArrowDown' ? options[0] : options.at(-1));
+    });
+    for (const item of options) {
+      item.addEventListener('click', () => {
+        mode = parse(item.dataset.value);
+        syncTheme();
+        close(true);
+        localStorage.setItem(key, mode === 'auto' ? '' : mode);
+      });
+    }
+    menu.addEventListener('keydown', event => {
+      if (menu.hidden) return;
+      if (event.key === 'Escape' || event.key === 'Tab') {
+        if (event.key === 'Escape') event.preventDefault();
+        close(true);
+        return;
+      }
+      const index = options.indexOf(document.activeElement as HTMLButtonElement);
+      if (index < 0) return;
+      const last = options.length - 1;
+      const target = { ArrowDown: (index + 1) % options.length,
+        ArrowUp: (index + last) % options.length, Home: 0, End: last }[event.key];
+      if (target !== undefined) {
+        event.preventDefault();
+        options[target].focus();
+      }
+    });
+    const dismissOutside = (event: Event) => {
+      if (!menu.hidden && !picker.contains(event.target as Node)) close();
+    };
+    document.addEventListener('pointerdown', dismissOutside);
+    document.addEventListener('focusin', dismissOutside);
+    picker.closest('[popover]')?.addEventListener('toggle', () => close());
+    matchMedia('(min-width: 50rem)').addEventListener('change', () => close());
+  }
+</script>
+
+<style>
+  kokoro-theme-select {
+    position: relative;
+    display: inline-block;
+    color: var(--sl-color-white);
+    font-size: .9rem;
+    --tint: color-mix(in srgb, var(--sl-color-text-accent) 12%, transparent);
+    --edge: color-mix(in srgb, var(--sl-color-white) 14%, transparent);
+  }
+  button, .value:not([hidden]) {
+    display: flex;
+    align-items: center;
+    gap: .6rem;
+    white-space: nowrap;
+  }
+  button {
+    font: inherit;
+    color: inherit;
+    background: transparent;
+    cursor: pointer;
+    border: none;
+    padding: .55rem .75rem;
+    border-radius: .55rem;
+  }
+  .trigger {
+    border: 1px solid var(--edge);
+    background: var(--sl-color-bg);
+    min-height: 2.35rem;
+    gap: .85rem;
+    padding-block: .35rem;
+    border-radius: .75rem;
+  }
+  .trigger:hover, .trigger[aria-expanded=true] {
+    color: var(--sl-color-text-accent);
+    background: var(--tint);
+    border-color: color-mix(in srgb, currentColor 55%, transparent);
+  }
+  .trigger:focus-visible { outline: 2px solid var(--sl-color-text-accent); outline-offset: 3px; }
+  .trigger[aria-expanded=true] :global(.caret) { transform: rotate(180deg); }
+  .choices {
+    position: absolute;
+    z-index: 2;
+    inset-inline-end: 0;
+    top: calc(100% + .6rem);
+    width: max-content;
+    min-width: 10rem;
+    padding: .35rem;
+    border-radius: 1rem;
+    border: 1px solid var(--edge);
+    background: var(--sl-color-bg-nav);
+    box-shadow: 0 12px 32px #080e2426, 0 2px 6px #080e2410;
+    transform-origin: top right;
+  }
+  .choices button { width: 100%; min-height: 2.6rem; gap: .75rem; }
+  .choices button + button { margin-top: .15rem; }
+  .choices :global(.check) { margin-inline-start: auto; visibility: hidden; }
+  .choices [aria-checked=true] :global(.check) { visibility: visible; }
+  .choices [aria-checked=true] { background: var(--tint); color: var(--sl-color-text-accent); font-weight: 600; }
+  .choices button:hover { background: color-mix(in srgb, var(--sl-color-white) 8%, transparent); }
+  .choices button:focus-visible { outline: 2px solid var(--sl-color-text-accent); outline-offset: -2px; }
+  :global(.mobile-preferences) .choices { top: auto; bottom: calc(100% + .5rem); transform-origin: bottom right; }
+  @media (max-width: 49.999rem) {
+    /* The splash page has no sidebar to host the mobile preferences. */
+    :global(html:not([data-has-sidebar]) .header .right-group) {
+      display: flex;
+      align-items: center;
+    }
+    :global(html:not([data-has-sidebar]) .header .social-icons),
+    :global(.right-group) .trigger :global(.caret) { display: none; }
+    :global(.right-group) .value > span {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+    }
+    .trigger { padding: .6rem; }
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .trigger, .trigger :global(.caret) { transition: transform .16s, border-color .16s, background-color .16s; }
+    .choices:not([hidden]) { animation: reveal .14s ease-out; }
+    @keyframes reveal { from { opacity: 0; transform: scale(.96); } }
+  }
+</style>
