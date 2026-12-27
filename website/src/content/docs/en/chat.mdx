@@ -1,0 +1,36 @@
+---
+title: Chat, translation and proactive messages
+description: Manage conversations, understand the difference between reply language, voice, and memory.
+---
+
+import Walkthrough from "../../../components/Walkthrough.astro";
+
+## Start a conversation
+
+First check the character name in the top right corner to confirm who you're chatting with. Write your message in the input box on the left and click send. If you want the character to look at a picture, click the image button to select a file, and send after the attachment is ready. The selected model needs to support viewing images, see [Vision and Drawing](../vision/).
+
+Click the history button at the top of the chat box to reopen an old conversation with this character. If you want to change the topic, prefer to start a new conversation, the original chat is still searchable.
+
+## What if you sent something wrong
+
+- If you want to change the question, find the edit operation for that message. Before modifying an early message, pay attention to the interface's prompt about subsequent record processing.
+- If the reply is interrupted, first check the connection, then use the retry next to the failed message. Clicking send multiple times can generate multiple questions.
+- If you just think the answer is too short, you can continue asking “Can you elaborate on the second point?”. If you want another answer, select regenerate.
+
+## Let the character speak in Japanese with Chinese translation
+
+<Walkthrough shot="persona" alt="Reply language and translation language" steps={[[23, 58, "Select the language the character speaks at the top, for example Japanese."], [23, 79, "Select the language you want to read at the bottom, for example Chinese."], [48, 18, "If you want the character to speak actively when idle, turn on this option."]]} />
+
+Open **Settings → Character Profile**, select the character you want to modify.
+
+1. Set “Reply Language”to Japanese, decide the main language the character uses.
+2. Set “User Language”to Chinese, save and send a new message.
+3. Click the translation button below to expand or collapse the translation. If both are selected as Simplified Chinese, same-language translations will be skipped.
+
+The translation quality depends on the model. Translation may additionally call services and consume credits. When the voice sounds like it's reading another language, check if the [voice](../speech/) is suitable for the original text.
+
+## Why didn't the character speak even though I didn't send a message
+
+“Character Profile → Idle Auto-Talk”allows the character to speak actively when idle. Topics will reference the character's profile, time, and existing experiences. If there is continuous no response or a goodnight, the auto-talk during this run may pause until you speak again.
+
+If you want to focus on work or control cloud consumption, you can turn off this switch. The character's idle actions will still play. Timed reminders like drinking water are controlled by [their respective modules](../companions/).

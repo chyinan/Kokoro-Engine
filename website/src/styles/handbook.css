@@ -79,3 +79,13 @@
 }
 
 .jump a { color: var(--sl-color-text-accent); }
+
+/* Long translations must not cross into the character illustration. */
+html:not(:lang(zh)) .cover h1 { font-size: clamp(2rem, 4.2vw, 3.7rem); overflow-wrap: anywhere; line-height: 1.2; }
+html:lang(ru) .cover h1 { font-size: clamp(1.65rem, 3.8vw, 3.1rem); }
+.directory a { overflow-wrap: anywhere; }
+html:not(:lang(zh)) .directory section div { align-items: start; flex-direction: column; }
+@media (width < 50rem) {
+  html:not([data-has-sidebar]) .header { gap: .5rem; }
+  html:not([data-has-sidebar]) .site-title { font-size: 1.24rem; gap: .45rem; }
+}

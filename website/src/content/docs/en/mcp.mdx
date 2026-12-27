@@ -1,0 +1,30 @@
+---
+title: MCP and Tool Permissions
+description: Understand built-in tools, external servers, tool switches, and maximum call rounds.
+---
+
+import Walkthrough from "../../../components/Walkthrough.astro";
+
+Open **Settings → Tools and Extensions → MCP**. The server is responsible for providing tools, and the tool switch determines which capabilities can be delegated to the character.
+
+## First, look at a built-in tool
+
+In the tool list, select “Built-in”, expand “Generate Image” details, and check its purpose, permissions, and risks. If you have already configured [Drawing Service](../vision/), turn on the corresponding switch, then go back to the chat page and request to generate an image.
+
+The tool switch will be saved separately. Make sure to check the saved status before leaving. Some operations will request confirmation; read the target and parameters before deciding.
+
+## Connect External Tools
+
+<Walkthrough shot="mcp" alt="Distinguish between server connections and tool permissions" steps={[[35, 14, "Switch from “Explore” to MCP."], [84, 24, "Add a server or refresh tools at the top."], [34, 58, "Filter and check specific tools at the bottom."], [39, 75, "Expand advanced settings to view call rounds."]]} />
+
+1. Obtain a trusted startup command or service address from the tool provider, and confirm that the required programs are installed.
+2. Click Add in the server area, enter the name, and input parameters according to the interface's supported transmission method. When commands and parameters are separated, please fill them in separately.
+3. Start the service, click Refresh. Check if the server is connected and if the number of tools is greater than zero.
+4. Filter external tools, and first enable a read-only tool. For example, if you have installed a time service, you can ask “Please use the time tool to check what time it is in Tokyo now”.
+5. In the conversation, expand the tool call record to verify the returned results. After the service connection is successful, the chat model still needs to support tool calls.
+
+## Tool Rounds and Risks
+
+The 'Maximum Tool Rounds' limits how many consecutive tool calls can be made in one response. The default value is retained on first use. If the model repeatedly calls the same tool, check the error results first and avoid directly increasing the limit.
+
+Only grant access to tools that are needed. Unknown local startup commands may read or write files, and remote tools may receive call parameters. Disabling a tool only affects that specific tool, while stopping the server will affect all tools it provides.

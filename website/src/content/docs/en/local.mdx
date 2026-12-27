@@ -1,0 +1,56 @@
+---
+title: Use Ollama or llama.cpp
+description: Complete the first conversation using a locally running model to avoid confusion with addresses, model names, and purposes.
+---
+
+import Walkthrough from "../../../components/Walkthrough.astro";
+
+## Try a conversation in Ollama
+
+1. Select your operating system from the [Ollama official website](https://ollama.com/download), download and run the installer. After completion, start Ollama.
+2. Windows users press **Win + R**, enter `powershell`, and press Enter. Mac users press **Command + Space**, search for “Terminal”, and open it. Linux users open the terminal.
+3. In the newly opened window, enter `ollama --version` and press Enter. Seeing the version number indicates the command is available. If it prompts that the command is not found, close the terminal first, then reopen it and try again.
+4. Select a chat model suitable for your computer's memory from the [model library](https://ollama.com/library). First, try with a small model. For example, enter the following command in the terminal, which will download the model file on the first run.
+
+```shell
+ollama run qwen3:1.7b
+```
+
+The first run will show text similar to the following. The progress will vary with network conditions, and you can type after seeing the input prompt.
+
+```text
+pulling manifest
+pulling … 100%
+success
+>>> Hello
+```
+
+When you see `>>>`, only input “Hello”, do not copy the prompt. Wait for the model to respond in its own words, then keep the service running. The first download may take a few minutes, depending on the network and model size.
+
+[Ollama command reference](https://docs.ollama.com/cli) · [Example models](https://ollama.com/library/qwen3:1.7b)
+
+## Connect Kokoro to Ollama
+
+On the first start, click **Connect local model**. If you have already entered the homepage, go to **Gear → Models and API → Add provider → Ollama**. On the settings page, the button to read the list is called “Get available models”.
+
+<Walkthrough shot="local" alt="Connect to the already started Ollama" narrow steps={[[65, 38, "Confirm that the service provider is “Ollama (Local)”."], [81, 56, "The local installation retains the address in the diagram, no need to fill in cloud keys."], [68, 65, "Click “Discover models”, select the full name of the model you just downloaded."], [15, 81, "After saving, continue to test the connection, and return to the homepage after it is successful."]]} />
+
+**Final Verification**：Click Save, return to Kokoro's chat box and ask “I want to learn how to make a dish, can you recommend a simple method?”. If you receive an answer related to the question, it means the connection is established.
+
+## Which model should I choose?
+
+For chatting, select a model that can engage in conversation. Models with the name containing `embed` are mainly used for retrieval and usually cannot chat directly. For visual tasks, choose a model with visual capabilities, such as `minicpm-v` pre-filled in the visual settings. These three purposes can be configured separately.
+
+On the same computer, the Ollama address in the chat page and the `http://localhost:11434/v1` in the visual page may differ. Keep the preset of each page first to avoid adding paths repeatedly.
+
+## Connect an existing llama.cpp server
+
+First, load the model and start the HTTP service on your own runner. Enter “Models and API” and select **llama.cpp**, enter the actual address and port the service is listening on, read the server status and select the model to load. If you only need to download GGUF files, you also need to start the inference service.
+
+## When connection fails
+
+- **Connection Refused**：Check if the background service is still running. The `localhost` on other computers or containers points to themselves.
+- **Empty List**：First confirm that the model has been downloaded completely, and the user who started the service can access the model.
+- **The first one is very slow**：The model may still be loading. First test it locally on the runner, then try with a smaller model.
+
+If the computer is already configured with Codex CLI, you can also read [Codex Runtime Experimental Access Guide](https://github.com/chyinan/Kokoro-Engine/blob/main/docs/codex-runtime.md).

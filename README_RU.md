@@ -18,7 +18,7 @@
 
 <p align="center">
   <a href="https://github.com/chyinan/Kokoro-Engine/releases"><strong>Скачать релиз</strong></a> ·
-  <a href="docs/quick-start.md">Настройка за 10 минут</a> ·
+  <a href="https://chyinan.github.io/Kokoro-Engine/ru/">Руководство</a> ·
   <a href="docs/troubleshooting.md">Решение проблем</a> ·
   <a href="docs/architecture.md">Архитектура</a> ·
   <a href="#-вклад-в-проект">Вклад</a>

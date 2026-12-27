@@ -1,0 +1,31 @@
+---
+title: Speech Recognition, Wake-up, and Interruption
+description: Use SenseVoice for offline speech recognition, gradually enabling automatic sending and continuous conversation.
+---
+
+import Walkthrough from "../../../components/Walkthrough.astro";
+
+## First Use of the Microphone
+
+<Walkthrough shot="stt" alt="Install Local Recognition Model" steps={[[88, 18, "Enable Voice Input"], [68, 34, "Select SenseVoice Local Offline Version"], [24, 47, "Click Download Recommended Model, wait until the status switches to Installed."], [88, 72, "When trying for the first time, turn off automatic sending first."]]} />
+
+1. Select the correct input device in the system, allow Kokoro to use the microphone.
+2. Open **Settings → Speech Recognition**, enable 'Voice Input'. Select **SenseVoice Local (Offline)**, download the recommended model.
+3. Wait until it shows 'Installed', select a common language or auto-detect. Turn off automatic sending first, save the settings.
+4. Back in the chat box, click the microphone and say 'We have a meeting at 3 PM today', after ending the recording, first proofread the transcribed text, then send it.
+
+The first download of the model requires a network. When selecting 'SenseVoice Local Server', you need to run the corresponding service separately. When using cloud-based Whisper, the recording will be sent to the configured recognition service.
+
+## If you want to speak continuously, first test the three options separately
+
+| Option | Function | Recommendation |
+| --- | --- | --- |
+| Auto Send | Send directly to chat after transcription | Turn off when there are many names and numbers |
+| Continuous Listening | Continuous receiving of multiple voice messages | Test the pause in a quiet environment first |
+| Voice Interruption | Interrupt the ongoing reply when speaking | Wearing headphones can reduce mis-triggering caused by speaker echo |
+
+Before using the wake word, first confirm that manual recording and transcription are normal, then follow the prompt in the wake word area to prepare the required model. Check the listening status before leaving the computer or during a meeting.
+
+## How to determine which step is wrong
+
+Microphone has no input, first check system permissions. If sound is recorded but no text is generated, check the recognition service and language. If there is text but no reply, check Auto Send and [Chat Model](../cloud/). If there is a reply but no sound is heard, check [Speech Synthesis](../speech/).

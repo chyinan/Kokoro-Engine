@@ -1,0 +1,33 @@
+---
+title: Screen sharing, camera and image generation
+description: Let the character understand images, set up a local vision model, and connect to a drawing service.
+---
+
+import Walkthrough from "../../../components/Walkthrough.astro";
+
+**Viewing images** requires a model that can understand images, **drawing images** requires a service that can generate images. First determine which task you want to perform, then open **Settings → Vision and Drawing**.
+
+## First test the screen capture
+
+1. Keep only one test image on the screen, for example, a photo with a red cup and two books. Close chat notifications and personal account pages.
+2. Enter “Vision”, open “Screen Vision”. The current chat model supports viewing images by selecting “Use current large model (multimodal)”. Otherwise, configure the vision service separately.
+3. Multi-screen users should first select the display and area. Save the configuration, click **Test Capture**. Confirm the description corresponds to the target image.
+4. After confirming there are no errors, consider automatic observation. Increasing the capture interval can reduce requests. If you only want to bring in the latest description, set “LLM Screen Context History” to “Only Latest”.
+
+:::caution[The image will also enter the request]
+When using a cloud model, the selected service may receive screenshots. The camera is another input, please confirm the device and image range before use. Close any unnecessary automatic observation and camera after use.
+:::
+
+## Install the vision model on this machine
+
+<Walkthrough shot="vision" alt="Entry point for installing the Ollama vision model" steps={[[88, 25, "After opening screen vision, the service settings will be displayed."], [73, 38, "Select the service as Ollama, and verify the local address below."], [69, 59, "Verify the vision model name."], [24, 73, "If the model is missing, click here to install and wait for the download to complete."]]} />
+
+First start the service according to the [Ollama Tutorial](../local/). On the vision page, select “Ollama (Local)” and keep the preset address. `minicpm-v` is the default recommended name. The appearance of “Not Installed” next to the name indicates that the corresponding file is not present on this machine.
+
+Starting from 0.5.1, you can click the install button, wait for the download and verification. The percentage shows the progress of the **current download layer**, and the count may restart when switching to the next layer. Wait until the list refreshes and the uninstall prompt disappears before testing. Remote addresses should be managed on the device running Ollama.
+
+## Text to Image Generation
+
+Switch to “Drawing”, and enable the planned service. Taking the local Stable Diffusion as an example, first start the service that provides a compatible API, confirm the address and port. The default address is `http://127.0.0.1:7860`, and the custom port should be modified according to the actual situation.
+
+Test the connection and select available models. After saving, check if the built-in image generation tool on the [MCP page](../mcp/) allows calling. Use “Please generate an image of green plants by the window” to test. If the character only replies with a description, first confirm that the chat model supports tool calls, then check if there is a corresponding tool record in the conversation.

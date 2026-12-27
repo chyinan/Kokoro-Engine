@@ -1,0 +1,80 @@
+{
+  "root": {
+    "title": "使用手册",
+    "intro": "从第一声「你好」开始，给桌面上的伙伴选一副声音，留住一段回忆。",
+    "start": "快速开始",
+    "download": "下载社区版",
+    "popular": "常用教程",
+    "cloud": "接入 DeepSeek",
+    "local": "用 Ollama 本地聊天",
+    "speech": "让角色开口说话",
+    "help": "解决连接问题",
+    "browse": "浏览手册",
+    "zoom": "点击图片放大"
+  },
+  "zh-tw": {
+    "title": "使用手冊",
+    "intro": "從第一聲「你好」開始，為桌面上的夥伴挑選聲音，一起留下回憶。",
+    "start": "快速開始",
+    "download": "下載社群版",
+    "popular": "熱門教學",
+    "cloud": "連接 DeepSeek",
+    "local": "用 Ollama 在本機聊天",
+    "speech": "讓角色開口說話",
+    "help": "排除連線問題",
+    "browse": "瀏覽手冊",
+    "zoom": "點選圖片放大"
+  },
+  "en": {
+    "title": "User guide",
+    "intro": "Say hello, choose a voice and build shared memories with your desktop companion.",
+    "start": "Get started",
+    "download": "Download Community Edition",
+    "popular": "Popular guides",
+    "cloud": "Connect DeepSeek",
+    "local": "Chat locally with Ollama",
+    "speech": "Give your character a voice",
+    "help": "Fix connection issues",
+    "browse": "Browse the guide",
+    "zoom": "Click to enlarge"
+  },
+  "ja": {
+    "title": "使い方ガイド",
+    "intro": "まずは「こんにちは」から。デスクトップの相棒にぴったりの声を選んで、思い出を重ねましょう。",
+    "start": "はじめに",
+    "download": "コミュニティ版を入手",
+    "popular": "よく読まれている記事",
+    "cloud": "DeepSeek に接続",
+    "local": "Ollama でローカルチャット",
+    "speech": "声を設定する",
+    "help": "接続のトラブル",
+    "browse": "目次",
+    "zoom": "画像を拡大"
+  },
+  "ko": {
+    "title": "사용 설명서",
+    "intro": "첫인사를 나누고 데스크톱 친구에게 어울리는 목소리를 골라 보세요. 함께한 순간을 추억으로 남길 수 있어요.",
+    "start": "시작하기",
+    "download": "커뮤니티 버전 다운로드",
+    "popular": "인기 가이드",
+    "cloud": "DeepSeek 연결",
+    "local": "Ollama로 로컬 채팅",
+    "speech": "캐릭터 음성 설정",
+    "help": "연결 문제 해결",
+    "browse": "목차",
+    "zoom": "이미지 확대"
+  },
+  "ru": {
+    "title": "Руководство",
+    "intro": "Поздоровайтесь с персонажем, выберите для него голос и начните собирать общие воспоминания.",
+    "start": "С чего начать",
+    "download": "Скачать версию для сообщества",
+    "popular": "Популярные темы",
+    "cloud": "Подключение DeepSeek",
+    "local": "Локальный чат с Ollama",
+    "speech": "Голос персонажа",
+    "help": "Проблемы с подключением",
+    "browse": "Содержание",
+    "zoom": "Увеличить изображение"
+  }
+}

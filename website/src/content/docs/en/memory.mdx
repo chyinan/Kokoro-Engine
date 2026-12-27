@@ -1,0 +1,37 @@
+---
+title: Memory, Dreams, and Anniversaries
+description: View how characters remember experiences, correct erroneous memories, and record important dates.
+---
+
+import Walkthrough from "../../../components/Walkthrough.astro";
+
+In long conversations, characters may occasionally forget what they said earlier. The chat window can scroll back to a message, indicating that it is stored in history. The model can only read a limited amount of text per round, and long-term memory helps it retrieve relevant clues.
+
+## Find and correct a memory
+
+<Walkthrough shot="memory" alt="Select a character and switch to memory view" steps={[[88, 23, "Confirm that the memory system is enabled."], [51, 33, "Verify the character to avoid modifying another character's records."], [65, 39, "To view special days, click 'Anniversaries'."], [90, 46, "On the list page, you can search for a specific memory."]]} />
+
+Enter **Settings → Memory Management**, and first select the correct character at the top.
+
+| What to do | Open where |
+| --- | --- |
+| Find a preference that is written incorrectly | Search for keywords in 'List' to edit or delete the corresponding entry |
+| Recall what was discussed on a certain day | Open 'Timeline' to search by date |
+| See which topics often appear together | Open “Graph”, select keywords to view associations |
+| Organize fragmented memories | Open “Dreams”, check the organized results and pending proposals |
+
+For example, if the character remembered as “I like coffee”, the actual meaning is “I only drink decaf coffee”. Search “coffee”, and write the specific restriction into the memory. Return to the new conversation, and use “What should I have for dinner tonight?” to check the effect. The original messages in old conversations may still affect the response.
+
+## Add a birthday
+
+First check existing records in “Birthdays”. Perform a check on old memories to verify the extracted dates and events. If only mentioned “next month's birthday” such vague information, manually fill in the name and accurate date is more reliable.
+
+Use the number of days in the list to check if the year, month, and day are correct. The character can mention this event when approaching the date. For precise reminders, please use [Smart Reminder](../companions/).
+
+## Organize and Pause
+
+“Dreams → Immediately Organize” will start an organization. After setting a daily organization time, apply to keep running and enter idle state. If encountering expired proposals, refresh the list, and use the latest original memory as the basis.
+
+After closing “Enable Memory System”, existing memories can still be viewed, and the character will pause reading, writing, and organizing. After re-enabling, it will start recording from new conversations.
+
+Semantic memory model is an optional download. You can skip it initially when connecting to the chat service, and it can continue chatting even if the download fails. It helps find similar content, but cannot replace [Chat Model](../local/).

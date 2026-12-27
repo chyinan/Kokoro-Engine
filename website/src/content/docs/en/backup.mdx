@@ -1,0 +1,30 @@
+---
+title: Backup, Restore, and Migration
+description: Export .kokoro files, verify role mappings, and restore models and services on a new computer.
+---
+
+import Walkthrough from "../../../components/Walkthrough.astro";
+
+## Make the first backup now
+
+<Walkthrough shot="backup" alt="Two different entry points for manual export and restore" steps={[[73, 54, "Check this box if you want to take away the installed role resources."], [78, 54, "Click “Export Backup File”, and select the save location."], [78, 78, "After switching devices, select the file you just saved here to enter the restore preview."]]} />
+
+Open **Settings → Backup and Restore → Manual Export**. Check “Include Installed Role Resources” if you need to migrate role resources. Select a directory you can find, save the `.kokoro` file, and wait for the interface to display the export result.
+
+Confirm the file size and time in the system file manager, and save another copy to another disk. **Backups do not include service provider credentials**, so please keep the keys separately. Also, save the original files of custom VRM and Live2D models separately.
+
+## Restore on a new computer
+
+1. Install Kokoro. If there are existing chats on the new computer, export them into another backup first.
+2. Select the import file, carefully read the **Restore Preview**, and select the data and configurations you want to restore. This step is only for preview.
+3. Check “Role Ownership”. Confirm one by one which memory and conversation in the backup should belong to. If the name is the same but it might be different roles, keep them as independent roles for now if unsure.
+4. After confirmation, wait for completion and reload according to the prompt. Pick a familiar old conversation and a memory to check if they are complete.
+5. Reconfigure service provider credentials and import the original custom models. If the model is missing, it may first display the built-in avatar. Check the archive first and try re-importing if necessary.
+
+## Automatic Backup
+
+Enable automatic backup, select the directory, interval, and number of days to retain, and click “Only Save Backup Plan”. Then click “Backup Now”, and check the save path displayed in the result. Automatic cleanup only targets expired automatic backups in this directory. Regularly copy important archives to another device.
+
+## What to do if recovery fails
+
+Check disk space and directory write permissions. If the number of previews is abnormal, cancel the import and first confirm the selected files, dates, and role mappings. If duplicate role errors are seen after an upgrade, restart first and then try again, keeping the original data directory.

@@ -1,0 +1,53 @@
+---
+title: Installation and First Conversation
+description: Download the community edition installer for your platform to experience the offline demo and connect to the first model.
+---
+
+import Walkthrough from "../../../components/Walkthrough.astro";
+
+The first time you open Kokoro, spend two minutes to complete a trial chat. If you just want to experience the character's expressions and movements, you can skip the model configuration first.
+
+## Download Installer
+
+Below is the **0.5.1 Community Edition** official installer. Just download one file that matches your computer. To find other versions, open [Latest Release Page](https://github.com/chyinan/Kokoro-Engine/releases/latest), and look for the same file suffix in the **Assets** section at the bottom of the page. Skip the source code package named Source code.
+
+| Your Computer | Click to Download |
+| --- | --- |
+| Windows 64-bit | [Windows Installer · .exe](https://github.com/chyinan/Kokoro-Engine/releases/download/v0.5.1/Kokoro.Engine_0.5.1_x64-setup-windows.exe) |
+| Mac, Apple Chip | [Apple Silicon · .dmg](https://github.com/chyinan/Kokoro-Engine/releases/download/v0.5.1/Kokoro.Engine_0.5.1_aarch64-macos-apple-silicon.dmg) |
+| Mac, Intel Processor | [Intel · .dmg](https://github.com/chyinan/Kokoro-Engine/releases/download/v0.5.1/Kokoro.Engine_0.5.1_x64-macos-intel.dmg) |
+| Debian, Ubuntu 64-bit | [Linux · .deb](https://github.com/chyinan/Kokoro-Engine/releases/download/v0.5.1/Kokoro.Engine_0.5.1_amd64-linux.deb) |
+| Fedora and other RPM distributions | [Linux · .rpm](https://github.com/chyinan/Kokoro-Engine/releases/download/v0.5.1/Kokoro.Engine-0.5.1-1.x86_64-linux.rpm) |
+
+### Downloaded, where to click next?
+
+- **Windows**：Press Ctrl + J in the browser to open the download list. Find the installer with the file name ending in `setup-windows.exe`, open it, and complete the installation according to the wizard. Then, search for “Kokoro Engine”using the Windows key to start it.
+- **Mac**：Click the Apple menu at the top-left of the screen → About This Mac. Select Apple Silicon if the chip name is Apple M series, and Intel if the processor is Intel. Double-click the downloaded DMG, drag the application to “Applications”, and open it from there.
+- **Linux**：Open the “Downloads”folder, use the system software installer to open the corresponding DEB or RPM, confirm the installation, and then search for Kokoro Engine in the application list.
+
+**Success Indicator**: After reading the license and starting for the first time, you will see the welcome card shown in the figure below. If you directly enter the chat homepage, it means you can continue setting up from the gear icon in the top right corner, and there is no need to reinstall.
+
+## Say hello to Kokoro first
+
+<Walkthrough shot="welcome" alt="First-time startup options" narrow steps={[[82, 46, "If you just want to see how the characters respond, click 'Quick demo'."], [82, 61, "If Ollama is already installed, select 'Connect Local Model'."], [82, 76, "If you have a key for services like DeepSeek, select 'Use Cloud Service'."], [18, 89, "If you want to learn about the settings page, click 'Settings Tour', and you don't need to fill in the key first."]]} />
+
+1. Select the language on the top right of the welcome card.
+2. Select **Quick demo → Hello → Where can I find you later?** to try a scripted conversation offline.
+3. When you want to learn about features, click **Settings Tour**. Try 'Next Step', or you can directly click the sidebar. In the future, you can revisit it by clicking the question mark next to the settings title.
+4. Click **Set Up Later** to enter the homepage. On the left is the chat box, and in the top right corner, you can switch characters and open settings.
+
+[![Kokoro Main Interface and Chat Area](/Kokoro-Engine/media/Homepage.png)](/Kokoro-Engine/media/Homepage.png)
+
+## Start a real conversation
+
+- **If you have a service provider's API key** select [Use Cloud Service](../cloud/), fill in the API key and model name. The cloud service fees are charged by the service provider.
+- **If you want to run the model on your computer** select [Connect Local Model](../local/), start Ollama first and prepare a chat model.
+- **For now, don't want to connect** try [Desktop Pet](../desktop/) or go to [Online Market](../market/) to install Focus timer. Downloading requires internet, but the timing itself does not depend on the chat model.
+
+After the connection test is passed, send a message that is not in the demo, such as 'Today I want to change the decoration of my desk, do you have any suggestions?' If you receive a relevant reply, the first round of real conversation is completed. The semantic memory model can be downloaded later.
+
+<Walkthrough shot="chat" alt="Final step after connection" narrow steps={[[6, 62, "Write a question in 'Say Hello', then click the 'Send' on the right."], [12, 86, "You should first visit the homepage, click 'Skip, Enter Homepage'. You can chat anytime later."]]} />
+
+## Community Edition and Steam Edition
+
+This manual is mainly based on the GitHub Community Edition. The Steam Edition is an independent distribution channel, and the features are based on the actual provided version. The Community Edition can import custom Live2D and run script modules. The Steam build restricts Live2D import, uses an independent module directory, and supports themes and layouts that comply with the restrictions. Both editions share character data. Back up before switching versions [backup](../backup/).

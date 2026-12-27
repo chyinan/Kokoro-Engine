@@ -1,0 +1,53 @@
+---
+title: Connect a cloud model
+description: Take DeepSeek as an example to set API key, interface address, and model name, and distinguish common access methods.
+---
+
+import Walkthrough from "../../../components/Walkthrough.astro";
+
+Cloud services are suitable for users who want to quickly experience and have limited computer VRAM. The service provider will receive the conversation and context needed to complete the request, and the fees and quotas are determined by the corresponding account. If you want to process on this machine, please see [Local Model](../local/).
+
+## Prepare API Key
+
+Open the [DeepSeek official access guide](https://api-docs.deepseek.com/), and click the link to apply for an API key. Log in to the open platform and enter the API Keys management, create a key, and fill the name as Kokoro. Copy the generated content to a password manager. First confirm the available balance and billing method, then start testing.
+
+If you usually only use the web version of chat, you still need to obtain an API key separately on the open platform. If you cannot create one, first complete the account steps required by the platform. You can also switch to the [local route](../local/).
+
+## Get your first reply from DeepSeek
+
+<Walkthrough shot="cloud" alt="First-time setup for DeepSeek configuration" narrow steps={[[66, 30, "Choose OpenAI Compatible as the provider type."], [66, 40, "Select DeepSeek to fill in its address automatically."], [87, 62, "Paste the key you copied from DeepSeek here. The screenshot is left blank for confidentiality."], [68, 69, "Click “Discover Models”, and select a chat model from the list below."], [16, 86, "Click “Save Service Provider”, and enter the connection check."]]} />
+
+On the first startup, click **Use Cloud Service** to see the picture above. If there are no available models in the list, manually input the model ID provided by the open platform. Confirm that you have selected a chat model.
+
+:::caution[The key is only filled in the service provider settings]
+The role setting, chat messages, screenshots, and problem feedback should not contain the key. Before switching to a third-party interface, first verify the domain name, and use the key provided by the service.
+:::
+
+## Test Connection
+
+<Walkthrough shot="test" alt="Connection Test After Saving the Service Provider" narrow steps={[[58, 74, "Click Test Connection and wait for the result."], [31, 74, "If it fails, click Edit Service Provider and check each item step by step: address, key, and model name."]]} />
+
+The interface entering 'Send the First Message' indicates that the test has passed. The model name in the screenshot is just an example; select one from the list returned by 'Discover Models'.
+
+## Already on the home screen?
+
+From the home page, open **Settings → Models & API → Add Service Provider → Quick Access** from the top right corner, and choose DeepSeek or another service provider. The settings page below is slightly different from the initial wizard.
+
+<Walkthrough shot="api" alt="After skipping the guide, modify the service provider from Settings" steps={[[24, 38, "Click 'Add Service Provider' and select the preset in the Quick Access area."], [58, 59, "Enter the API key on the right, note that the service provider ID on the left is just a configuration name."], [84, 78, "After obtaining available models, select one. Scroll down to test the connection."], [82, 95, "Save all drafts and return to the home page to send the first message."]]} />
+
+## How to choose a preset
+
+| Existing Services | Notes when connecting |
+| --- | --- |
+| OpenAI | Select OpenAI-compatible or Responses based on the interface. Verify which models your account can access. |
+| Anthropic | Select the corresponding Anthropic interface and retain its authentication method. |
+| Gemini, OpenRouter | Use the same named preset and fill in the model ID according to the platform |
+| xAI, Groq | Select xAI when using Grok. Groq has its own address and key |
+| Qwen, Kimi, SiliconFlow | Domestic and international presets correspond to different servers. Choose the one that matches your key |
+| Volcengine Ark, Zhipu GLM | Use the model or inference access point identifier provided by the platform |
+
+## Control usage
+
+Chat history, translation, memory organization, proactive conversation and some companion modules may generate additional requests. Disable temporarily unused automatic functions first, and observe the service provider's usage records. The longer the context, the more historical content may be sent each time.
+
+Discovering a model successfully only means it can read the list. If sending messages still fails, check according to [401, 429 and timeout troubleshooting](../troubleshooting/).

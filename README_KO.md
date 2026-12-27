@@ -18,7 +18,7 @@
 
 <p align="center">
   <a href="https://github.com/chyinan/Kokoro-Engine/releases"><strong>릴리스 다운로드</strong></a> ·
-  <a href="docs/quick-start.md">10분 설정</a> ·
+  <a href="https://chyinan.github.io/Kokoro-Engine/ko/">사용 설명서</a> ·
   <a href="docs/troubleshooting.md">문제 해결</a> ·
   <a href="docs/architecture.md">아키텍처</a> ·
   <a href="#-기여하기">기여하기</a>

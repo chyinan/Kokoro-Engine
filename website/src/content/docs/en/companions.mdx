@@ -1,0 +1,38 @@
+---
+title: Official Mod Usage Guide
+description: Understand the twelve official extensions by use case and identify which features require a model or network.
+---
+
+import Walkthrough from "../../../components/Walkthrough.astro";
+
+Enable the mod by following the [Market Installation Steps](../market/). Most tools can be accessed from “Installed Mods → Open”. First, confirm that the character you want to use together is displayed in the top right corner of the main interface.
+
+## Focus and Planning
+
+<Walkthrough shot="mods" alt="Switch from the market to installed mods" steps={[[45, 32, "Switch from the online market to “Installed Mods” to view the tools that can be opened."], [37, 41, "If you haven't installed it yet, first select “Mods” in the market, then search by name."]]} />
+
+| Mods | First Time Usage |
+| --- | --- |
+| Focus timer | Select 10, 25, or 50 minutes and click play. After pausing, you can continue, and skipping will take you to the next segment |
+| To-do list | Enter “Organize meeting materials for tomorrow” and click add. Check off each completed item on the left, and observe the progress bar |
+| Smart reminders | Enter “Pick up the package in 20 minutes” or “Meeting at 9:00 tomorrow” in the mod panel. You can also directly select a future date and time |
+| Water breaks | Set the interval, click “Drank a cup” after drinking, and check the number of times today |
+
+:::note[Scope of Effect]
+The intelligent reminders in 0.5.1 require adding them in the mod. Saying "Remind me to drink water every day" in regular chat won't automatically create a recurring task. The app checks for expiring tasks for the current character while running, and checks again after returning. For important tasks, please also use the system alarm.
+:::
+
+## Companionship and Interaction
+
+- **Shared journal**：Chat with the character a few sentences first, then click "Generate and Save." When generating, the character's settings and the most recent up to 12 dialogues will be sent to the current model.
+- **A letter from your companion**：Select an existing memory, then generate a letter. If the list is empty, check [Memory System](../memory/) first.
+- **Listen together**：Start playing in a player that supports system media information. After seeing the song title and artist, you can let the character comment on it. What is sent is the song information, and the model cannot hear the audio itself.
+- **Morning & night**：Set two time periods according to local time, and keep the app running.
+- **Daily fortune**：Click "Draw Today's Fortune," and the same character can view the result on the same day.
+- **Time capsule**：Write a piece of text and select a future opening time. It shows a sealed state before the expiration date.
+
+Diary, letters, and music reviews can use auto-generation. First manually generate once to confirm the content and model cost, then enable the auto-generation option.
+
+## Practical Tools
+
+**Weather**：Input a city and click to query. The city name and coordinates will be used for Open-Meteo queries. **System monitor** reads the device's running status. The availability of music and system information depends on the operating system and player.

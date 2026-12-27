@@ -17,7 +17,7 @@
 </p>
 <p align="center">
   <a href="https://github.com/chyinan/Kokoro-Engine/releases"><strong>下載安裝</strong></a> ·
-  <a href="docs/quick-start.md">10 分鐘快速開始</a> ·
+  <a href="https://chyinan.github.io/Kokoro-Engine/zh-tw/">圖文使用手冊</a> ·
   <a href="docs/troubleshooting.md">故障排查</a> ·
   <a href="docs/architecture.md">架構</a> ·
   <a href="#-參與貢獻">貢獻</a>

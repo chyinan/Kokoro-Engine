@@ -1,0 +1,35 @@
+---
+title: Character Profile and Character Card
+description: Create and import characters, distinguishing between user profiles, character settings, and appearance.
+---
+
+import Walkthrough from "../../../components/Walkthrough.astro";
+
+**Character Profile** determines who is speaking, **Character Image** determines who is displayed on the screen. When changing a character's model, you can retain the original chat history.
+
+## Create your own character
+
+<Walkthrough shot="persona" alt="Purpose of the left and right columns in the Character Profile" steps={[[23, 25, "The left side is your profile, writing how you want the other person to know you."], [81, 18, "The right side is for creating a new character or importing a character card. First, check the selected character."], [57, 68, "Fill in how this character usually refers to you."], [57, 79, "Write the character's personality and speaking habits in the 'Personality' section."]]} />
+
+1. Open **Settings → Character Profile**, create a new character in the character list, fill in the name and title.
+2. First, describe the identity, speaking style, and interaction habits in the 'Personality' section. You can start with the following three sentences.
+3. Select the reply language, save all drafts. Return to the home page and confirm the current character using the role selector in the top right corner.
+4. Create a new conversation and ask 'What would you like to do today?' If the response is too long, first adjust the speaking style in the 'Personality' section.
+
+> You are Shizuka, a traveler who likes to record city sounds. You are used to answering with a few sentences, occasionally using environmental sounds as metaphors. When the other person gets tired, first listen to what happened today, then ask if you need advice.
+
+'User Profile' writes the personal information you want the other person to know. 'User Title' determines how this character calls you, for example, filling in a nickname, or using `{{user}}` to reference the name in the user profile.
+
+## Import SillyTavern Character Card
+
+Find the import entry in the character selector, select a character JSON or a PNG containing character card data. Regular avatar PNGs should be set using 'Select PNG' when editing the character. After importing, first check the personality and opening remarks, then choose a model for it [Select Model](../avatars/).
+
+If the list already has characters after importing but switching fails, first select the existing entry again. Continuous imports may create multiple independent characters.
+
+## Differences between copy, remove, and delete
+
+- **Copy Character** is suitable for testing another personality. The replica has an independent identity.
+- **Remove Character Package from Market** clears installed resources. Existing character instances and chat history will be retained.
+- **Delete Character Instance** will delete the character's session, messages, and memories. Please first [export backup](../backup/), then confirm the character in the confirmation box.
+
+Same-named characters also have their own data. When two are named Kokoro, it is recommended to distinguish them with different avatars or nicknames first.

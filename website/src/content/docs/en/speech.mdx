@@ -1,0 +1,33 @@
+---
+title: Text to speech and voices
+description: Select a voice for the character, test reading, configure GPT-SoVITS and Chinese lip-sync alignment.
+---
+
+import Walkthrough from "../../../components/Walkthrough.astro";
+
+Voice synthesis is responsible for reading out the character's replies. If you want to speak through a microphone, please see [Voice Recognition](../voice-input/).
+
+## First, let the character read a sentence
+
+<Walkthrough shot="tts" alt="Select a reading service and preview" steps={[[75, 40, "Select an enabled voice service."], [75, 51, "Select a voice. If there are no available voices as shown in the figure, switch the service provider or check the system voices."], [46, 67, "Click 'Test Voice' to confirm you can hear the sound."], [88, 19, "Finally, turn on automatic voice playback."]]} />
+
+1. Open **Settings → Voice Synthesis**, and confirm the configured character from the top right.
+2. Enable a service in 'Manage Service Providers'. If you want to try it first, you can choose the browser's built-in voice, and the voice depends on the local environment.
+3. Return to 'Current Settings', select the service provider. If it shows 'None', it means you haven't selected one yet. Search for voices by language or name, and set the speaking speed back to 1x.
+4. Click **Test Voice**. After hearing the sound, turn on 'Automatic Voice Playback', save the settings, and verify a new reply on the chat page.
+
+After switching service providers, you need to reselect the voice. For Japanese replies, it is recommended to select a Japanese voice. The stop button next to the test button only affects the current preview.
+
+## Use your own GPT-SoVITS service
+
+First, complete an independent synthesis on the GPT-SoVITS service side, and note down the service address, model file, and reference audio. Open the corresponding service provider's 'Edit', enter the address, select the model according to the current service's support method, and verify the reference audio, prompt text, and prompt language.
+
+The dialogue in the reference audio should be consistent with the prompt text. The prompt language should correspond to the reference audio, and the output language should correspond to the character's actual reply. Test with a short sentence, then switch to automatic reading. Only use voices and materials that you have the right to use.
+
+## Local and Remote Services
+
+Browser voice depends on the system environment. Online services like Edge TTS require network access. OpenAI Speech and OpenAI Realtime use different interfaces; check the supported range before using a third-party gateway. Services like Azure and ElevenLabs also require their own credentials.
+
+## There is sound but the mouth shape is out of sync
+
+VRM users can install the optional component “Chinese Lip Sync”, approximately 14.3 MB. After installation, test a new synthesized Mandarin short sentence; old playback records will not be re-analyzed. System reading, special audio formats, and multi-syllable characters may affect the result. See [Character Avatar and Lip Sync](../avatars/).

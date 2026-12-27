@@ -1,4 +1,7 @@
 ---
+import translations from '../home.json';
+const {locale} = Astro.locals.starlightRoute;
+const {zoom} = translations[locale as keyof typeof translations] ?? translations.root;
 interface Props {
   shot: string;
   alt: string;
@@ -6,15 +9,15 @@ interface Props {
   narrow?: boolean;
 }
 const {shot, alt, steps, narrow} = Astro.props;
-const url = import.meta.env.BASE_URL.replace(/\/$/, '') + '/screens/' + shot + '.png';
+const url = import.meta.env.BASE_URL.replace(/\/$/, '') + '/screens/' + (locale ? locale + '/' : '') + shot + '.png';
 ---
 <figure class:list={['walk', 'not-content', {narrow}]}>
-  <a href={url} target="_blank" rel="noopener" aria-label={alt+'，打开大图'}>
+  <a href={url} target="_blank" rel="noopener" aria-label={alt+' · '+zoom}>
     <img src={url} alt={alt} loading="lazy" />
     {steps.map(([x,y],i) => <b aria-hidden="true" style={{left:x+'%',top:y+'%'}}>{i+1}</b>)}
   </a>
   <figcaption>
-    <small>{alt} · 点击图片放大</small>
+    <small>{alt} · {zoom}</small>
     <ol>{steps.map(([,,text],i) => <li><b aria-hidden="true">{i+1}</b>{text}</li>)}</ol>
   </figcaption>
 </figure>
