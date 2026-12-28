@@ -33,6 +33,7 @@ The package root must contain `character.json` and a complete license notice.
 my-character/
 |-- character.json
 |-- LICENSE.md
+|-- model.vrm                         # optional, self-contained VRM 0.x/1.0
 |-- cues.json                         # optional
 |-- avatar.webp                       # optional
 |-- background.webp                   # optional
@@ -42,11 +43,41 @@ my-character/
 ```
 
 Supported character files are `character.json`, `cues.json`, license-named
-files, PNG/JPEG/WebP images, audio files, and the supported Live2D model,
+files, one optional root `model.vrm`, PNG/JPEG/WebP images, audio files, and the supported Live2D model,
 motion, physics, pose, expression, and user-data formats. Paths are relative
 to the package root, use `/`, and cannot contain `..`, a drive letter, a
 leading slash, or a symlink. JavaScript, HTML, CSS, shell scripts, native
 libraries, ZIP files, and arbitrary JSON files are rejected.
+
+## Include a 3D avatar
+
+Place a redistributable, self-contained VRM at exactly `model.vrm` in the
+character directory. State its source, creator, applicable license and required
+attribution in the root license. A download link or permission to use an avatar
+personally is not permission to redistribute the model.
+
+Run the normal registry builder. It hashes the file and writes its lowercase
+SHA-256 to `runtime.vrm_model` **in the ZIP**, leaving your source card alone.
+If you create a ZIP without that builder, supply the matching ID yourself;
+a path, external model URL, missing ID or mismatched ID is not valid for a
+bundled model. A card with no model file stays valid, including cards referencing
+an already-imported model by content ID. Set `engine_version` to exclude clients
+that predate bundled-VRM support; bump the package version when changing bytes.
+
+In the Content Library, install the package, then select the character. No
+separate model import is needed. Updating a package does not silently switch the
+active character: apply the available template update on the character instance.
+The normal merge preserves your edits and lets you resolve conflicting changes.
+Instances keep using the shared model library, so a duplicate file is deduplicated
+by content and removing a package does not delete a model an instance still uses.
+
+The model limit is 256 MiB. All other ZIP bytes including headers retain the
+64 MiB download budget, with 128 MiB uncompressed for the other files; the
+overall ZIP ceiling is 320 MiB. MOD limits and permissions do not change.
+The avatar is embedded in the ZIP, not fetched by its manifest. A package may be
+delivered by the existing registry or community HTTPS ZIP import. No Workshop
+subscription, creator web portal, private hosting, or extra credentials are needed
+by the importer. Do not assume a carrier permits the same maximum source-file size.
 
 ## Fill in `character.json`
 

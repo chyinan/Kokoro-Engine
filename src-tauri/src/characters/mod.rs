@@ -65,6 +65,12 @@ pub fn validate_package_content(
         if entry.is_directory {
             continue;
         }
+        if entry.path == Path::new(crate::vrm::MODEL_FILE) {
+            if !(1..=crate::vrm::MAX_MODEL_BYTES).contains(&entry.uncompressed_size) {
+                return Err(PackageContentError::UnsupportedContent("model.vrm must be 1 byte to 256 MiB".into()));
+            }
+            continue;
+        }
         total_size = total_size
             .checked_add(entry.uncompressed_size)
             .ok_or(PackageContentError::UncompressedSizeLimit)?;

@@ -267,7 +267,7 @@ impl OfficialRegistryPackageResolver {
         else {
             return Ok(None);
         };
-        let bytes = match crate::commands::registry::fetch_bytes(&entry.download_url).await {
+        let bytes = match crate::commands::registry::fetch_character_bytes(&entry.download_url).await {
             Ok(bytes) => bytes,
             Err(error) => {
                 tracing::warn!(
@@ -3579,15 +3579,22 @@ async fn import_backup(
         let local_resolver = LocalCatalogPackageResolver::new(catalog_root.clone());
         let official_resolver = OfficialRegistryPackageResolver::new(catalog_root);
         for (template_id, template_version) in references {
-            if local_resolver
-                .resolve_exact(&template_id, &template_version)
-                .map_err(KokoroError::Validation)?
-                .is_none()
-            {
-                let _ = official_resolver
-                    .hydrate_exact(&template_id, &template_version)
-                    .await
-                    .map_err(KokoroError::Validation)?;
+            let local = local_resolver.resolve_exact(&template_id, &template_version)
+                .map_err(KokoroError::Validation)?;
+            let resolved = match local {
+                Some(package) => Some(package),
+                None => official_resolver.hydrate_exact(&template_id, &template_version)
+                    .await.map_err(KokoroError::Validation)?,
+            };
+            if let Some(package) = resolved {
+                if package.package_dir.join(crate::vrm::MODEL_FILE).try_exists()? {
+                    let manifest = validate_catalog_package_directory(
+                        &package.package_dir, &crate::commands::registry::engine_version(),
+                    ).map_err(|error| KokoroError::Validation(error.to_string()))?;
+                    crate::characters::catalog::prepare_packaged_vrm(
+                        &package.package_dir, &manifest, Some(app_data),
+                    ).map_err(|error| KokoroError::Validation(error.to_string()))?;
+                }
             }
         }
         for row in &mut rows {

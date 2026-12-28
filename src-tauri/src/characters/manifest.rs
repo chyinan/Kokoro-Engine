@@ -270,7 +270,8 @@ pub fn is_supported_package_file(path: &Path) -> bool {
         .unwrap_or_default()
         .to_ascii_lowercase();
 
-    if normalized == "character.json"
+    if path == Path::new(crate::vrm::MODEL_FILE)
+        || normalized == "character.json"
         || file_name == "cues.json"
         || file_name == "license"
         || file_name.starts_with("license.")

@@ -35,6 +35,8 @@ pub enum CatalogError {
     MissingDeclaredAsset(String),
     #[error("declared asset must be a regular non-symlink file: {0}")]
     InvalidDeclaredAsset(String),
+    #[error("invalid packaged VRM: {0}")]
+    InvalidPackagedVrm(String),
     #[error("character archive contains duplicate path `{0}`")]
     DuplicateArchivePath(String),
     #[error("character archive contains a non-canonical path `{0}`")]
@@ -43,6 +45,7 @@ pub enum CatalogError {
 
 pub struct CharacterCatalog {
     root: PathBuf,
+    model_library_profile: Option<PathBuf>,
     engine_version: Version,
 }
 
@@ -102,6 +105,17 @@ impl CharacterCatalog {
     pub fn new(root: PathBuf, engine_version: Version) -> Self {
         Self {
             root,
+            model_library_profile: None,
+            engine_version,
+        }
+    }
+
+    /// Live installs register content in this profile's shared VRM library.
+    /// Restore staging can instead use `new` to validate without side effects.
+    pub fn for_profile(app_data: &Path, engine_version: Version) -> Self {
+        Self {
+            root: app_data.join("characters"),
+            model_library_profile: Some(app_data.to_owned()),
             engine_version,
         }
     }
@@ -271,7 +285,7 @@ impl CharacterCatalog {
         fs::create_dir_all(&staging)?;
         let extraction = (|| -> Result<(), CatalogError> {
             for index in 0..archive.len() {
-                let mut source = archive.by_index(index)?;
+                let source = archive.by_index(index)?;
                 let relative = normalized_archive_path(source.name(), source.is_dir())?;
                 let destination = staging.join(relative);
                 if source.is_dir() {
@@ -282,8 +296,9 @@ impl CharacterCatalog {
                     fs::create_dir_all(parent)?;
                 }
                 let mut output = fs::File::create(destination)?;
-                let copied = io::copy(&mut source, &mut output)?;
-                if copied != source.size() {
+                let declared = source.size();
+                let copied = io::copy(&mut source.take(declared.saturating_add(1)), &mut output)?;
+                if copied != declared {
                     return Err(CatalogError::Io(io::Error::new(
                         io::ErrorKind::InvalidData,
                         "archive entry size changed during extraction",
@@ -349,6 +364,10 @@ impl CharacterCatalog {
         }
         if let Some(parent) = target.parent() {
             create_directory_chain(parent)?;
+        }
+        if let Err(error) = prepare_packaged_vrm(&staging, &manifest, self.model_library_profile.as_deref()) {
+            remove_non_redirected_directory(&staging).ok();
+            return Err(error);
         }
         atomic_replace_directory(&staging, &target)?;
         Ok(CatalogEntry {
@@ -603,6 +622,28 @@ pub(crate) fn validate_package_directory(
     manifest.validate_for_engine(engine_version)?;
     validate_declared_assets(package_dir, &manifest)?;
     Ok(manifest)
+}
+
+/// Verify at install/restore, never on each catalog listing. Do not change a
+/// character's active model or user overrides while registering its assets.
+pub(crate) fn prepare_packaged_vrm(
+    directory: &Path,
+    manifest: &CharacterTemplateManifest,
+    profile: Option<&Path>,
+) -> Result<(), CatalogError> {
+    let file = directory.join(crate::vrm::MODEL_FILE);
+    if !file.try_exists()? {
+        return Ok(());
+    }
+    let id = manifest
+        .runtime.as_ref()
+        .and_then(|runtime| runtime.vrm_model.as_deref())
+        .ok_or_else(|| CatalogError::InvalidPackagedVrm("missing runtime.vrm_model content ID".into()))?;
+    match profile {
+        Some(profile) => crate::vrm::import_model_matching(profile, &file, Some(id)).map(|_| ()),
+        None => crate::vrm::verify_packaged_model(&file, id),
+    }
+    .map_err(|error| CatalogError::InvalidPackagedVrm(error.to_string()))
 }
 
 fn validate_declared_assets(

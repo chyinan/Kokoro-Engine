@@ -120,8 +120,8 @@ pub(super) async fn auto_start_pet_on_launch<F, Fut>(
 }
 
 fn install_characters(app: &tauri::App, app_data: &Path) {
-    let character_catalog = crate::characters::catalog::CharacterCatalog::new(
-        app_data.join("characters"),
+    let character_catalog = crate::characters::catalog::CharacterCatalog::for_profile(
+        app_data,
         semver::Version::parse(env!("CARGO_PKG_VERSION"))
             .expect("Cargo package version must be semantic"),
     );
