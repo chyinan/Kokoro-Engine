@@ -13,7 +13,7 @@ use crate::error::KokoroError;
 use crate::ipc::wire::Response;
 use crate::registry::client::{
     normalize_registry_index, verify_character_archive, verify_registry_entry_archive,
-    InstallTrust, RegistryClientError, MAX_ARCHIVE_BYTES,
+    InstallTrust, RegistryClientError, MAX_ARCHIVE_BYTES, MAX_CHARACTER_ARCHIVE_BYTES,
 };
 use crate::registry::manifest::{
     RegistryEntry, RegistryIndex, OFFICIAL_PACKAGE_BASE_URL, OFFICIAL_REGISTRY_IDENTITY,
@@ -24,7 +24,7 @@ use semver::Version;
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 use std::fs;
-use std::io::Cursor;
+use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 use tauri::{command, AppHandle, State};
 use uuid::Uuid;
@@ -55,8 +55,8 @@ pub(crate) fn engine_version() -> Version {
 }
 
 fn catalog_for_app() -> Result<CharacterCatalog, KokoroError> {
-    Ok(CharacterCatalog::new(
-        crate::utils::paths::try_app_data_dir()?.join("characters"),
+    Ok(CharacterCatalog::for_profile(
+        &crate::utils::paths::try_app_data_dir()?,
         engine_version(),
     ))
 }
@@ -113,6 +113,14 @@ fn registry_request_error(label: &str, error: reqwest::Error) -> KokoroError {
 }
 
 pub(crate) async fn fetch_bytes(url: &str) -> Result<Vec<u8>, KokoroError> {
+    fetch_limited_bytes(url, MAX_ARCHIVE_BYTES).await
+}
+
+pub(crate) async fn fetch_character_bytes(url: &str) -> Result<Vec<u8>, KokoroError> {
+    fetch_limited_bytes(url, MAX_CHARACTER_ARCHIVE_BYTES).await
+}
+
+async fn fetch_limited_bytes(url: &str, limit: u64) -> Result<Vec<u8>, KokoroError> {
     let parsed = reqwest::Url::parse(url)
         .map_err(|error| KokoroError::Validation(format!("invalid download URL: {error}")))?;
     if parsed.scheme() != "https" || parsed.username() != "" || parsed.password().is_some() {
@@ -120,21 +128,26 @@ pub(crate) async fn fetch_bytes(url: &str) -> Result<Vec<u8>, KokoroError> {
             "registry downloads must use HTTPS without credentials".to_string(),
         ));
     }
-    let response = registry_http_client(true)?
-        .get(parsed)
+    let request = registry_http_client(true)?.get(parsed);
+    let request = if limit == MAX_CHARACTER_ARCHIVE_BYTES {
+        request.timeout(std::time::Duration::from_secs(300))
+    } else {
+        request
+    };
+    let response = request
         .send()
         .await
         .map_err(|error| registry_request_error("registry download", error))?;
     require_success_status(response.status(), "registry download")?;
     if response
         .content_length()
-        .is_some_and(|size| size > MAX_ARCHIVE_BYTES)
+        .is_some_and(|size| size > limit)
     {
         return Err(KokoroError::Validation(format!(
-            "archive exceeds download size limit of {MAX_ARCHIVE_BYTES} bytes"
+            "archive exceeds download size limit of {limit} bytes"
         )));
     }
-    read_response_bytes(response, MAX_ARCHIVE_BYTES, "archive").await
+    read_response_bytes(response, limit, "archive").await
 }
 
 pub(crate) async fn fetch_index(source_url: &str) -> Result<RegistryIndex, KokoroError> {
@@ -223,9 +236,9 @@ pub(crate) fn persist_download_temp_at(
     bytes: &[u8],
     target: &Path,
 ) -> Result<PathBuf, KokoroError> {
-    if bytes.len() as u64 > MAX_ARCHIVE_BYTES {
+    if bytes.len() as u64 > MAX_CHARACTER_ARCHIVE_BYTES {
         return Err(KokoroError::Validation(format!(
-            "archive exceeds download size limit of {MAX_ARCHIVE_BYTES} bytes"
+            "archive exceeds download size limit of {MAX_CHARACTER_ARCHIVE_BYTES} bytes"
         )));
     }
     let mut file = fs::OpenOptions::new()
@@ -252,14 +265,14 @@ pub(crate) fn persist_download_temp_at(
     Ok(target.to_path_buf())
 }
 
-pub(crate) fn revalidate_staged_character_bytes(
-    original: &crate::registry::client::VerifiedCharacterPackage,
-    staged: &[u8],
+pub(crate) fn revalidate_staged_character_bytes<'a>(
+    original: &crate::registry::client::VerifiedCharacterPackage<'_>,
+    staged: &'a [u8],
     engine: &Version,
-) -> Result<crate::registry::client::VerifiedCharacterPackage, KokoroError> {
+) -> Result<crate::registry::client::VerifiedCharacterPackage<'a>, KokoroError> {
     let expected = (
         original.bytes.len() as u64,
-        crate::registry::client::sha256_hex(&original.bytes),
+        crate::registry::client::sha256_hex(original.bytes),
     );
     let revalidated =
         verify_character_archive(staged, Some(expected), engine).map_err(client_error)?;
@@ -374,10 +387,12 @@ pub async fn install_character_from_registry(
                 "character package '{character_id}@{version}' not found"
             ))
         })?;
-    let bytes = fetch_bytes(&entry.download_url).await?;
-    let verified =
-        verify_registry_entry_archive(&bytes, &entry, &engine_version()).map_err(client_error)?;
-    install_verified_package(verified, trust_for_registry_entry(&source_url, &entry))
+    let bytes = fetch_character_bytes(&entry.download_url).await?;
+    tokio::task::spawn_blocking(move || {
+        let _work = _install;
+        let verified = verify_registry_entry_archive(&bytes, &entry, &engine_version()).map_err(client_error)?;
+        install_verified_package(verified, trust_for_registry_entry(&source_url, &entry))
+    }).await.map_err(|error| KokoroError::Internal(error.to_string()))?
 }
 
 #[command]
@@ -387,24 +402,29 @@ pub async fn install_character_from_url(
     url: String,
 ) -> Result<InstalledCharacterPackage, KokoroError> {
     let _install = crate::ipc::admit_operation(&app, "registry", "character-url-install")?;
-    let bytes = fetch_bytes(&url).await?;
-    let verified =
-        verify_character_archive(&bytes, None, &engine_version()).map_err(client_error)?;
-    install_verified_package(verified, InstallTrust::Community)
+    let bytes = fetch_character_bytes(&url).await?;
+    tokio::task::spawn_blocking(move || {
+        let _work = _install;
+        let verified = verify_character_archive(&bytes, None, &engine_version()).map_err(client_error)?;
+        install_verified_package(verified, InstallTrust::Community)
+    }).await.map_err(|error| KokoroError::Internal(error.to_string()))?
 }
 
 fn install_verified_package(
-    verified: crate::registry::client::VerifiedCharacterPackage,
+    verified: crate::registry::client::VerifiedCharacterPackage<'_>,
     trust: InstallTrust,
 ) -> Result<InstalledCharacterPackage, KokoroError> {
     check_package_model_policy(&verified)?;
-    let temporary = persist_download_temp(&verified.bytes)?;
+    let temporary = persist_download_temp(verified.bytes)?;
     let result = (|| {
-        let bytes = fs::read(&temporary)
+        let mut bytes = Vec::with_capacity(verified.bytes.len());
+        fs::File::open(&temporary)?
+            .take(verified.bytes.len() as u64 + 1)
+            .read_to_end(&mut bytes)
             .map_err(|error| KokoroError::Io(format!("failed to read staged archive: {error}")))?;
-        let _revalidated = revalidate_staged_character_bytes(&verified, &bytes, &engine_version())?;
+        let revalidated = revalidate_staged_character_bytes(&verified, &bytes, &engine_version())?;
         let catalog = catalog_for_app()?;
-        let entry = catalog.install_zip(Cursor::new(bytes)).map_err(|error| {
+        let entry = catalog.install_zip(Cursor::new(revalidated.bytes)).map_err(|error| {
             KokoroError::Validation(format!("failed to install character package: {error}"))
         })?;
         Ok(installed_result(entry, trust))
@@ -416,13 +436,13 @@ fn install_verified_package(
 // This restriction belongs to new registry and URL installs. Restoring an old
 // backup still preserves its package data; activation controls its presentation.
 pub(super) fn check_package_model_policy(
-    verified: &crate::registry::client::VerifiedCharacterPackage,
+    verified: &crate::registry::client::VerifiedCharacterPackage<'_>,
 ) -> Result<(), KokoroError> {
     if crate::distribution::ALLOW_CUSTOM_LIVE2D {
         return Ok(());
     }
     let manifest = &verified.manifest;
-    let archive = zip::ZipArchive::new(Cursor::new(&verified.bytes))?;
+    let archive = zip::ZipArchive::new(Cursor::new(verified.bytes))?;
     if manifest
         .assets
         .as_ref()

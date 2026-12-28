@@ -10,9 +10,9 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-const MAX_MODEL_BYTES: u64 = 256 * 1024 * 1024;
+pub(crate) const MAX_MODEL_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_INFO_BYTES: u64 = 4096;
-const MODEL_FILE: &str = "model.vrm";
+pub(crate) const MODEL_FILE: &str = "model.vrm";
 const INFO_FILE: &str = "info.json";
 static LIBRARY_WRITE: Mutex<()> = Mutex::new(());
 
@@ -144,7 +144,30 @@ fn model_id(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
+/// Check packaged bytes with the same parser/limit as a manual import before
+/// the catalog publishes them. The content ID is never interpreted as a path.
+pub(crate) fn verify_packaged_model(path: &Path, expected: &str) -> KokoroResult<()> {
+    let bytes = read_bounded(path, MAX_MODEL_BYTES)?;
+    check_expected_model(&bytes, Some(expected))?;
+    format::inspect(&bytes)?;
+    Ok(())
+}
+
+fn check_expected_model(bytes: &[u8], expected: Option<&str>) -> KokoroResult<String> {
+    let id = model_id(bytes);
+    if expected.is_some_and(|expected| expected != id) {
+        return Err(invalid("model.vrm does not match runtime.vrm_model"));
+    }
+    Ok(id)
+}
+
 pub(crate) fn import_model(app_data: &Path, path: &Path) -> KokoroResult<VrmModelInfo> {
+    import_model_matching(app_data, path, None)
+}
+
+pub(crate) fn import_model_matching(
+    app_data: &Path, path: &Path, expected: Option<&str>,
+) -> KokoroResult<VrmModelInfo> {
     if !path
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("vrm"))
@@ -152,10 +175,11 @@ pub(crate) fn import_model(app_data: &Path, path: &Path) -> KokoroResult<VrmMode
         return Err(invalid("Select a .vrm file"));
     }
     let bytes = read_bounded(path, MAX_MODEL_BYTES)?;
+    let id = check_expected_model(&bytes, expected)?;
     if !cfg!(omit_default_vrm) && bytes == DEFAULT_MODEL {
         return Ok(default_model_info());
     }
-    if cfg!(omit_default_vrm) && model_id(&bytes) == DEFAULT_MODEL_ID {
+    if cfg!(omit_default_vrm) && id == DEFAULT_MODEL_ID {
         return Err(invalid("vrm_model_built_in"));
     }
     let (title, version) = format::inspect(&bytes)?;
@@ -169,7 +193,7 @@ pub(crate) fn import_model(app_data: &Path, path: &Path) -> KokoroResult<VrmMode
         .take(128)
         .collect();
     let info = VrmModelInfo {
-        id: model_id(&bytes),
+        id,
         name,
         version,
         built_in: false,

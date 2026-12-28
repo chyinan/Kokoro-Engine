@@ -19,6 +19,8 @@
     "entry": {
       "type": "object",
       "additionalProperties": false,
+      "if": { "properties": { "content_type": { "const": "mod" } } },
+      "then": { "properties": { "archive_size": { "maximum": 67108864 } } },
       "required": [
         "content_type", "id", "name", "version", "author", "description",
         "preview", "engine_version", "download_url", "archive_size", "sha256",
@@ -55,7 +57,7 @@
         },
         "engine_version": { "type": "string", "minLength": 1 },
         "download_url": { "type": "string", "format": "uri", "pattern": "^https://[^/@?#]+(?:/[^\\s]*)?$" },
-        "archive_size": { "type": "integer", "minimum": 1, "maximum": 67108864 },
+        "archive_size": { "type": "integer", "minimum": 1, "maximum": 335544320 },
         "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
         "trust": { "enum": ["official", "community", "unverified"] },
         "trust_source": { "type": "string", "format": "uri", "pattern": "^https://[^/@?#]+(?:/[^\\s]*)?$" },

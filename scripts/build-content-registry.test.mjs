@@ -460,7 +460,10 @@ describe('content registry contract', () => {
     }).valid).toBe(false);
     expect(validateRegistryEntry({
       ...archive,
-      archive_size: 64 * 1024 * 1024 + 1,
+      archive_size: 320 * 1024 * 1024 + 1,
+    }).valid).toBe(false);
+    expect(validateRegistryEntry({
+      ...archive, content_type: 'mod', archive_size: 64 * 1024 * 1024 + 1,
     }).valid).toBe(false);
   });
 

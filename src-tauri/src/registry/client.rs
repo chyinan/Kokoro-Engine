@@ -23,6 +23,7 @@ use zip::ZipArchive;
 
 /// Maximum archive size accepted by a registry download before extraction.
 pub const MAX_ARCHIVE_BYTES: u64 = 64 * 1024 * 1024;
+pub const MAX_CHARACTER_ARCHIVE_BYTES: u64 = MAX_ARCHIVE_BYTES + crate::vrm::MAX_MODEL_BYTES;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InstallTrust {
@@ -33,9 +34,9 @@ pub enum InstallTrust {
 /// A validated character archive. The bytes are retained for the imperative
 /// shell to pass directly to `CharacterCatalog::install_zip` after validation.
 #[derive(Clone, Debug)]
-pub struct VerifiedCharacterPackage {
+pub struct VerifiedCharacterPackage<'a> {
     pub manifest: CharacterTemplateManifest,
-    pub bytes: Vec<u8>,
+    pub bytes: &'a [u8],
 }
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -44,7 +45,7 @@ pub enum RegistryClientError {
     ChecksumMismatch { expected: String, actual: String },
     #[error("archive size mismatch: expected {expected} bytes, got {actual}")]
     SizeMismatch { expected: u64, actual: u64 },
-    #[error("archive exceeds download size limit of {MAX_ARCHIVE_BYTES} bytes")]
+    #[error("archive exceeds the permitted character package size")]
     ArchiveTooLarge,
     #[error("invalid character archive: {0}")]
     Archive(String),
@@ -113,11 +114,11 @@ pub fn normalize_registry_index(
 /// `expected` contains `(archive_size, sha256)` from the trusted index. URL
 /// installs may pass `None`, in which case the actual archive size/checksum are
 /// accepted but still computed and bounded.
-pub fn verify_character_archive(
-    bytes: &[u8],
+pub fn verify_character_archive<'a>(
+    bytes: &'a [u8],
     expected: Option<(u64, String)>,
     engine_version: &Version,
-) -> Result<VerifiedCharacterPackage, RegistryClientError> {
+) -> Result<VerifiedCharacterPackage<'a>, RegistryClientError> {
     let actual_size = bytes.len() as u64;
     if let Some((expected_size, expected_checksum)) = expected.as_ref() {
         if *expected_size != actual_size {
@@ -134,7 +135,7 @@ pub fn verify_character_archive(
             });
         }
     }
-    if actual_size > MAX_ARCHIVE_BYTES {
+    if actual_size > MAX_CHARACTER_ARCHIVE_BYTES {
         return Err(RegistryClientError::ArchiveTooLarge);
     }
 
@@ -142,6 +143,7 @@ pub fn verify_character_archive(
         .map_err(|error| RegistryClientError::Archive(error.to_string()))?;
     let mut total_uncompressed = 0_u64;
     let mut manifest_json = None;
+    let mut model_compressed = 0;
     let mut file_count = 0_usize;
     let mut seen_paths = HashSet::new();
 
@@ -170,6 +172,13 @@ pub fn verify_character_archive(
                     "package file count exceeds limit".to_string(),
                 ));
             }
+            if path == Path::new(crate::vrm::MODEL_FILE) {
+                if !(1..=crate::vrm::MAX_MODEL_BYTES).contains(&file.size()) {
+                    return Err(RegistryClientError::UnsafeContent("model.vrm must be 1 byte to 256 MiB".into()));
+                }
+                model_compressed = file.compressed_size();
+                continue;
+            }
             total_uncompressed = total_uncompressed.checked_add(file.size()).ok_or_else(|| {
                 RegistryClientError::UnsafeContent(
                     "package uncompressed size exceeds limit".to_string(),
@@ -194,6 +203,9 @@ pub fn verify_character_archive(
         }
     }
 
+    if actual_size.saturating_sub(model_compressed) > MAX_ARCHIVE_BYTES {
+        return Err(RegistryClientError::ArchiveTooLarge);
+    }
     let raw = manifest_json.ok_or(RegistryClientError::Manifest(
         "missing character.json".to_string(),
     ))?;
@@ -210,17 +222,17 @@ pub fn verify_character_archive(
 
     Ok(VerifiedCharacterPackage {
         manifest,
-        bytes: bytes.to_vec(),
+        bytes,
     })
 }
 
 /// Validate an archive against a registry entry, including the declarative
 /// package identity and version metadata.
-pub fn verify_registry_entry_archive(
-    bytes: &[u8],
+pub fn verify_registry_entry_archive<'a>(
+    bytes: &'a [u8],
     entry: &RegistryEntry,
     engine_version: &Version,
-) -> Result<VerifiedCharacterPackage, RegistryClientError> {
+) -> Result<VerifiedCharacterPackage<'a>, RegistryClientError> {
     if entry.content_type != "character" {
         return Err(RegistryClientError::WrongContentType);
     }

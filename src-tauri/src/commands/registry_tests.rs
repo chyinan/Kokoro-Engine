@@ -79,10 +79,10 @@ fn archive_with_entries(engine: &str, entries: &[(&str, &[u8])]) -> Vec<u8> {
 fn registry_model_policy_preserves_data_only_character_installs() {
     use crate::commands::registry::check_package_model_policy;
     let engine = Version::parse("0.3.1").unwrap();
-    let verify = |extra| {
-        verify_character_archive(&archive(extra, ">=0.3.0, <0.4.0"), None, &engine).unwrap()
-    };
-    let mut role = verify(None);
+    let role_bytes = archive(None, ">=0.3.0, <0.4.0");
+    let descriptor = archive(Some(("avatar.model3.json", b"{}")), ">=0.3.0, <0.4.0");
+    let binary = archive(Some(("avatar.moc3", b"model")), ">=0.3.0, <0.4.0");
+    let mut role = verify_character_archive(&role_bytes, None, &engine).unwrap();
     assert!(check_package_model_policy(&role).is_ok());
     role.manifest.runtime = Some(crate::characters::manifest::CharacterRuntimeProfile {
         live2d_model: Some("custom/avatar.model3.json".into()),
@@ -90,8 +90,8 @@ fn registry_model_policy_preserves_data_only_character_installs() {
     });
     for package in [
         role,
-        verify(Some(("avatar.model3.json", b"{}"))),
-        verify(Some(("avatar.moc3", b"model"))),
+        verify_character_archive(&descriptor, None, &engine).unwrap(),
+        verify_character_archive(&binary, None, &engine).unwrap(),
     ] {
         assert_eq!(
             check_package_model_policy(&package).is_ok(),
@@ -531,10 +531,11 @@ async fn published_market_installs_in_a_clean_directory() {
     let version = Version::parse(env!("CARGO_PKG_VERSION")).unwrap();
     for entry in index.entries {
         assert_eq!(trust_for_registry_entry(OFFICIAL_REGISTRY_URL, &entry), InstallTrust::Official);
-        let bytes = super::registry::fetch_bytes(&entry.download_url).await.unwrap();
         if entry.content_type == "character" {
+            let bytes = super::registry::fetch_character_bytes(&entry.download_url).await.unwrap();
             verify_registry_entry_archive(&bytes, &entry, &version).unwrap();
         } else {
+            let bytes = super::registry::fetch_bytes(&entry.download_url).await.unwrap();
             super::mods::install_registry_mod_archive(&bytes, &entry, dir.path(), &version, true).unwrap();
             super::mods::remove_installed_mod(dir.path(), &entry.id).unwrap();
         }

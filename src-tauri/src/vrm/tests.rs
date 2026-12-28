@@ -285,3 +285,54 @@ fn redirected_model_directory_is_ignored_and_never_deleted() {
     #[cfg(windows)]
     fs::remove_dir(directory).unwrap();
 }
+
+#[test]
+fn versioned_character_zip_resolves_the_selected_model_and_rejects_invalid_replacement() {
+    use crate::characters::catalog::CharacterCatalog;
+    use crate::registry::client::verify_character_archive;
+    use std::io::Cursor;
+    use zip::write::SimpleFileOptions;
+
+    fn archive(version: &str, id: Option<&str>, model: Option<&[u8]>) -> Vec<u8> {
+        let mut manifest = json!({"schema_version":1,"id":"fixture","name":"Fixture","version":version,
+            "engine_version":">=0.5.1","author":"Fixture","license":"CC0-1.0","description":"Synthetic fixture",
+            "persona":"Test.","greeting":"Hello"});
+        if let Some(id) = id { manifest["runtime"] = json!({"vrm_model": id}); }
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let options = SimpleFileOptions::default();
+        zip.start_file("character.json", options).unwrap();
+        zip.write_all(&serde_json::to_vec(&manifest).unwrap()).unwrap();
+        zip.start_file("LICENSE", options).unwrap();
+        zip.write_all(b"CC0-1.0 for generated fixture and card").unwrap();
+        if let Some(bytes) = model {
+            zip.start_file("model.vrm", options).unwrap();
+            zip.write_all(bytes).unwrap();
+        }
+        zip.finish().unwrap().into_inner()
+    }
+
+    let app = tempfile::tempdir().unwrap();
+    let version = semver::Version::new(0,5,1);
+    let catalog = CharacterCatalog::for_profile(app.path(), version.clone());
+    let install = |bytes: Vec<u8>| {
+        let verified = verify_character_archive(&bytes, None, &version).unwrap();
+        catalog.install_zip(Cursor::new(verified.bytes))
+    };
+    let _legacy = install(archive("1.0.0", None, None)).unwrap();
+    assert!(!app.path().join("vrm_models").exists());
+    let first = glb(document(false));
+    let id = model_id(&first);
+    let entry = install(archive("1.1.0", Some(&id), Some(&first))).unwrap();
+    assert_eq!(read_model(app.path(), &id).unwrap().as_ref(), first);
+    let next = glb(document(true));
+    let new_id = model_id(&next);
+    assert!(install(archive("1.1.0", Some(&id), Some(&next))).is_err());
+    assert!(install(archive("1.1.0", Some(&model_id(b"bad")), Some(b"bad"))).is_err());
+    assert_eq!(fs::read(entry.package_dir.join("model.vrm")).unwrap(), first);
+    let _updated = install(archive("1.2.0", Some(&new_id), Some(&next))).unwrap();
+    assert_eq!(read_model(app.path(), &new_id).unwrap().as_ref(), next);
+    catalog.remove_package("fixture", "1.1.0").unwrap();
+    assert_eq!(read_model(app.path(), &id).unwrap().as_ref(), first);
+    let _linked = install(archive("2.0.0", Some(&id), None)).unwrap();
+    assert_eq!(read_model(app.path(), &id).unwrap().as_ref(), first);
+}
