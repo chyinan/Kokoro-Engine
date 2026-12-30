@@ -33,8 +33,8 @@ function joinWindows(prefix: string, tail: string): string {
     // Adjacent independently transcribed windows have already been trimmed.
     // Restore a word separator for space-delimited scripts, without inserting
     // spaces between Han/Kana characters in Chinese and Japanese.
-    const separator = /[\p{Script=Latin}\p{Script=Hangul}\p{N}.!?,;:]$/u.test(prefix)
-        && /^[\p{Script=Latin}\p{Script=Hangul}\p{N}]/u.test(tail) ? " " : "";
+    const separator = /[\p{Script=Latin}\p{Script=Cyrillic}\p{Script=Hangul}\p{N}.!?,;:]$/u.test(prefix)
+        && /^[\p{Script=Latin}\p{Script=Cyrillic}\p{Script=Hangul}\p{N}]/u.test(tail) ? " " : "";
     return prefix + separator + tail;
 }
 

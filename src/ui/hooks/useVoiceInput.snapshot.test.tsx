@@ -206,6 +206,8 @@ it.each([
     ["你好", "世界", "你好世界"],
     ["こん", "にちは", "こんにちは"],
     ["Hello", "world", "Hello world"],
+    ["Доброе", "утро", "Доброе утро"],
+    ["Привет!", "Мир", "Привет! Мир"],
 ])("joins adjacent complete windows without imposing English spaces on every language", async (prefix, tail, expected) => {
     vi.mocked(commands.snapshotAudioStream).mockResolvedValue({ text: prefix, segments: [] });
     vi.mocked(commands.pruneAudioBuffer).mockResolvedValue({ text: prefix, segments: [] });
