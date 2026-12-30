@@ -424,6 +424,19 @@ impl AIOrchestrator {
         Self::with_connect_options(options, lifecycle).await
     }
 
+    /// Open an on-disk profile database using its literal filesystem path.
+    /// SQLx URL parsing percent-decodes path bytes, which is not appropriate
+    /// for OS-provided data directories.
+    pub(crate) async fn open_file_with_lifecycle(
+        path: &std::path::Path,
+        lifecycle: crate::lifecycle::AppLifecycle,
+    ) -> Result<Self> {
+        let options = sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(path)
+            .create_if_missing(true);
+        Self::with_connect_options(options, lifecycle).await
+    }
+
     /// Test-only constructor for exercising orphan inserts with SQLite foreign
     /// keys disabled. Production always runs with FK ON.
     #[cfg(test)]
