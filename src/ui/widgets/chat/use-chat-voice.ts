@@ -70,14 +70,32 @@ export function useChatVoice({
     };
   }, []);
 
-  const handleTranscription = useCallback((text: string, continuous = false) => {
+  const handleTranscription = useCallback((text: string, continuous = false, incomplete = false) => {
     const transcript = text.trim();
     if (!transcript) return;
     const session = recording.current ?? current.current;
     const character = session.character_id;
     const base = recording.current?.input ?? "";
+    const preview = recording.current?.preview;
     recording.current = null;
     const fullMessage = combineDraftWithTranscription(base, transcript);
+    if (incomplete) {
+      // A device failure ends recording, not user review. Preserve newer
+      // edits (including clearing the original draft), never auto-submit.
+      const merge = (previous: string) => previous === (preview ?? base) || previous === base
+        ? fullMessage
+        : previous.includes(transcript) ? previous : combineDraftWithTranscription(previous, transcript);
+      if (character !== current.current.character_id) {
+        saveCharacterDraft(character, merge(loadSavedCharacterDraft(character)));
+      } else {
+        setInput(previous => {
+          const preserved = merge(previous);
+          saveCharacterDraft(character, preserved);
+          return preserved;
+        });
+      }
+      return;
+    }
     if (!sameSession(current.current, session) || !sttAutoSend || interactionDisabled
       || recoveringDraft || submittingRef.current || chatApplication.getSnapshot().busy) {
       if (character !== current.current.character_id) saveCharacterDraft(character, fullMessage);
@@ -96,7 +114,10 @@ export function useChatVoice({
     setInput(fullMessage);
     void sendDraft(fullMessage).catch(reportError);
   }, [sttAutoSend, interactionDisabled, recoveringDraft, submittingRef, setInput, sendDraft, reportError]);
-  const { state: voiceState, volume: micVolume, partialText: sttPartialText, start: startVoice, stop: stopVoice } = useVoiceInput(handleTranscription);
+  const onFinalTranscription = useCallback((text: string, incomplete?: true) => {
+    handleTranscription(text, false, incomplete);
+  }, [handleTranscription]);
+  const { state: voiceState, volume: micVolume, partialText: sttPartialText, deviceLost, start: startVoice, stop: stopVoice } = useVoiceInput(onFinalTranscription);
 
   // Keep the voice input callback current for the Tauri listener.
   const startVoiceRef = useRef(startVoice);
@@ -164,7 +185,7 @@ export function useChatVoice({
 
   // Undo only the provisional text this recording wrote, never the user's newer draft.
   useEffect(() => {
-    if (prevVoiceStateRef.current === VoiceState.Listening && voiceState === VoiceState.Idle) {
+    if ((prevVoiceStateRef.current === VoiceState.Listening || prevVoiceStateRef.current === VoiceState.Processing) && voiceState === VoiceState.Idle) {
       const session = recording.current;
       recording.current = null;
       if (session?.preview !== undefined) {
@@ -183,5 +204,5 @@ export function useChatVoice({
     else void stopVoice();
   }, [voiceState, startRecording, stopVoice]);
 
-  return { sttEnabled, voiceState, micVolume, handleMicToggle };
+  return { sttEnabled, voiceState, micVolume, deviceLost, handleMicToggle };
 }

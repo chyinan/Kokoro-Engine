@@ -17,6 +17,7 @@ vi.mock("@/lib/generated/ipc", () => ({
     events: {
         sttMicVolume: { listen: vi.fn(async () => vi.fn()) },
         sttMicAutoStop: { listen: vi.fn(async () => vi.fn()) },
+        sttMicDeviceLost: { listen: vi.fn(async () => vi.fn()) },
     },
 }));
 vi.mock("../../utils/env", () => ({ isTauriEnvironment: () => true }));

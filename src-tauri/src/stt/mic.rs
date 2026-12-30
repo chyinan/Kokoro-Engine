@@ -1,6 +1,6 @@
 // pattern: Imperative Shell
 use crate::ai::context::AIOrchestrator;
-use crate::ipc::events::SttMicAutoStop;
+use crate::ipc::events::{SttMicAutoStop, SttMicDeviceLost};
 use crate::lifecycle::TaskScope;
 use crate::stt::native_worker::{self, NativeWorker};
 use crate::stt::stream::{AudioBuffer, SAMPLE_RATE};
@@ -505,7 +505,14 @@ where
                     return;
                 }
                 tracing::error!(target: "stt", "[STT] Native microphone stream error: {err}");
-                let _ = MicVolumeEvent { volume: 0.0, rms: 0.0 }.emit(&err_app);
+                if matches!(err, cpal::StreamError::DeviceNotAvailable) {
+                    // No more input can arrive from this device. Stop processing
+                    // and notify the composer independently of ordinary silence.
+                    error_stop.cancel();
+                    let _ = SttMicDeviceLost.emit(&err_app);
+                } else {
+                    let _ = MicVolumeEvent { volume: 0.0, rms: 0.0 }.emit(&err_app);
+                }
             },
             None,
         )

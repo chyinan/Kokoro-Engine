@@ -1528,6 +1528,7 @@
             "camera_frame_attached": "카메라 프레임이 첨부됩니다",
             "expand": "입력창 확장",
             "mic": {
+                "device_lost": "마이크 연결이 끊겼습니다. 인식된 텍스트를 확인한 후 다시 녹음하세요.",
                 "start": "음성 입력 시작",
                 "listening": "듣는 중... (클릭하여 중지)",
                 "speaking": "음성 감지됨...",
