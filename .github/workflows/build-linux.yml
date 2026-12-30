@@ -31,6 +31,7 @@ jobs:
             libwebkit2gtk-4.1-dev \
             pkg-config \
             file \
+            rpm \
             appstream \
             desktop-file-utils \
             libxcb-render0-dev \
@@ -73,6 +74,31 @@ jobs:
         run: npm run tauri build -- --target x86_64-unknown-linux-gnu --bundles deb,rpm
         env:
           RUST_BACKTRACE: 1
+
+      - name: Verify bundled ONNX Runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          bundle=src-tauri/target/x86_64-unknown-linux-gnu/release/bundle
+          debs=("$bundle"/deb/*.deb)
+          rpms=("$bundle"/rpm/*.rpm)
+          (( ${#debs[@]} > 0 && ${#rpms[@]} > 0 ))
+          # Reject a nonempty but incorrect shared library (e.g. a provider DLL).
+          readelf --dyn-syms --wide src-tauri/libonnxruntime.so | \
+            awk '$7 != "UND" && $8 ~ /^OrtGetApiBase(@.*)?$/ { found=1 } END { exit !found }'
+          verify_contents() {
+            local contents="$1"
+            grep -E '/runtime/libonnxruntime\.so$' <<< "$contents"
+            grep -E '/licenses/onnxruntime/LICENSE$' <<< "$contents"
+            grep -E '/licenses/onnxruntime/ThirdPartyNotices\.txt$' <<< "$contents"
+          }
+          for package in "${debs[@]}"; do
+            verify_contents "$(dpkg-deb -c "$package")"
+          done
+          for package in "${rpms[@]}"; do
+            verify_contents "$(rpm -qpl "$package")"
+          done
 
       - name: List bundle output
         run: find src-tauri/target/x86_64-unknown-linux-gnu/release/bundle -type f | sort

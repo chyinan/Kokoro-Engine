@@ -459,6 +459,8 @@ where
         + Sync
         + 'static,
 {
+    // A model download cannot repair a missing native runtime.
+    crate::ort_runtime::ensure_available().map_err(|error| error.to_string())?;
     let status = memory_embedding_model_status();
     if status.installed {
         if try_load_local_embedding_model().is_some() {
