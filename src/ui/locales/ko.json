@@ -1528,6 +1528,8 @@
             "camera_frame_attached": "카메라 프레임이 첨부됩니다",
             "expand": "입력창 확장",
             "mic": {
+                "wake_stop_unconfirmed": "호출어 마이크가 중지되었는지 확인할 수 없습니다. 음성 입력을 다시 시도하세요. 문제가 계속되면 Kokoro를 다시 시작하세요.",
+                "capture_stop_unconfirmed": "마이크가 중지되었는지 확인할 수 없습니다. Kokoro를 다시 시작한 후 녹음하세요.",
                 "start": "음성 입력 시작",
                 "listening": "듣는 중... (클릭하여 중지)",
                 "speaking": "음성 감지됨...",

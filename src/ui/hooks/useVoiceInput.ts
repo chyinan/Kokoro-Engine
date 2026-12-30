@@ -282,27 +282,30 @@ export function useVoiceInput(
 
     const start = useCallback(async (opts?: {
         autoStopOnSilence?: boolean;
+        canStart?: () => boolean;
         voiceInterrupt?: { isAllowed: () => boolean; onStarted: () => void };
     }) => {
-        if (state !== VoiceState.Idle || starting.current || isRunning.current) return;
         const interrupt = opts?.voiceInterrupt;
+        const canStart = () => mounted.current && (opts?.canStart?.() ?? true)
+            && (!interrupt || interrupt.isAllowed());
+        if (state !== VoiceState.Idle || starting.current || isRunning.current || !canStart()) return false;
         starting.current = true;
         autoStopRef.current = opts?.autoStopOnSilence ?? false;
+        let releasing = false;
 
         try {
             if (interrupt) {
                 // Desktop interrupt capture needs the backend admission check at
                 // stream start. WebRTC cannot share that lock.
-                if (!isTauriEnvironment() || !interrupt.isAllowed()
-                    || !await startNativeCapture(true, interrupt.isAllowed)) return;
+                if (!isTauriEnvironment() || !await startNativeCapture(true, canStart)) return false;
             } else {
                 await commands.discardAudioStream();
-                if (!mounted.current) return;
+                if (!canStart()) return false;
                 if (isTauriEnvironment()) {
                     try {
-                        if (!await startNativeCapture(false)) return;
+                        if (!await startNativeCapture(false, canStart)) return false;
                     } catch (nativeError) {
-                        if (!mounted.current) return;
+                        if (!canStart()) return false;
                         console.warn("[STT] Native mic start failed, falling back to WebRTC:", nativeError);
                         await startWebCapture();
                     }
@@ -310,10 +313,13 @@ export function useVoiceInput(
                     await startWebCapture();
                 }
             }
-            if (!mounted.current || (interrupt && !interrupt.isAllowed())) {
+            if (!canStart()) {
+                releasing = true;
                 await stopCapture();
+                releasing = false;
                 captureTransport.current = null;
-                return;
+                if (opts?.canStart) await commands.discardAudioStream();
+                return false;
             }
 
             // Reset State
@@ -328,15 +334,20 @@ export function useVoiceInput(
 
             // Start Snapshot Loop
             snapshotTimer.current = window.setInterval(performSnapshot, SNAPSHOT_INTERVAL);
+            return true;
 
         } catch (err) {
             console.error("Failed to start mic:", err);
-            await stopCapture().catch(() => undefined);
+            // Never retry an unconfirmed, ownerless native stop. A delayed stop
+            // could affect another recording. The coordinator keeps wake paused.
+            if (releasing) throw err;
+            await stopCapture();
             captureTransport.current = null;
             // Startup failure must leave the control retryable.  The old Error
             // state was not handled by stop(), so a denied permission or a
             // missing device permanently locked the microphone button.
             setState(VoiceState.Idle);
+            return false;
         } finally {
             starting.current = false;
         }

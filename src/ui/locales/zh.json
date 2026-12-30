@@ -1538,6 +1538,8 @@
             "camera_frame_attached": "将附加摄像头画面",
                 "expand": "展开输入框",
             "mic": {
+                "wake_stop_unconfirmed": "唤醒监听尚未确认停止，请重试语音输入。若仍无法停止，请重启 Kokoro。",
+                "capture_stop_unconfirmed": "麦克风尚未确认停止，请重启 Kokoro 后再录音。",
                 "start": "开始语音输入",
                 "listening": "正在聆听... (点击停止)",
                 "speaking": "检测到说话...",

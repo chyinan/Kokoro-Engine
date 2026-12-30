@@ -1529,6 +1529,8 @@
             "camera_frame_attached": "將附加攝影機畫面",
                 "expand": "展開輸入框",
             "mic": {
+                "wake_stop_unconfirmed": "喚醒監聽尚未確認停止，請重試語音輸入。若仍無法停止，請重新啟動 Kokoro。",
+                "capture_stop_unconfirmed": "麥克風尚未確認停止，請重新啟動 Kokoro 後再錄音。",
                 "start": "開始語音輸入",
                 "listening": "正在聆聽... (點選停止)",
                 "speaking": "檢測到說話...",

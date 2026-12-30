@@ -1528,6 +1528,8 @@
             "camera_frame_attached": "カメラフレームが添付されます",
             "expand": "入力欄を展開",
             "mic": {
+                "wake_stop_unconfirmed": "ウェイクワードのマイク停止を確認できません。音声入力を再試行してください。解決しない場合は Kokoro を再起動してください。",
+                "capture_stop_unconfirmed": "マイク停止を確認できません。Kokoro を再起動してから録音してください。",
                 "start": "音声入力を開始",
                 "listening": "聞き取り中... (クリックで停止)",
                 "speaking": "発話を検出...",

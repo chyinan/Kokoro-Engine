@@ -1538,6 +1538,8 @@
             "camera_frame_attached": "Camera frame will be attached",
             "expand": "Expand input",
             "mic": {
+                "wake_stop_unconfirmed": "The wake microphone has not confirmed it stopped. Retry voice input. If this persists, restart Kokoro.",
+                "capture_stop_unconfirmed": "The microphone has not confirmed it stopped. Restart Kokoro before recording again.",
                 "start": "Start voice input",
                 "listening": "Listening... (click to stop)",
                 "speaking": "Speaking detected...",

@@ -49,7 +49,7 @@ vi.mock("react-i18next", () => ({
 let capturedOnFinalTranscription: ((text: string) => void) | null = null;
 let capturedOnWakeWordDetected: ((text?: string) => void) | null = null;
 let voiceInputState = "idle";
-const startVoice = vi.fn();
+const startVoice = vi.fn().mockResolvedValue(true);
 
 vi.mock("../../../utils/env", () => ({ isTauriEnvironment: () => true }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));

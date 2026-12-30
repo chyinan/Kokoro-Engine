@@ -128,7 +128,7 @@ describe("useVoiceInput recovery", () => {
         vi.mocked(invoke).mockReturnValueOnce(nativeStart.promise);
         const onStarted = vi.fn();
         let autoSend = true;
-        let starting: Promise<void> | undefined;
+        let starting: Promise<boolean> | undefined;
         await act(async () => {
             starting = hookState?.start({ voiceInterrupt: { isAllowed: () => autoSend, onStarted } });
         });
