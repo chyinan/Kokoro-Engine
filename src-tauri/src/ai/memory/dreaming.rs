@@ -100,17 +100,34 @@ fn strip_code_fences_for_memory_json(response: &str) -> &str {
     trimmed
 }
 
+fn interrupted_dream_sql(table: &str) -> String {
+    format!(
+        "UPDATE {table} \
+         SET status = 'interrupted', finished_at = ?, error = ? \
+         WHERE status = 'running'"
+    )
+}
+
 impl MemoryManager {
     pub async fn mark_interrupted_dream_jobs(&self) -> Result<u64> {
-        let result = sqlx::query(
-            "UPDATE memory_dream_jobs \
-             SET status = 'interrupted', finished_at = ?, error = ? \
-             WHERE status = 'running'",
-        )
-        .bind(now_ts())
-        .bind("Dream job was interrupted before completion.")
-        .execute(&self.db)
-        .await?;
+        let sql = interrupted_dream_sql("main.memory_dream_jobs");
+        let result = sqlx::query(&sql)
+            .bind(now_ts())
+            .bind("Dream job was interrupted before completion.")
+            .execute(&self.db)
+            .await?;
+        Ok(result.rows_affected())
+    }
+
+    pub(crate) async fn recover_imported_dream_jobs(
+        connection: &mut sqlx::SqliteConnection,
+    ) -> Result<u64, sqlx::Error> {
+        let sql = interrupted_dream_sql("import_db.memory_dream_jobs");
+        let result = sqlx::query(&sql)
+            .bind(now_ts())
+            .bind("Dream job was interrupted before completion.")
+            .execute(connection)
+            .await?;
         Ok(result.rows_affected())
     }
 
