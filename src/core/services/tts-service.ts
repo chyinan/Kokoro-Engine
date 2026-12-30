@@ -4,6 +4,7 @@ import { cancelTts, getLatestTtsRequestId, finishChatPlayback } from "../../lib/
 import { chatApplication, type ChatApplication } from "../../lib/chat/application";
 import { chatEventMatchesView } from "../../lib/chat/projection";
 import type { ChatPlaybackScope } from "../../lib/kokoro-bridge";
+import type { TtsAudioFormat } from "../types/mod";
 import { audioPlayer } from "../services";
 import { VoiceInterruptService } from "./voice-interrupt-service";
 import { stopBrowserSpeech, trackBrowserSpeech } from "./browser-speech-timing";
@@ -78,13 +79,39 @@ class BrowserSpeechSynthesis {
 }
 
 const MAX_PENDING_TTS_AUDIO_BYTES = 1_000_000;
+// Complete WAV responses from non-streaming providers are whole assets, not
+// streaming backlog. The separate bounded allowance matches the backend's
+// existing 12 MiB speech-alignment envelope.
+const MAX_PENDING_WAV_BYTES = 12 * 1024 * 1024;
+
+type PendingAudio = { stream: number; wav: number };
+const emptyPendingAudio = (): PendingAudio => ({ stream: 0, wav: 0 });
+
+function audioBudget(data: number[] | Uint8Array, format?: TtsAudioFormat | null): keyof PendingAudio {
+    // Only a RIFF/WAVE asset whose header declares this complete event length
+    // may use the WAV allowance. Never treat a large PCM/MP3 fragment as WAV.
+    if ((!format || format.codec === "wav") && data.length >= 12
+        && data[0] === 82 && data[1] === 73 && data[2] === 70 && data[3] === 70
+        && data[8] === 87 && data[9] === 65 && data[10] === 86 && data[11] === 69
+        && data[4] + data[5] * 256 + data[6] * 65_536 + data[7] * 16_777_216 === data.length - 8) {
+        return "wav";
+    }
+    return "stream";
+}
+
+function reserveAudio(pending: PendingAudio, budget: keyof PendingAudio, length: number): boolean {
+    const limit = budget === "wav" ? MAX_PENDING_WAV_BYTES : MAX_PENDING_TTS_AUDIO_BYTES;
+    if (length > limit - pending[budget]) return false;
+    pending[budget] += length;
+    return true;
+}
 
 export class TtsService {
     constructor(private readonly chats: Pick<ChatApplication, "getSnapshot" | "subscribe" | "refresh"> = chatApplication) {}
 
     private activeChatScope: ChatPlaybackScope | null = null;
     private startSequence = 0;
-    private pendingStart: { requestId: string; ready: Promise<void>; audioBytes: number } | null = null;
+    private pendingStart: { requestId: string; ready: Promise<void>; audio: PendingAudio } | null = null;
     private removeSelectionListener: (() => void) | null = null;
     private unlistenFunctions: (() => void)[] = [];
     private browserTTS = new BrowserSpeechSynthesis();
@@ -100,7 +127,7 @@ export class TtsService {
     private serverEnded = false;
     private browserPending = 0;
     private audioEventQueue: Promise<void> = Promise.resolve();
-    private pendingAudioBytes = 0;
+    private pendingAudio = emptyPendingAudio();
     private removePlayStateListener: (() => void) | null = null;
     private removePlaybackErrorListener: (() => void) | null = null;
     private removeStopEventListener: (() => void) | null = null;
@@ -182,7 +209,7 @@ export class TtsService {
             }).finally(() => {
                 if (this.pendingStart?.ready === ready) this.pendingStart = null;
             });
-            this.pendingStart = { requestId, ready, audioBytes: 0 };
+            this.pendingStart = { requestId, ready, audio: emptyPendingAudio() };
             return ready;
         });
         if (this.generation !== gen) { unlistenStart(); return; }
@@ -190,10 +217,11 @@ export class TtsService {
 
         // Listen for Audio Chunks (from Rust providers)
         const unlistenAudio = await events.ttsAudio(playbackWindow).listen(async (event) => {
+            const { data, format } = event.payload;
+            const budget = audioBudget(data, format);
             if (this.pendingStart && this.pendingStart.requestId === event.payload.request_id) {
                 const pending = this.pendingStart;
-                pending.audioBytes += event.payload.data.length;
-                if (pending.audioBytes > MAX_PENDING_TTS_AUDIO_BYTES) {
+                if (!reserveAudio(pending.audio, budget, data.length)) {
                     ++this.startSequence;
                     this.pendingStart = null;
                     this.rejectStart(pending.requestId);
@@ -203,9 +231,7 @@ export class TtsService {
             }
             if (this.generation !== gen || !this.isCurrentRequest(event.payload.request_id)) return;
             const playbackGeneration = this.playbackGeneration;
-            const { data, format } = event.payload;
-            this.pendingAudioBytes += data.length;
-            if (this.pendingAudioBytes > MAX_PENDING_TTS_AUDIO_BYTES) {
+            if (!reserveAudio(this.pendingAudio, budget, data.length)) {
                 this.failPlayback(this.activeRequestId, playbackGeneration, "Buffered audio exceeded the playback limit.");
                 return;
             }
@@ -221,7 +247,7 @@ export class TtsService {
                 })
                 .finally(() => {
                     if (playbackGeneration === this.playbackGeneration) {
-                        this.pendingAudioBytes = Math.max(0, this.pendingAudioBytes - data.length);
+                        this.pendingAudio[budget] = Math.max(0, this.pendingAudio[budget] - data.length);
                     }
                 });
         });
@@ -298,7 +324,7 @@ export class TtsService {
         this.serverEnded = false;
         this.browserPending = 0;
         this.audioEventQueue = Promise.resolve();
-        this.pendingAudioBytes = 0;
+        this.pendingAudio = emptyPendingAudio();
         audioPlayer.clearQueue();
         this.browserTTS.cancel();
         if (scope) {
@@ -381,7 +407,7 @@ export class TtsService {
         this.isStreamActive = false;
         this.serverEnded = false;
         this.browserPending = 0;
-        this.pendingAudioBytes = 0;
+        this.pendingAudio = emptyPendingAudio();
         this.audioEventQueue = Promise.resolve();
         audioPlayer.stop();
         this.browserTTS.cancel();

@@ -50,6 +50,7 @@ describe("chat manual dictation draft rollback", () => {
     let root: Root;
     let snapshotText: string;
     let finalError: boolean;
+    let finalText: string;
     const empty = { text: "", segments: [] };
 
     beforeEach(async () => {
@@ -64,12 +65,13 @@ describe("chat manual dictation draft rollback", () => {
         saveCharacterDraft("char-1", "original draft");
         snapshotText = "";
         finalError = false;
+        finalText = "";
         vi.mocked(invoke).mockImplementation(async command => {
             if (command === "start_native_mic") return true;
             if (command === "snapshot_audio_stream") return { ...empty, text: snapshotText };
             if (command === "complete_audio_stream") {
                 if (finalError) throw new Error("recognition temporarily unavailable");
-                return empty;
+                return { ...empty, text: finalText };
             }
             return null;
         });
@@ -106,6 +108,28 @@ describe("chat manual dictation draft rollback", () => {
     async function tick(ms: number) {
         await act(async () => { await vi.advanceTimersByTimeAsync(ms); });
     }
+
+    it("replaces its unchanged provisional preview with the final dictation", async () => {
+        localStorage.setItem("kokoro_stt_auto_send", "false");
+        await act(async () => window.dispatchEvent(new Event("kokoro-stt-settings-changed")));
+        snapshotText = "Meet me";
+        finalText = "Meet me at six.";
+        await mic("idle"); await tick(2000);
+        expect(area().value).toBe("original draft Meet me");
+        await mic("listening"); await tick(350);
+        expect(area().value).toBe("original draft Meet me at six.");
+        expect(loadSavedCharacterDraft("char-1")).toBe("original draft Meet me at six.");
+        expect(chat.send).not.toHaveBeenCalled();
+    });
+
+    it("does not auto-send obsolete text edited while recording", async () => {
+        await type("Use 150 apples");
+        finalText = "for the recipe";
+        await mic("idle"); await type("Use 15 apples");
+        await mic("listening"); await tick(350);
+        expect(chat.send).not.toHaveBeenCalled();
+        expect(area().value).toBe("Use 15 apples for the recipe");
+    });
 
     it.each(["new work typed while recording", ""])("keeps the user's newer input (%j) after silent capture", async value => {
         await mic("idle");
