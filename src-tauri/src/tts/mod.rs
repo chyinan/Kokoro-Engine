@@ -17,6 +17,7 @@ pub mod openai_realtime;
 pub mod queue;
 pub mod router;
 pub(crate) mod speech_alignment;
+pub(crate) mod template_wav;
 pub mod voice_registry;
 
 pub use config::{load_config, TtsSystemConfig};

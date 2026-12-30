@@ -882,6 +882,27 @@ pub(crate) fn resolve_tts(
                     .is_none_or(|kind| kind == provider.provider_type)
         })
     });
+    // A template describes a protocol, not a destination. Never substitute a
+    // different connection (even another instance of the same template), a
+    // preset or browser speech for an absent/disabled/mismatched binding.
+    if matching_id.is_none()
+        && (requested.provider_type.as_deref() == Some("template_wav")
+            || requested.provider_id.as_deref().is_some_and(|id| {
+                crate::tts::template_wav::is_template_id(id)
+                    && config
+                        .providers
+                        .iter()
+                        .find(|p| p.id == id)
+                        .is_none_or(|p| p.provider_type == "template_wav")
+            }))
+    {
+        return ResolvedTts {
+            voice: requested.voice,
+            speed: requested.speed,
+            pitch: requested.pitch,
+            ..Default::default()
+        };
+    }
     let matching_type_default = requested.provider_type.as_deref().and_then(|kind| {
         let default_id = config.default_provider.as_deref()?;
         config
