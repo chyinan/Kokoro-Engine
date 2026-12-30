@@ -22,7 +22,7 @@ const fakes = vi.hoisted(() => ({
     get isPlaying() { return fakes.playing; },
     get hasPendingMediaPlayback() { return fakes.pendingMedia; },
   },
-  interrupt: { callback: null as (() => void) | null },
+  interrupt: { callback: null as (() => void) | null, stop: vi.fn() },
 }));
 vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn(async (name: string, callback: (event: { payload: unknown }) => unknown) => {
@@ -48,7 +48,7 @@ vi.mock("../../lib/kokoro-bridge", () => ({
 vi.mock("./voice-interrupt-service", () => ({
   VoiceInterruptService: class {
     start = vi.fn().mockResolvedValue(undefined);
-    stop = vi.fn();
+    stop = fakes.interrupt.stop;
     onInterrupt(callback: () => void) { fakes.interrupt.callback = callback; return () => {}; }
   },
 }));
@@ -107,6 +107,20 @@ describe("review_r09 TTS event lifecycle", () => {
     await fakes.handlers.get("tts:audio")?.({ payload: { request_id: "req-interrupt", data: [1, 2, 3] } });
 
     expect(fakes.player.queueAudio).not.toHaveBeenCalled();
+  });
+
+  it("stops listening immediately when voice interruption is disabled without stopping TTS", () => {
+    let enabled = true;
+    vi.stubGlobal("localStorage", { getItem: (key: string) => key === "kokoro_voice_interrupt" && enabled ? "true" : "false" });
+    fakes.handlers.get("tts:start")?.({ payload: { request_id: "current" } });
+    fakes.playStateCallback?.(true);
+    const oldCallback = fakes.interrupt.callback!;
+    enabled = false;
+    window.dispatchEvent(new Event("kokoro-stt-settings-changed"));
+    expect(fakes.interrupt.stop).toHaveBeenCalledOnce();
+    oldCallback();
+    expect(fakes.player.stop).not.toHaveBeenCalled();
+    expect(fakes.cancelTts).not.toHaveBeenCalled();
   });
 
   it("ignores late audio and end events from a superseded request", () => {

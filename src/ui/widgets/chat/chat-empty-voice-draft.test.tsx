@@ -107,6 +107,53 @@ describe("chat manual dictation draft rollback", () => {
         await act(async () => { await vi.advanceTimersByTimeAsync(ms); });
     }
 
+    it("releases and discards active dictation when STT is disabled", async () => {
+        snapshotText = "tentative words";
+        await mic("idle");
+        await tick(2000);
+        expect(area().value).toBe("original draft tentative words");
+        localStorage.setItem("kokoro_stt_enabled", "false");
+        await act(async () => window.dispatchEvent(new Event("kokoro-stt-settings-changed")));
+        expect(host.querySelector('button[aria-label^="chat.input.mic.title."]')).toBeNull();
+        expect(invoke).toHaveBeenCalledWith("stop_native_mic", undefined, undefined);
+        expect(vi.mocked(invoke).mock.calls.filter(([name]) => name === "discard_audio_stream")).toHaveLength(2);
+        await tick(6000);
+        expect(vi.mocked(invoke).mock.calls.filter(([name]) => name === "snapshot_audio_stream")).toHaveLength(1);
+        expect(invoke).not.toHaveBeenCalledWith("complete_audio_stream", undefined, undefined);
+        expect(area().value).toBe("original draft");
+        expect(chat.send).not.toHaveBeenCalled();
+    });
+
+    it("releases a microphone whose pending start succeeds after STT is disabled", async () => {
+        let resolveStart!: (value: boolean) => void;
+        const start = new Promise<boolean>(resolve => { resolveStart = resolve; });
+        vi.mocked(invoke).mockImplementation(async name => name === "start_native_mic" ? start : null);
+        await mic("idle");
+        localStorage.setItem("kokoro_stt_enabled", "false");
+        await act(async () => window.dispatchEvent(new Event("kokoro-stt-settings-changed")));
+        await act(async () => resolveStart(true));
+        expect(invoke).toHaveBeenCalledWith("stop_native_mic", undefined, undefined);
+        expect(invoke).not.toHaveBeenCalledWith("complete_audio_stream", undefined, undefined);
+        expect(chat.send).not.toHaveBeenCalled();
+    });
+
+    it("ignores a completed recognition if STT was disabled while it was in flight", async () => {
+        let finish!: (result: { text: string; segments: [] }) => void;
+        const final = new Promise<{ text: string; segments: [] }>(resolve => { finish = resolve; });
+        vi.mocked(invoke).mockImplementation(async name => {
+            if (name === "start_native_mic") return true;
+            if (name === "complete_audio_stream") return final;
+            return null;
+        });
+        await mic("idle"); await mic("listening");
+        expect(invoke).toHaveBeenCalledWith("complete_audio_stream", undefined, undefined);
+        localStorage.setItem("kokoro_stt_enabled", "false");
+        await act(async () => window.dispatchEvent(new Event("kokoro-stt-settings-changed")));
+        await act(async () => finish({ text: "late recognition", segments: [] }));
+        expect(chat.send).not.toHaveBeenCalled();
+        expect(area().value).toBe("original draft");
+    });
+
     it.each(["new work typed while recording", ""])("keeps the user's newer input (%j) after silent capture", async value => {
         await mic("idle");
         await type(value);

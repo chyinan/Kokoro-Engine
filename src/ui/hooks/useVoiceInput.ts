@@ -25,6 +25,7 @@ export enum VoiceState {
 export function useVoiceInput(
     onFinalTranscription: (text: string) => void,
     onPartialTranscription?: (text: string) => void,
+    enabled = true,
 ) {
     const [state, setState] = useState<VoiceState>(VoiceState.Idle);
     const [volume, setVolume] = useState(0);
@@ -49,12 +50,15 @@ export function useVoiceInput(
     const isRunning = useRef(false);
     const starting = useRef(false);
     const mounted = useRef(false);
+    const enabledRef = useRef(enabled);
+    enabledRef.current = enabled;
+    const cancelledGeneration = useRef(0);
 
     // VAD auto-stop state
     const autoStopRef = useRef(false);
     const speechDetected = useRef(false);
     const silenceSinceMsRef = useRef<number | null>(null);
-    const stopRef = useRef<(() => Promise<void>) | null>(null);
+    const stopRef = useRef<((discard?: boolean) => Promise<void>) | null>(null);
 
     // ── Audio Processing Loop ─────────────────────────────────────────
 
@@ -284,7 +288,9 @@ export function useVoiceInput(
         autoStopOnSilence?: boolean;
         voiceInterrupt?: { isAllowed: () => boolean; onStarted: () => void };
     }) => {
-        if (state !== VoiceState.Idle || starting.current || isRunning.current) return;
+        if (!enabledRef.current || state !== VoiceState.Idle || starting.current || isRunning.current) return;
+        const generation = cancelledGeneration.current;
+        const canStart = () => mounted.current && enabledRef.current && generation === cancelledGeneration.current;
         const interrupt = opts?.voiceInterrupt;
         starting.current = true;
         autoStopRef.current = opts?.autoStopOnSilence ?? false;
@@ -294,15 +300,15 @@ export function useVoiceInput(
                 // Desktop interrupt capture needs the backend admission check at
                 // stream start. WebRTC cannot share that lock.
                 if (!isTauriEnvironment() || !interrupt.isAllowed()
-                    || !await startNativeCapture(true, interrupt.isAllowed)) return;
+                    || !await startNativeCapture(true, () => canStart() && interrupt.isAllowed())) return;
             } else {
                 await commands.discardAudioStream();
-                if (!mounted.current) return;
+                if (!canStart()) return;
                 if (isTauriEnvironment()) {
                     try {
-                        if (!await startNativeCapture(false)) return;
+                        if (!await startNativeCapture(false, canStart)) return;
                     } catch (nativeError) {
-                        if (!mounted.current) return;
+                        if (!canStart()) return;
                         console.warn("[STT] Native mic start failed, falling back to WebRTC:", nativeError);
                         await startWebCapture();
                     }
@@ -310,8 +316,9 @@ export function useVoiceInput(
                     await startWebCapture();
                 }
             }
-            if (!mounted.current || (interrupt && !interrupt.isAllowed())) {
+            if (!canStart() || (interrupt && !interrupt.isAllowed())) {
                 await stopCapture();
+                if (!canStart()) await commands.discardAudioStream();
                 captureTransport.current = null;
                 return;
             }
@@ -342,8 +349,10 @@ export function useVoiceInput(
         }
     }, [state, performSnapshot, startNativeCapture, startWebCapture, stopCapture]);
 
-    const stop = useCallback(async () => {
+    const stop = useCallback(async (discard = false) => {
         if (!isRunning.current) return; // Guard against double-stop
+        const generation = cancelledGeneration.current;
+        const mayFinalize = () => !discard && enabledRef.current && generation === cancelledGeneration.current;
         isRunning.current = false;
         recordingGeneration.current++;
 
@@ -361,20 +370,24 @@ export function useVoiceInput(
 
         // Finalize: get last bit
         try {
-            const result = await commands.completeAudioStream();
+            if (!mayFinalize()) {
+                await commands.discardAudioStream();
+            } else {
+                const result = await commands.completeAudioStream();
 
-            // Same merge logic one last time
-            if (result.segments.length > 0) {
-                const newSegments = result.segments;
-                const firstNewStart = newSegments[0].start ?? 0;
-                const keepHistory = segmentsRef.current.filter(s => (s.end ?? 0) < firstNewStart + 0.05);
-                segmentsRef.current = [...keepHistory, ...newSegments];
-            }
+                // Same merge logic one last time
+                if (result.segments.length > 0) {
+                    const newSegments = result.segments;
+                    const firstNewStart = newSegments[0].start ?? 0;
+                    const keepHistory = segmentsRef.current.filter(s => (s.end ?? 0) < firstNewStart + 0.05);
+                    segmentsRef.current = [...keepHistory, ...newSegments];
+                }
 
-            const fullText =
-                segmentsRef.current.map(s => s.text).join("").trim() || result.text.trim();
-            if (fullText) {
-                onFinalTranscription(fullText);
+                const fullText =
+                    segmentsRef.current.map(s => s.text).join("").trim() || result.text.trim();
+                if (fullText && mayFinalize()) {
+                    onFinalTranscription(fullText);
+                }
             }
         } catch (e) {
             console.error("Final transcription failed:", e);
@@ -395,6 +408,15 @@ export function useVoiceInput(
     useEffect(() => {
         stopRef.current = stop;
     }, [stop]);
+
+    // Disabling STT is cancellation, not a request to transcribe/send the
+    // captured audio. A pending device start or final response is invalidated.
+    useEffect(() => {
+        if (!enabled) {
+            cancelledGeneration.current++;
+            void stopRef.current?.(true);
+        }
+    }, [enabled]);
 
     // Cleanup on unmount
     useEffect(() => {
