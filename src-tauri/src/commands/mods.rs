@@ -605,7 +605,7 @@ pub async fn get_mod_layout(
 ) -> Result<Response<Option<JsonPayload>>, KokoroError> {
     let manager = mod_manager.lock().await;
     Ok(Response(
-        manager.get_active_layout().cloned().map(JsonPayload),
+        manager.get_active_layout().map(JsonPayload),
     ))
 }
 
