@@ -65,7 +65,7 @@ async function toggleResize() {
     for (const type of ["mousedown", "mouseup"]) {
         await act(async () => { document.dispatchEvent(new MouseEvent(type, { button: 2, clientX: 80, clientY: 90 })); });
     }
-    const button = container.querySelector("button")!;
+    const button = [...container.querySelectorAll("button")].find(item => /调整窗口大小|退出调整大小模式/.test(item.textContent || ""))!;
     expect(button.textContent).toMatch(/调整窗口大小|退出调整大小模式/);
     await act(async () => button.click());
 }
@@ -531,7 +531,7 @@ it("does not save an older drop over a newer one", async () => {
 async function openPetInput() {
     const toggle = vi.mocked(listen).mock.calls.find(([event]) => event === "toggle-chat-input")![1];
     await act(async () => toggle({ event: "toggle-chat-input", id: 1, payload: null }));
-    return container.querySelector<HTMLInputElement>('input[placeholder="说点什么..."]')!;
+    return container.querySelector<HTMLInputElement>("#pet-chat-input")!;
 }
 
 const writePetInput = (input: HTMLInputElement, text: string) => {
@@ -682,4 +682,36 @@ it("does not roll back a later gesture when a scale confirmation finishes late",
     await act(async () => confirmation.resolve(snapshot));
     expect(viewer.scaleMultiplier).toBeCloseTo(1.04);
     expect(config.model_scale).toBeCloseTo(1.04);
+});
+
+it("opens and sends the first pet conversation from the ordinary right-click menu", async () => {
+    sendPetMessage.mockResolvedValue(undefined);
+    await act(async () => root.render(<PetWindow />));
+    expect(container.querySelector("input")).toBeNull();
+    await act(async () => right("mousedown", 100));
+    await act(async () => right("mouseup", 100));
+    const chat = container.querySelector<HTMLButtonElement>("#pet-open-chat");
+    expect(chat?.textContent).toBe("chat.actions.open");
+    await act(async () => chat!.click());
+    const input = container.querySelector<HTMLInputElement>("#pet-chat-input")!;
+    expect(document.activeElement).toBe(input);
+    await act(async () => writePetInput(input, "Hello!"));
+    await act(async () => {
+        input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    expect(sendPetMessage).toHaveBeenCalledExactlyOnceWith("Hello!");
+    expect(input.isConnected).toBe(false);
+});
+
+it.each([1, 1.5, 2])("maps CSS screen displacement into physical pet coordinates at scale %s", async scale => {
+    const pixelRatio = Object.getOwnPropertyDescriptor(window, "devicePixelRatio");
+    Object.defineProperty(window, "devicePixelRatio", { value: scale, configurable: true });
+    onTestFinished(() => {
+        if (pixelRatio) Object.defineProperty(window, "devicePixelRatio", pixelRatio);
+    });
+    win.outerPosition.mockResolvedValueOnce({ x: 10, y: 10 });
+    await act(async () => root.render(<PetWindow />));
+    await act(async () => right("mousedown", 100));
+    await dropAt(200);
+    expect(config).toMatchObject({ position_x: 10 + 100 * scale, position_y: 10 });
 });

@@ -1466,6 +1466,7 @@
             "record_prompt": "ショートカットキーを押してください...",
             "position_label": "ウィンドウ位置",
             "reset_position": "左上にリセット",
+            "send_message": "送信",
             "save": "設定を保存",
             "saved": "保存済み"
         }

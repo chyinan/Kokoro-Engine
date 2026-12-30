@@ -1476,6 +1476,7 @@
             "record_prompt": "请按下快捷键...",
             "position_label": "窗口位置",
             "reset_position": "重置到屏幕左上角",
+            "send_message": "发送",
             "save": "保存设置",
             "saved": "已保存"
         }
