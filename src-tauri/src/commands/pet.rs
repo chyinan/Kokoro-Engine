@@ -181,11 +181,11 @@ fn apply_pet_shortcut(
     shortcut_str: &str,
     config: Option<&PetConfig>,
 ) -> Result<(), KokoroError> {
+    let shortcut = parse_pet_shortcut(shortcut_str)?;
     let scope = pet_scope(app);
     let _register = scope
         .lease("register-shortcut")
         .map_err(|error| KokoroError::Internal(error.to_string()))?;
-    let shortcut = parse_pet_shortcut(shortcut_str)?;
     let state = app.try_state::<PetShortcutState>().ok_or_else(|| {
         KokoroError::Internal("Pet shortcut state was not initialized".to_string())
     })?;
