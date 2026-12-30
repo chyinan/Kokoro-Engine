@@ -2,6 +2,7 @@ import { createRef, useEffect, useMemo, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { clsx } from "clsx";
 import type { BackgroundLight } from "@/features/avatar/AvatarStage";
+import { DEFAULT_BACKGROUND_URL } from "./background-asset-url";
 
 interface BackgroundLayerProps {
     imageUrl: string | null;
@@ -34,21 +35,33 @@ function sampleBackground(image: HTMLImageElement) {
 }
 
 export default function BackgroundLayer({ imageUrl, blur, blurAmount, onLightSample }: BackgroundLayerProps) {
-    // Track previous image for crossfade
-    const [displayUrl, setDisplayUrl] = useState<string | null>(imageUrl);
-    const [fadeKey, setFadeKey] = useState(0);
+    // Keep the requested identity separate from the displayed fallback. A
+    // failed image must not reselect itself on an unrelated render.
+    const [presentation, setPresentation] = useState({ requested: imageUrl, url: imageUrl, fadeKey: 0 });
+    const { requested, url: displayUrl, fadeKey } = presentation;
     // Outgoing and incoming images coexist during the crossfade.
     const imageRef = useMemo(() => createRef<HTMLImageElement>(), [fadeKey]);
 
     useEffect(() => {
-        if (imageUrl !== displayUrl) {
-            setFadeKey(prev => prev + 1);
-            setDisplayUrl(imageUrl);
-        }
+        setPresentation(current => current.requested === imageUrl ? current : {
+            requested: imageUrl, url: imageUrl, fadeKey: current.fadeKey + 1,
+        });
     }, [imageUrl]);
 
+    function handleImageError() {
+        setPresentation(current => {
+            // An outgoing crossfade may complete or fail after the new scene.
+            if (current.fadeKey !== fadeKey || current.requested !== imageUrl || !current.url) return current;
+            return {
+                ...current,
+                url: current.url === DEFAULT_BACKGROUND_URL ? null : DEFAULT_BACKGROUND_URL,
+                fadeKey: current.fadeKey + 1,
+            };
+        });
+    }
+
     useEffect(() => {
-        if (!onLightSample || displayUrl !== imageUrl) return;
+        if (!onLightSample || requested !== imageUrl) return;
         const image = imageRef.current;
         if (!image) {
             onLightSample(null);
@@ -67,7 +80,7 @@ export default function BackgroundLayer({ imageUrl, blur, blurAmount, onLightSam
             image.removeEventListener("load", sample);
             image.removeEventListener("error", reset);
         };
-    }, [displayUrl, imageUrl, imageRef, onLightSample]);
+    }, [displayUrl, imageUrl, requested, imageRef, onLightSample]);
 
     if (!displayUrl) return null;
 
@@ -89,6 +102,7 @@ export default function BackgroundLayer({ imageUrl, blur, blurAmount, onLightSam
                         ref={imageRef}
                         crossOrigin={onLightSample && localAsset ? "anonymous" : undefined}
                         src={displayUrl}
+                        onError={handleImageError}
                         alt=""
                         className={clsx(
                             "w-full h-full object-cover",
