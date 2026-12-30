@@ -1093,6 +1093,7 @@ mod tests {
             },
             messages: vec![],
             expected_revision: 0,
+            replace_after_message_id: None,
             turn_id: "turn".into(),
             user_message_id: Some(1),
             creation_generation: None,

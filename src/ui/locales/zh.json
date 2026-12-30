@@ -1499,6 +1499,8 @@
             "continue_from": "从这里继续",
             "edit": "编辑",
             "regenerate": "重新生成",
+            "regenerate_confirm_title": "重新生成并替换后续消息？",
+            "regenerate_confirm_description": "新回复成功保存后，此回复及其后的对话记录将被替换。生成失败或取消时，原有记录会保留。",
             "save": "保存 (Ctrl+Enter)",
             "retry_refresh": "重试刷新",
             "cancel": "取消 (Esc)",

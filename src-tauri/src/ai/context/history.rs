@@ -179,6 +179,14 @@ pub(crate) async fn delete_history_tail(
         .execute(&mut *tx)
         .await?
         .rows_affected();
+        if deleted > 0 {
+            crate::chat::persistence::invalidate_conversation_summaries_from(
+                &mut tx,
+                conversation_id,
+                keep_through.map_or(i64::MIN, |id| id.saturating_add(1)),
+            )
+            .await?;
+        }
         let remaining_rows = load_history_window(&mut tx, conversation_id).await?;
         tx.commit().await?;
         tracing::info!(target: "ai", "Deleted {deleted} rows from conversation {conversation_id}");
@@ -259,6 +267,8 @@ mod tests {
         .await
         .unwrap();
 
+        sqlx::query("CREATE TABLE conversation_summaries (conversation_id TEXT NOT NULL, end_message_id INTEGER NOT NULL)")
+            .execute(&pool).await.unwrap();
         pool
     }
 

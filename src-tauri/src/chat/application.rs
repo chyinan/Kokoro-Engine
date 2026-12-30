@@ -42,7 +42,7 @@ use crate::chat::event_payloads::{
     ChatTurnTranslationEvent, ChatTypingEvent, ChatWarningEvent, CueEvent,
 };
 use crate::chat::persistence::{
-    self, ConversationTarget, MessageWrite, PendingChatSave, PendingUserSave,
+    self, ConversationTarget, HistoryReplacement, MessageWrite, PendingChatSave, PendingUserSave,
 };
 use crate::chat::retry::{FailureRetry, Regeneration, RegenerationPlan, ReplyRegeneration};
 use crate::chat::tags::{
@@ -173,6 +173,7 @@ fn is_turn_cancelled_error_message(message: &str) -> bool {
     message == TURN_CANCELLED_BY_USER_MESSAGE
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn save_visible_draft(
     state: &AIOrchestrator,
     character_id: &str,
@@ -181,6 +182,7 @@ async fn save_visible_draft(
     row_id: Option<i64>,
     text: &str,
     scope: &crate::chat::ownership::MemoryWriteScope,
+    replacement: Option<&mut HistoryReplacement>,
 ) -> Option<i64> {
     let _selection = state.selection.conversation_switch_lock.lock().await;
     if !scope.owner_is_current() {
@@ -192,7 +194,26 @@ async fn save_visible_draft(
         conversation_id: conversation_id.into(),
         create: false,
     };
-    match persistence::save_draft(&state.db, &target, row_id, turn_id, text).await {
+    let saved = if let Some(replacement) = replacement {
+        persistence::save_draft_at_revision(
+            &state.db,
+            &target,
+            row_id,
+            turn_id,
+            text,
+            Some(replacement.expected_revision),
+        )
+        .await
+        .map(|(id, revision)| {
+            // Only a successful write in our transaction advances this guard.
+            // An unrelated change cannot be absorbed into a later replacement.
+            replacement.expected_revision = revision;
+            id
+        })
+    } else {
+        persistence::save_draft(&state.db, &target, row_id, turn_id, text).await
+    };
+    match saved {
         Ok(id) => Some(id),
         // This is only an optional checkpoint. The final save still must succeed,
         // either by promoting this draft or inserting a final row when none exists.
@@ -1355,15 +1376,29 @@ impl ChatService {
                     .as_ref()
                     .is_some_and(|scope| scope.owner_is_current())
                 {
-                    state
-                        .save_messages_expected_locked(
-                            &pending.target,
-                            &pending.messages,
-                            select_on_commit,
-                            None,
-                            Some(pending.expected_revision),
-                        )
-                        .await
+                    if let Some(keep_through_message_id) = pending.replace_after_message_id {
+                        state
+                            .save_messages_replacing_locked(
+                                &pending.target,
+                                &pending.messages,
+                                HistoryReplacement {
+                                    expected_revision: pending.expected_revision,
+                                    keep_through_message_id,
+                                },
+                                None,
+                            )
+                            .await
+                    } else {
+                        state
+                            .save_messages_expected_locked(
+                                &pending.target,
+                                &pending.messages,
+                                select_on_commit,
+                                None,
+                                Some(pending.expected_revision),
+                            )
+                            .await
+                    }
                 } else {
                     Err(KokoroError::Validation(
                         "Chat owner was deleted or replaced".into(),
@@ -1642,7 +1677,7 @@ async fn execute_chat_with_pending(
     let prep_fut = async {
         // Activation protects only the snapshot. No activation lock is held across
         // model, tool, media or memory I/O.
-        let (prompt_snapshot, llm_snapshot, speech, speech_snapshot) = {
+        let (mut prompt_snapshot, llm_snapshot, speech, speech_snapshot) = {
             let _activation = state.enter_chat_turn().map_err(KokoroError::Chat)?;
             let committed = if target.require_character {
                 dependencies
@@ -2289,6 +2324,11 @@ async fn execute_chat_with_pending(
             ));
         }
 
+        // A regenerated prompt belongs to the retained branch, including its
+        // compressed conversation summary, not the discarded later messages.
+        prompt_snapshot.history_through_message_id = regeneration
+            .as_ref()
+            .map(|plan| plan.keep_through_message_id);
         // Compose Persona Prompt with immutable history snapshot and explicit conversation scoping
         let (prompt_messages, compose_warnings) = if external_turn
             .as_ref()
@@ -2640,9 +2680,11 @@ async fn execute_chat_with_pending(
     let keep_through_message_id = regeneration.as_ref()
         .filter(|plan| plan.keep_through_message_id != plan.user_message_id)
         .map(|plan| plan.keep_through_message_id);
-    if let Some(regeneration) = regeneration {
-        let conversation = conversation_id.as_deref().ok_or_else(|| KokoroError::Validation("Missing regeneration conversation".into()))?;
-        regeneration.commit(state, conversation, bound_generation, cancel_rx.as_ref()).await?;
+    let mut replacement = regeneration.as_ref().map(RegenerationPlan::replacement);
+    if let Some(plan) = replacement {
+        if persistence::current_revision(&state.db, &target).await? != Some(plan.expected_revision) {
+            return Err(KokoroError::Validation("Conversation history changed before retry".into()));
+        }
     }
 
     policy.emit(chat,
@@ -2867,6 +2909,7 @@ async fn execute_chat_with_pending(
                 if !draft_content.is_empty() {
                     draft_row_id = save_visible_draft(
                         state, &char_id, cid, &assistant_turn_id, draft_row_id, &draft_content, &memory_scope,
+                        if stream_failure_message.is_none() { replacement.as_mut() } else { None },
                     ).await;
                 }
             }
@@ -3546,7 +3589,7 @@ async fn execute_chat_with_pending(
         if !request.hidden && state.is_memory_enabled() && state.external_memory.epoch() == memory_epoch
             && conversation_id.is_some()
         {
-            let mut history = state.memory_history_for(&target, 10).await;
+            let mut history = state.memory_history_through(&target, 10, replacement.map(|plan| plan.keep_through_message_id)).await;
             if !full_response.is_empty() {
                 history.push(crate::ai::context::Message { role:"assistant".into(), content:canonical_response.clone(), metadata:None });
                 history.drain(..history.len().saturating_sub(10));
@@ -3602,7 +3645,9 @@ async fn execute_chat_with_pending(
             }
             let mut final_write = MessageWrite::new("assistant", canonical_response, Some(metadata.to_string()))
                 .with_save_id(format!("{assistant_turn_id}:assistant"));
-            if let Some(row) = draft_row_id {
+            // A regeneration removes its temporary draft along with the old
+            // suffix; insert the final reply rather than finalizing that row.
+            if let Some(row) = draft_row_id.filter(|_| replacement.is_none()) {
                 final_write = if messages.iter().any(|message| message.role == "tool") {
                     final_write.replacing_draft(row, assistant_turn_id.clone())
                 } else {
@@ -3611,7 +3656,9 @@ async fn execute_chat_with_pending(
             }
             messages.push(final_write);
         }
-        let retry_revision = if create {
+        let retry_revision = if let Some(plan) = replacement {
+            Some(plan.expected_revision)
+        } else if create {
             Some(0)
         } else {
             persistence::current_revision(&state.db, &target).await.ok().flatten()
@@ -3626,15 +3673,21 @@ async fn execute_chat_with_pending(
             pause.entered.notify_one();
             pause.release.notified().await;
         }
-        let saved = match state.save_messages_locked(&target, &messages, select_on_commit, None).await {
+        let outcome = if let Some(plan) = replacement {
+            state.save_messages_replacing_locked(&target, &messages, plan, cancel_rx.as_ref()).await
+        } else {
+            state.save_messages_locked(&target, &messages, select_on_commit, None).await
+        };
+        let saved = match outcome {
             Ok(saved) => saved,
             Err(error) => {
-                if let Some(expected_revision) = retry_revision {
+                if let Some(expected_revision) = retry_revision.filter(|_| replacement.is_none() || matches!(error, KokoroError::ChatPersistence(_))) {
                     let runtime = &chat.events.runtime;
                     runtime.prepare_save_retry(&client_request_id, PendingChatSave {
                         target: target.clone(),
                         messages,
                         expected_revision,
+                        replace_after_message_id: replacement.map(|plan| plan.keep_through_message_id),
                         turn_id: assistant_turn_id.clone(),
                         user_message_id,
                         creation_generation: create.then_some(bound_generation),

@@ -1,12 +1,11 @@
 use crate::ai::context::{sync_history_window, truncate_message_content, AIOrchestrator, Message};
-use crate::chat::application::TURN_CANCELLED_BY_USER_MESSAGE;
+use crate::chat::persistence::HistoryReplacement;
 use crate::chat::runtime::ChatRuntimeState;
 use crate::chat::tags::is_visible_message_raw;
 use crate::error::KokoroError;
 use serde_json::Value;
 use sqlx::SqliteConnection;
 use std::collections::VecDeque;
-use tokio::sync::watch;
 
 #[derive(Clone, serde::Deserialize, serde::Serialize, specta::Type)]
 pub struct FailureRetry {
@@ -203,44 +202,13 @@ impl RegenerationPlan {
         history
     }
 
-    /// The caller holds the chat execution guard from admission through streaming.
-    pub(crate) async fn commit(
-        self,
-        state: &AIOrchestrator,
-        conversation_id: &str,
-        _generation: u64,
-        cancellation: Option<&watch::Receiver<bool>>,
-    ) -> Result<(), KokoroError> {
-        let _selection = state.selection.conversation_switch_lock.lock().await;
-        let selected = state
-            .selection
-            .current_conversation_id
-            .lock()
-            .await
-            .as_deref()
-            == Some(conversation_id);
-        let mut history = state.selection.history.lock().await;
-        let mut boundary = state.selection.memory_history_boundary.lock().await;
-        // Reserve the writer before the version read so a simultaneous write
-        // elsewhere can't invalidate a deferred read-to-write transaction.
-        let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await?;
-        if conversation_message_revision(&mut tx, conversation_id).await? != Some(self.revision) {
-            return Err(changed_history());
+    /// The prefix is only a prompt snapshot. Deleting the live suffix is
+    /// deferred to the atomic replacement save.
+    pub(crate) fn replacement(&self) -> HistoryReplacement {
+        HistoryReplacement {
+            expected_revision: self.revision,
+            keep_through_message_id: self.keep_through_message_id,
         }
-        sqlx::query("DELETE FROM conversation_messages WHERE conversation_id = ? AND id > ?")
-            .bind(conversation_id)
-            .bind(self.keep_through_message_id)
-            .execute(&mut *tx)
-            .await?;
-        if cancellation.is_some_and(|signal| *signal.borrow()) {
-            return Err(KokoroError::Chat(TURN_CANCELLED_BY_USER_MESSAGE.into()));
-        }
-        tx.commit().await?;
-        if selected {
-            *boundary = self.history.len();
-            *history = self.history;
-        }
-        Ok(())
     }
 }
 
@@ -332,7 +300,7 @@ mod tests {
         .await
         .unwrap();
         *state.selection.current_conversation_id.lock().await = Some("target".into());
-        let generation = state.bump_conversation_generation();
+        state.bump_conversation_generation();
         sqlx::query(
             r#"INSERT INTO conversation_messages (id, conversation_id, role, content, metadata, created_at)
                VALUES (1, 'target', 'user', 'question', NULL, 'now'),
@@ -365,8 +333,25 @@ mod tests {
             .execute(&state.db)
             .await
             .unwrap();
+        let target = crate::chat::persistence::ConversationTarget {
+            require_character: false,
+            character_id: "default".into(),
+            conversation_id: "target".into(),
+            create: false,
+        };
+        let replacement = [crate::chat::persistence::MessageWrite::new(
+            "assistant",
+            "new answer",
+            None,
+        )];
+        let save = async |replacement_guard| {
+            let _selection = state.selection.conversation_switch_lock.lock().await;
+            state
+                .save_messages_replacing_locked(&target, &replacement, replacement_guard, None)
+                .await
+        };
         assert!(matches!(
-            stale.commit(&state, "target", generation, None).await,
+            save(stale.replacement()).await,
             Err(KokoroError::Validation(_))
         ));
         assert!(matches!(
@@ -407,9 +392,8 @@ mod tests {
                 (external_id, "external request".into())
             ]
         );
-        plan.commit(&state, "target", generation, None)
-            .await
-            .unwrap();
+        let saved = save(plan.replacement()).await.unwrap();
+        let saved_id = saved[0].id;
         let after: Vec<(i64, String)> =
             sqlx::query_as("SELECT id, content FROM conversation_messages ORDER BY id")
                 .fetch_all(&state.db)
@@ -419,7 +403,8 @@ mod tests {
             after,
             vec![
                 (1, "question".into()),
-                (external_id, "external request".into())
+                (external_id, "external request".into()),
+                (saved_id, "new answer".into())
             ]
         );
     }
