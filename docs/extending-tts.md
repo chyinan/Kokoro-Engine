@@ -1,5 +1,7 @@
 # Extending TTS — Adding a New Backend
 
+For local servers that accept a single JSON POST and return a complete PCM WAV, see [Local HTTP speech templates](./voice-templates.md) first; you may not need a new Rust provider.
+
 > **Version:** 1.1
 > **Last Updated:** 2026-10-29
 

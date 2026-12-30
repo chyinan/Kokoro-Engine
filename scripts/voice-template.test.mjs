@@ -1,0 +1,71 @@
+import { test } from "vitest";
+import assert from "node:assert/strict";
+import { readFile, mkdtemp, writeFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { spawnSync } from "node:child_process";
+import { parseVoiceTemplate } from "../src/lib/voice-template.mjs";
+
+const here = new URL("../examples/voice-templates/", import.meta.url);
+const fixture = (name) => readFile(new URL(name, here), "utf8");
+const cases = JSON.parse(await fixture("tests/protocol-cases.json"));
+for (const sample of cases) {
+  test("editor accepts the published example: " + sample.template, async () => {
+    const t = parseVoiceTemplate(await fixture(sample.template + ".json"));
+    assert.equal(t.path, sample.endpoint);
+  });
+}
+
+const base = JSON.parse(await fixture("piper-1-3.json"));
+const parse = (patch) => parseVoiceTemplate(JSON.stringify({ ...base, ...patch }));
+for (const [reason, patch] of [
+  ["origin is local state", { base_url: "http://127.0.0.1:5000" }],
+  ["secret is not template data", { api_key: "test" }], ["future version", { schema_version: 2 }],
+  ["unsupported driver", { driver: "gradio" }], ["no text", { bindings: { voice: "voice.id" } }],
+  ["double text", { bindings: { text: "utterance.text", input: "utterance.text" } }],
+  ["field collision", { fixed: { text: "wrong" } }], ["unknown binding", { bindings: { text: "system.env" } }],
+  ["no nested options", { fixed: { args: { x: true } } }], ["null literal", { fixed: { n: null } }],
+  ["unsafe integer literals could be silently rounded", { fixed: { n: 2 ** 53 } }],
+  ["unpaired high surrogate", { fixed: { n: "\uD800" } }],
+  ["unpaired low surrogate", { fixed: { n: "\uDC00" } }],
+  ["invalid body key", { fixed: { "x/y": "!" } }], ["fixed UTF8 byte cap", { fixed: { text2: "字".repeat(683) } }],
+  ["total keys across maps", { fixed: Object.fromEntries(Array.from({ length:32 }, (_,i)=>["k"+i,i])) }],
+  ["root-relative only", { path: "https://example.test/tts" }], ["double slash", { path: "//x" }],
+  ["parent segment", { path: "/a/../tts" }], ["query", { path: "/tts?x=y" }],
+]) test(reason, () => assert.throws(() => parse(patch)));
+test("validate before parsing oversize input", () => assert.throws(
+  () => parseVoiceTemplate(" ".repeat(16 * 1024 + 1)), /16 KiB/));
+test("flat literals retain JSON types, root path and versioned paths pass", () => {
+  assert.equal(parse({ path:"/models/v2.1/tts", fixed:{ retries:0, stream:false, mode:"wav" } }).fixed.stream, false);
+});
+
+test("valid Unicode including supplementary characters and a leading BOM in a scalar is preserved", () => {
+  const text = "\uFEFFspeech \uD83D\uDE00";
+  assert.equal(parse({ fixed: { voice_hint: text } }).fixed.voice_hint, text);
+});
+
+test("creator's offline CLI accepts an example and fails cleanly without exposing file contents", async () => {
+  const script = fileURLToPath(new URL("./validate-voice-template.mjs", import.meta.url));
+  const run = (...args) => spawnSync(process.execPath, [script, ...args], { encoding: "utf8" });
+  const ok = run(fileURLToPath(new URL("piper-synthesize.json", here)));
+  assert.equal(ok.status, 0);
+  assert.match(ok.stdout, /no network request/);
+  assert.equal(ok.stderr, "");
+  assert.equal(run().status, 2);
+  const dir = await mkdtemp(join(tmpdir(), "kokoro-template-test-"));
+  try {
+    const secretMarker = "not a JSON document: private-marker";
+    for (const bad of [Buffer.alloc(16 * 1024 + 1, 32), Buffer.from([0xff, 0xfe]), Buffer.from(secretMarker)]) {
+      const path = join(dir, "bad.json");
+      await writeFile(path, bad);
+      const result = run(path);
+      assert.equal(result.status, 1);
+      assert.equal(result.stdout, "");
+      assert.notEqual(result.stderr, "");
+      assert.doesNotMatch(result.stderr, /private-marker/);
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

@@ -3,6 +3,7 @@
 
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { flushSync } from "react-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -1170,6 +1171,191 @@ describe("SettingsPanel persona lifecycle and isolation", () => {
     expect(onCharacterRuntimeChange).toHaveBeenCalledWith(expect.objectContaining({
       tts: expect.objectContaining({ providerId: newId, providerType, voice: expectedVoice }),
     }));
+  });
+
+  describe("community TTS template settings", () => {
+    const template = {
+      schema_version: 1, id: "piper", revision: "1", driver: "http-json-wav@1", path: "/",
+      bindings: { text: "utterance.text", voice: "voice.id" },
+    };
+    const connection = (id: string, base_url = "http://127.0.0.1:5000") => ({
+      id, provider_type: "template_wav", enabled: true, base_url, default_voice: "en_default",
+      extra: { template, voice: {} },
+    });
+    afterEach(() => {
+      vi.mocked(getTtsConfig).mockResolvedValue(null as unknown as TtsSystemConfig);
+      vi.mocked(listTtsProviders).mockResolvedValue([]);
+      vi.mocked(listTtsVoices).mockResolvedValue([]);
+    });
+
+    async function openTemplates(initial: TtsSystemConfig["providers"] = []) {
+      localStorage.setItem(APP_SETTING_KEYS.ttsProvider, "browser");
+      let stored: TtsSystemConfig = {
+        cache: { enabled: true, max_entries: 100, ttl_secs: 3600 }, queue: { max_concurrent: 2 },
+        providers: [{ id: "browser", enabled: true, provider_type: "browser", extra: {} }, ...initial],
+      };
+      const write = vi.fn(async (config: TtsSystemConfig) => { stored = config; });
+      vi.mocked(getTtsConfig).mockImplementation(async () => stored);
+      vi.mocked(listTtsProviders).mockImplementation(async () => stored.providers.filter(p => p.enabled).map(p => ({
+        id: p.id, available: true, capabilities: {
+          supports_streaming: false, supports_emotions: false, supports_speed: false,
+          supports_pitch: false, supports_cloning: false, supports_ssml: false,
+        },
+      })));
+      vi.mocked(invoke).mockImplementation(async (name, args) => {
+        if (name === "save_tts_config") return write((args as { config: TtsSystemConfig }).config);
+        return {};
+      });
+      const writeRuntime = vi.fn(async () => undefined);
+      await act(async () => root.render(createElement(SettingsPanel, {
+        isOpen: true, onClose: vi.fn(), activeTab: "tts", activeCharacterId: char1.id, characters: [char1],
+        backgroundControls: { ...dummyBackgroundControls(), config: DEFAULT_BACKGROUND_CONFIG },
+        displayMode: "full", onDisplayModeChange: vi.fn(), customModelPath: null,
+        onCustomModelChange: vi.fn(), renderFps: 60, onRenderFpsChange: vi.fn(),
+        onActivateCharacter: vi.fn(), onCharacterRuntimeChange: writeRuntime,
+      })));
+      const choose = async (id: string) => {
+        await act(async () => container.querySelector<HTMLButtonElement>("[data-select-trigger]")!.click());
+        const configured = stored.providers.find(p => p.id === id);
+        const label = configured?.provider_type === "template_wav" ? `piper@1 · ${id.slice(-6)}` : id.toUpperCase();
+        const item = Array.from(document.querySelectorAll<HTMLSpanElement>("#select-portal-root span"))
+          .find(span => span.textContent === label)!;
+        expect(item).toBeTruthy();
+        await act(async () => item.click());
+      };
+      return { write, writeRuntime, choose, stored: () => stored };
+    }
+
+    async function input(label: string, value: string, scope: ParentNode = container) {
+      const field = scope.querySelector<HTMLInputElement | HTMLTextAreaElement>(`[aria-label="${label}"]`)!;
+      expect(field).toBeTruthy();
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), "value")!.set!.call(field, value);
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    }
+    const testButton = () => Array.from(container.querySelectorAll("button")).find(b =>
+      b.textContent === "settings.tts.active_settings.test")!;
+    const previewCalls = () => vi.mocked(invoke).mock.calls.filter(([name]) => name === "synthesize");
+    const importTemplate = async (value: unknown) => {
+      await input("settings.tts.templates.json", JSON.stringify(value));
+      await clickBotButton("settings.tts.templates.import");
+    };
+
+    it("imports enabled only after explicit local binding/save, keeps duplicate IDs and raw per-role override independent", async () => {
+      const { write, writeRuntime, choose, stored } = await openTemplates();
+      await importTemplate(template);
+      expect(write).not.toHaveBeenCalled();
+      expect(previewCalls()).toHaveLength(0);
+      const switches = () => Array.from(container.querySelectorAll<HTMLButtonElement>('[role="switch"][aria-label^="template:"]'));
+      const first = switches()[0]!;
+      const id1 = first.getAttribute("aria-label")!;
+      const card1 = first.closest(".rounded-lg.border")!;
+      expect(first.getAttribute("aria-checked")).toBe("false");
+      await input("settings.tts.fields.server_url", "http://127.0.0.1:5001", card1);
+      await input("settings.tts.templates.default_voice", "one", card1);
+      await act(async () => first.click());
+      // Finish the original form's entrance so its exiting DOM remains present.
+      const exitingForm = card1.querySelector<HTMLInputElement>('[aria-label="settings.tts.fields.server_url"]')!.closest<HTMLElement>(".border-t")!;
+      await vi.waitFor(() => expect(exitingForm.style.opacity).toBe("1"), { timeout: 3000 });
+      await input("settings.tts.templates.json", JSON.stringify(template));
+      // Commit the import and edit the outgoing form within the same JS task.
+      // That form still owns an old render closure; it must target just its
+      // own connection without overwriting the new list. No timer race.
+      const add = Array.from(container.querySelectorAll("button")).find(b =>
+        b.textContent === "settings.tts.templates.import")!;
+      await act(async () => {
+        flushSync(() => add.click());
+        expect(exitingForm.isConnected).toBe(true);
+        const oldField = exitingForm.querySelector<HTMLInputElement>('[aria-label="settings.tts.templates.default_voice"]')!;
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(oldField, "one-updated");
+        oldField.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      expect(switches()).toHaveLength(2);
+      const second = switches()[1]!;
+      const id2 = second.getAttribute("aria-label")!;
+      const card2 = second.closest(".rounded-lg.border")!;
+      expect(id1).not.toBe(id2);
+      expect(second.getAttribute("aria-checked")).toBe("false");
+      await input("settings.tts.fields.server_url", "http://127.0.0.1:5002", card2);
+      await input("settings.tts.templates.default_voice", "two", card2);
+      await saveSettings();
+      expect(write).toHaveBeenCalledOnce();
+      expect(stored().providers.slice(1)).toEqual([
+        expect.objectContaining({ id: id1, enabled: true, base_url: "http://127.0.0.1:5001", default_voice: "one-updated" }),
+        expect.objectContaining({ id: id2, enabled: false, base_url: "http://127.0.0.1:5002", default_voice: "two" }),
+      ]);
+      await choose(id1);
+      await input("settings.tts.templates.voice_override", "role_voice");
+      await act(async () => testButton().click());
+      expect(previewCalls().pop()?.[1]).toMatchObject({ config: { provider_id: id1, voice: "role_voice" } });
+      await saveSettings();
+      expect(writeRuntime).toHaveBeenCalledExactlyOnceWith({ tts: expect.objectContaining({
+        providerId: id1, providerType: "template_wav", voice: "role_voice",
+      }) });
+      expect(write).toHaveBeenCalledOnce();
+    });
+
+    it("does not redirect a persisted role when its template connection is deleted then re-imported", async () => {
+      const { write, writeRuntime, choose, stored } = await openTemplates([connection("template:original")]);
+      const original = "template:original";
+      await choose(original);
+      await saveSettings();
+      expect(writeRuntime).toHaveBeenCalledExactlyOnceWith({ tts: expect.objectContaining({ providerId: original }) });
+      const findSwitch = () => container.querySelector<HTMLButtonElement>('[role="switch"][aria-label^="template:"]')!;
+      // The remove control belongs to this exact card.
+      const card = findSwitch().closest(".rounded-lg.border")!;
+      const remove = card.querySelector<HTMLButtonElement>("button:has(svg.lucide-trash2)")!;
+      await act(async () => remove.click());
+      await importTemplate(template);
+      const freshId = findSwitch().getAttribute("aria-label")!;
+      expect(freshId).not.toBe(original);
+      await input("settings.tts.fields.server_url", "http://127.0.0.1:5009");
+      await input("settings.tts.templates.default_voice", "fresh");
+      await act(async () => findSwitch().click());
+      await saveSettings();
+      expect(write).toHaveBeenCalledOnce();
+      expect(stored().providers.map(p => p.id)).toEqual(["browser", freshId]);
+      expect(writeRuntime).toHaveBeenCalledOnce();
+      expect(testButton().disabled).toBe(true);
+      await act(async () => testButton().click());
+      expect(previewCalls()).toHaveLength(0);
+    });
+
+    it("rejects a malformed template without creating a connection or starting a request", async () => {
+      const { write } = await openTemplates();
+      await importTemplate({ ...template, url: "http://example.com" });
+      expect(container.textContent).toContain("settings.tts.templates.invalid");
+      expect(container.querySelector('[role="switch"][aria-label^="template:"]')).toBeNull();
+      expect(write).not.toHaveBeenCalled();
+      expect(previewCalls()).toHaveLength(0);
+    });
+
+    it("does not preview or commit a role binding to the old connection after a rejected endpoint save", async () => {
+      const { write, writeRuntime, choose } = await openTemplates([connection("template:locala")]);
+      await choose("template:locala");
+      await act(async () => testButton().click());
+      expect(previewCalls()).toHaveLength(1);
+      const stop = vi.fn();
+      window.addEventListener("kokoro-tts-stop", stop);
+      try {
+        const card = container.querySelector('[aria-label="template:locala"]')!.closest(".rounded-lg.border")!;
+        await act(async () => Array.from(card.querySelectorAll("button")).find(b => b.textContent === "settings.tts.manage_providers.edit")!.click());
+        await input("settings.tts.fields.server_url", "http://127.0.0.1:5001");
+        expect(stop).toHaveBeenCalledOnce();
+        expect(testButton().disabled).toBe(true);
+        write.mockRejectedValueOnce(new Error("Rejected local origin"));
+        await saveSettings();
+        expect(container.textContent).toContain("Rejected local origin");
+        expect(writeRuntime).not.toHaveBeenCalled();
+        expect(testButton().disabled).toBe(true);
+        await act(async () => testButton().click());
+        expect(previewCalls()).toHaveLength(1);
+        await saveSettings();
+        expect(writeRuntime).toHaveBeenCalledExactlyOnceWith({ tts: expect.objectContaining({ providerId: "template:locala" }) });
+        expect(testButton().disabled).toBe(false);
+      } finally { window.removeEventListener("kokoro-tts-stop", stop); }
+    });
   });
 
   it.each(["success", "failure"])("settles global provider loading after switching characters (%s)", async outcome => {

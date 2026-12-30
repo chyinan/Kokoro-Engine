@@ -560,6 +560,22 @@
                 "stop_test": "停止",
                 "ai_generated": "由 OpenAI Realtime AI 合成语音；由于模型生成音频，实际措辞可能存在差异。"
             },
+            "templates": {
+                "json": "粘贴语音模板 JSON",
+                "import": "导入模板",
+                "invalid": "语音模板无效或不受支持",
+                "import_hint": "导入会创建默认禁用的本地连接。请配置后显式保存。模板不会安装软件或指定连接目标。",
+                "inspect": "查看请求字段映射",
+                "origin_hint": "保存前请输入 HTTP 回环 IP 地址，不含路径、凭据或查询参数。",
+                "default_voice": "默认上游音色",
+                "voice_override": "角色音色覆盖（留空使用连接默认值）",
+                "language": "语言",
+                "server_asset": "服务器上的参考音频资源",
+                "server_asset_revision": "资源版本（可选，防止使用过期语音缓存）",
+                "reference_text": "参考文本",
+                "reference_language": "参考语言",
+                "save_before_preview": "请先保存并启用此连接，再试听。"
+            },
             "manage_providers": {
                 "title": "管理服务商",
                 "refresh": "刷新状态",

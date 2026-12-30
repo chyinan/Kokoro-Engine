@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "id": "piper-synthesize",
+  "revision": "1.0.0",
+  "driver": "http-json-wav@1",
+  "path": "/synthesize",
+  "bindings": {
+    "text": "utterance.text"
+  }
+}

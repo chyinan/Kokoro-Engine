@@ -13,6 +13,7 @@ import {
 import type { ProviderConfigData } from "@/core/types/mod";
 import { getTtsVoiceOptions, stripTtsProviderVoiceId } from "./tts-voice";
 import { GptSovitsFields, OmniVoiceFields } from "./TtsReferenceVoiceFields";
+import { templateDisplayLabel, TemplateTtsConnectionFields } from "./TemplateTtsConnection";
 
 interface TtsProviderCardProps {
     provider: ProviderConfigData;
@@ -157,7 +158,7 @@ export function TtsProviderCard({
                         "text-sm font-heading font-bold uppercase",
                         expanded ? "text-[var(--color-accent)]" : "text-[var(--color-text-primary)]"
                     )}>
-                        {provider.id}
+                        {templateDisplayLabel(provider)}
                     </span>
                 </div>
                 <div className="flex items-center gap-2">
@@ -187,6 +188,10 @@ export function TtsProviderCard({
                         exit={{ height: 0, opacity: 0 }}
                         className="border-t border-[var(--color-border)] p-4 space-y-3 bg-black/20"
                     >
+                        {provider.provider_type === "template_wav" && (
+                            <TemplateTtsConnectionFields provider={provider} onUpdate={onUpdate} />
+                        )}
+
                         {/* Common API Key Field */}
                         {(isOpenAI || provider.provider_type === "azure" || provider.provider_type === "elevenlabs") && (
                             <div>

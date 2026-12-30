@@ -556,6 +556,22 @@
                 "pitch": "ピッチ",
                 "test": "▶ テスト発話"
             },
+            "templates": {
+                "json": "音声テンプレートの JSON を貼り付ける",
+                "import": "テンプレートをインポート",
+                "invalid": "無効または未対応の音声テンプレートです",
+                "import_hint": "インポートすると無効な状態のローカル接続が作成されます。設定して明示的に保存してください。ソフトウェアの導入や接続先の指定は行いません。",
+                "inspect": "リクエストの項目割り当てを確認",
+                "origin_hint": "保存前に、パス・認証情報・クエリを含まない HTTP ループバック IP オリジンを入力してください。",
+                "default_voice": "既定の上流音声",
+                "voice_override": "キャラクターの音声指定（空欄なら接続の既定値）",
+                "language": "言語",
+                "server_asset": "サーバー側の参照音声素材",
+                "server_asset_revision": "素材リビジョン（任意。古いキャッシュの利用を防止）",
+                "reference_text": "参照テキスト",
+                "reference_language": "参照言語",
+                "save_before_preview": "試聴する前に接続を保存して有効にしてください。"
+            },
             "manage_providers": {
                 "title": "プロバイダー管理",
                 "refresh": "状態を更新",

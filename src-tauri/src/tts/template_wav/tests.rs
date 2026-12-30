@@ -277,3 +277,6 @@ fn json_fixed_whole_numbers_must_round_trip_through_the_settings_ui() {
     t["fixed"]["steps"] = json!(9_007_199_254_740_991u64);
     assert!(Template::parse(&t).is_ok());
 }
+
+#[path = "community_contract_tests.rs"]
+mod community_contract_tests;

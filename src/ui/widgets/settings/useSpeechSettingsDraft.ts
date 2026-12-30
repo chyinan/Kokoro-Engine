@@ -233,6 +233,7 @@ export function useSpeechSettingsDraft(
     );
     const ttsProps: TtsTabProps = {
         ttsConfig: localTtsConfig,
+        committedTtsConfig: baselineTtsConfigRef.current,
         onTtsConfigChange: setLocalTtsConfig,
         providers: ttsProviders,
         voices: ttsVoices,

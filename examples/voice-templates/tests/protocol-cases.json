@@ -1,0 +1,58 @@
+[
+  {
+    "template": "piper-1-3",
+    "endpoint": "/",
+    "connection": {},
+    "utterance": "A template smoke test.",
+    "expected": {
+      "text": "A template smoke test."
+    }
+  },
+  {
+    "template": "piper-synthesize",
+    "endpoint": "/synthesize",
+    "connection": {},
+    "utterance": "A template smoke test.",
+    "expected": {
+      "text": "A template smoke test."
+    }
+  },
+  {
+    "template": "kokoro-fastapi",
+    "endpoint": "/v1/audio/speech",
+    "connection": {
+      "model": "kokoro",
+      "default_voice": "af_bella"
+    },
+    "utterance": "A template smoke test.",
+    "expected": {
+      "input": "A template smoke test.",
+      "model": "kokoro",
+      "voice": "af_bella",
+      "response_format": "wav",
+      "stream": false
+    }
+  },
+  {
+    "template": "gpt-sovits-v2-fixed",
+    "endpoint": "/tts",
+    "connection": {
+      "voice": {
+        "language": "en",
+        "server_asset": "samples/reference.wav",
+        "reference_text": "The reference sentence.",
+        "reference_language": "en"
+      }
+    },
+    "utterance": "A template smoke test.",
+    "expected": {
+      "text": "A template smoke test.",
+      "text_lang": "en",
+      "ref_audio_path": "samples/reference.wav",
+      "prompt_text": "The reference sentence.",
+      "prompt_lang": "en",
+      "media_type": "wav",
+      "streaming_mode": false
+    }
+  }
+]

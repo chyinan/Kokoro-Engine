@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "id": "gpt-sovits-v2-fixed",
+  "revision": "1.0.0",
+  "driver": "http-json-wav@1",
+  "path": "/tts",
+  "bindings": {
+    "text": "utterance.text",
+    "text_lang": "voice.language",
+    "ref_audio_path": "voice.server_asset",
+    "prompt_text": "voice.reference_text",
+    "prompt_lang": "voice.reference_language"
+  },
+  "fixed": {
+    "media_type": "wav",
+    "streaming_mode": false
+  }
+}
