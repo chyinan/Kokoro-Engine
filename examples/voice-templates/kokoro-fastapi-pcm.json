@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "id": "kokoro-fastapi-pcm",
+  "revision": "1.0.0",
+  "driver": "http-json-pcm-s16le@1",
+  "pcm": {
+    "sample_rate": 24000,
+    "channels": 1
+  },
+  "path": "/v1/audio/speech",
+  "bindings": {
+    "input": "utterance.text",
+    "model": "connection.model",
+    "voice": "voice.id"
+  },
+  "fixed": {
+    "response_format": "pcm",
+    "stream": true
+  }
+}

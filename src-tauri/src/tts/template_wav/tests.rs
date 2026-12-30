@@ -280,3 +280,6 @@ fn json_fixed_whole_numbers_must_round_trip_through_the_settings_ui() {
 
 #[path = "community_contract_tests.rs"]
 mod community_contract_tests;
+
+#[path = "pcm_tests.rs"]
+mod pcm_tests;

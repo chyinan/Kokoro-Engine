@@ -1,0 +1,21 @@
+{
+  "template": "kokoro-fastapi-pcm",
+  "endpoint": "/v1/audio/speech",
+  "connection": {
+    "model": "kokoro",
+    "default_voice": "fixture-voice"
+  },
+  "utterance": "Fixture.",
+  "expected": {
+    "input": "Fixture.",
+    "model": "kokoro",
+    "voice": "fixture-voice",
+    "response_format": "pcm",
+    "stream": true
+  },
+  "pcm": {
+    "sample_rate": 24000,
+    "channels": 1
+  },
+  "response_mime": "audio/pcm"
+}

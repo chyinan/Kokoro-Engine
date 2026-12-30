@@ -2137,4 +2137,437 @@ mod tests {
     fn non_streaming_pcm_adapter_rejects_incomplete_samples() {
         assert!(wrap_pcm_s16le_as_wav(&[1], 24_000, 1).is_err());
     }
+
+    // Independent D1 manager checks; actual configured transport and loopback.
+    fn pcm_integration_config(origin: &str) -> TtsSystemConfig {
+        serde_json::from_value(serde_json::json!({
+            "default_provider":"template:pcm",
+            "providers":[{
+                "id":"template:pcm","provider_type":"template_wav","base_url":origin,
+                "default_voice":"fixture","model":"kokoro","extra":{"template":{
+                    "schema_version":1,"id":"pcm-test","revision":"1",
+                    "driver":"http-json-pcm-s16le@1","path":"/v1/audio/speech",
+                    "pcm":{"sample_rate":24000,"channels":1},
+                    "bindings":{"input":"utterance.text","voice":"voice.id","model":"connection.model"},
+                    "fixed":{"response_format":"pcm","stream":true}
+                }}
+            }]
+        })).unwrap()
+    }
+
+    fn pcm_integration_payload(text: &str) -> serde_json::Value {
+        serde_json::json!({
+            "input":text,"voice":"fixture","model":"kokoro","response_format":"pcm","stream":true
+        })
+    }
+
+    fn pcm_integration_format() -> AudioFormat {
+        AudioFormat::PcmS16Le {
+            sample_rate: 24_000,
+            channels: 1,
+        }
+    }
+
+    fn pcm_integration_live_bytes(events: &[TtsPlaybackEvent]) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        let mut sequence = 0;
+        for event in events {
+            if let TtsPlaybackEvent::Audio(audio) = event {
+                sequence += 1;
+                assert_eq!(audio.sequence, sequence);
+                assert_eq!(audio.format, Some(pcm_integration_format()));
+                assert!(!audio.data.is_empty());
+                assert!(audio.data.len().is_multiple_of(2));
+                assert!(audio.data.len() <= 16 * 1024, "unbounded live audio event");
+                bytes.extend_from_slice(&audio.data);
+            }
+            assert!(!matches!(event, TtsPlaybackEvent::BrowserDelegate(_)));
+        }
+        bytes
+    }
+
+    #[derive(Default)]
+    struct PcmIntegrationPlayback {
+        events: SyncMutex<Vec<TtsPlaybackEvent>>,
+        audio: Notify,
+    }
+
+    impl TtsPlayback for PcmIntegrationPlayback {
+        fn emit(&self, event: TtsPlaybackEvent) -> Result<(), String> {
+            let is_audio = matches!(event, TtsPlaybackEvent::Audio(_));
+            self.events.lock().unwrap().push(event);
+            if is_audio {
+                self.audio.notify_one();
+            }
+            Ok(())
+        }
+    }
+
+    // The HTTP server must not emit its tail/EOF before the actual manager
+    // has emitted a positive complete-frame event. Fragments deliberately
+    // split a sample. No timing assertion depends on fixed sleeps.
+    async fn pcm_integration_gated_server(
+        prefix: Vec<u8>,
+        tail: Vec<u8>,
+    ) -> (
+        String,
+        tokio::sync::oneshot::Sender<()>,
+        tokio::task::JoinHandle<bool>,
+    ) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let (release, released) = tokio::sync::oneshot::channel::<()>();
+        let task = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            let (body_offset, body_length) = loop {
+                let mut bytes = [0u8; 1024];
+                let n = socket.read(&mut bytes).await.unwrap();
+                assert!(n > 0);
+                request.extend_from_slice(&bytes[..n]);
+                assert!(request.len() < 64 * 1024);
+                if let Some(header_end) = request.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let header = std::str::from_utf8(&request[..header_end]).unwrap();
+                    assert!(header.starts_with("POST /v1/audio/speech HTTP/1.1\r\n"));
+                    let length = header
+                        .lines()
+                        .filter_map(|line| line.split_once(':'))
+                        .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+                        .map(|(_, value)| value.trim().parse::<usize>().unwrap())
+                        .unwrap();
+                    assert!(length < 32 * 1024);
+                    break (header_end + 4, length);
+                }
+            };
+            while request.len() < body_offset + body_length {
+                let mut bytes = [0u8; 1024];
+                let n = socket.read(&mut bytes).await.unwrap();
+                assert!(n > 0);
+                request.extend_from_slice(&bytes[..n]);
+            }
+            let body: serde_json::Value =
+                serde_json::from_slice(&request[body_offset..body_offset + body_length]).unwrap();
+            assert_eq!(body, pcm_integration_payload("Fixture."));
+            socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: audio/pcm\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n").await.unwrap();
+            async fn write_chunk(socket: &mut tokio::net::TcpStream, bytes: &[u8]) {
+                socket
+                    .write_all(format!("{:x}\r\n", bytes.len()).as_bytes())
+                    .await
+                    .unwrap();
+                socket.write_all(bytes).await.unwrap();
+                socket.write_all(b"\r\n").await.unwrap();
+                socket.flush().await.unwrap();
+            }
+            write_chunk(&mut socket, &prefix[..1]).await;
+            write_chunk(&mut socket, &prefix[1..]).await;
+            let mut read = [0u8; 8];
+            tokio::select! {
+                release = released => {
+                    if release.is_err() { return false; }
+                    if !tail.is_empty() { write_chunk(&mut socket, &tail).await; }
+                    socket.write_all(b"0\r\n\r\n").await.unwrap();
+                    socket.shutdown().await.unwrap();
+                    true
+                }
+                peer = socket.read(&mut read) => {
+                    assert!(matches!(peer, Ok(0) | Err(_)), "unexpected extra request bytes");
+                    false
+                }
+            }
+        });
+        (origin, release, task)
+    }
+
+    #[tokio::test]
+    async fn pcm_integration_gate_and_complete_only_cache() {
+        use std::time::Duration;
+        let prefix: Vec<u8> = [1, 0, 255, 127].repeat(2400); // 4800 mono frames = 200 ms
+        let tail = vec![0, 128, 255, 255];
+        let mut expected = prefix.clone();
+        expected.extend_from_slice(&tail);
+        let (origin, release, server) = pcm_integration_gated_server(prefix, tail).await;
+        let service = TtsService::init_from_config(&pcm_integration_config(&origin)).await;
+        let playback = PcmIntegrationPlayback::default();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let (result, ()) = tokio::join!(
+                service.speak(
+                    &playback,
+                    None,
+                    "Fixture.".into(),
+                    Some("template:pcm".into()),
+                    None,
+                    "first".into()
+                ),
+                async {
+                    playback.audio.notified().await;
+                    let events = playback.events.lock().unwrap();
+                    assert!(!events.iter().any(|e| matches!(e, TtsPlaybackEvent::End(_))));
+                    let bytes = pcm_integration_live_bytes(&events);
+                    assert!(!bytes.is_empty() && bytes.len() <= 9_600);
+                    assert_eq!(bytes, expected[..bytes.len()]);
+                    drop(events);
+                    // If buffered to EOF, this notification never occurs.
+                    release.send(()).unwrap();
+                }
+            );
+            result.unwrap();
+        })
+        .await
+        .expect("PCM first frame must arrive before response EOF");
+        assert!(server.await.unwrap());
+        {
+            let events = playback.events.lock().unwrap();
+            assert_eq!(pcm_integration_live_bytes(&events), expected);
+            assert!(
+                matches!(events.last(), Some(TtsPlaybackEvent::End(end)) if matches!(end.status,TtsFinishStatus::Completed))
+            );
+        }
+        assert_eq!(service.cache.read().await.len(), 1);
+
+        // Server is gone: this can succeed only via the complete PCM cache.
+        let replay = RecordingPlayback::default();
+        service
+            .speak(
+                &replay,
+                None,
+                "Fixture.".into(),
+                Some("template:pcm".into()),
+                None,
+                "replay".into(),
+            )
+            .await
+            .unwrap();
+        let events = replay.events.lock().unwrap();
+        let [TtsPlaybackEvent::Start(_), TtsPlaybackEvent::Audio(audio), TtsPlaybackEvent::End(end)] =
+            events.as_slice()
+        else {
+            panic!("expected a single complete cached PCM response");
+        };
+        assert_eq!(audio.format, Some(pcm_integration_format()));
+        assert_eq!(audio.data, expected);
+        assert!(matches!(end.status, TtsFinishStatus::Completed));
+    }
+
+    #[tokio::test]
+    async fn pcm_integration_gated_late_error_or_cancel_never_caches() {
+        use std::time::Duration;
+        for cancel in [false, true] {
+            let prefix = [1u8, 0, 255, 127].repeat(2400);
+            let (origin, release, server) = pcm_integration_gated_server(prefix, vec![0x55]).await;
+            let mut cfg = pcm_integration_config(&origin);
+            // Even if a conventional fallback exists, the explicitly selected
+            // template must not silently delegate after a late error.
+            cfg.providers.push(
+                serde_json::from_value(serde_json::json!({
+                    "id":"browser","provider_type":"browser"
+                }))
+                .unwrap(),
+            );
+            let service = TtsService::init_from_config(&cfg).await;
+            let playback = PcmIntegrationPlayback::default();
+            let mut release = Some(release);
+            tokio::time::timeout(Duration::from_secs(5), async {
+                let (result, ()) = tokio::join!(
+                    service.speak(
+                        &playback,
+                        None,
+                        "Fixture.".into(),
+                        Some("template:pcm".into()),
+                        None,
+                        "request".into()
+                    ),
+                    async {
+                        playback.audio.notified().await;
+                        if cancel {
+                            assert!(service.cancel_request(Some("request")).await);
+                        } else {
+                            release.take().unwrap().send(()).unwrap();
+                        }
+                    }
+                );
+                if cancel {
+                    assert!(result.is_ok());
+                } else {
+                    assert!(result.is_err());
+                }
+            })
+            .await
+            .expect("late error or cancellation must terminate promptly");
+            assert_eq!(service.cache.read().await.len(), 0);
+            assert_eq!(
+                tokio::time::timeout(Duration::from_secs(2), server)
+                    .await
+                    .expect("client must disconnect")
+                    .unwrap(),
+                !cancel
+            );
+            let events = playback.events.lock().unwrap();
+            let bytes = pcm_integration_live_bytes(&events);
+            assert!(!bytes.is_empty());
+            assert!(bytes.len() <= 9_600);
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|e| matches!(e, TtsPlaybackEvent::Error(_)))
+                    .count(),
+                usize::from(!cancel)
+            );
+            assert!(
+                matches!(events.last(), Some(TtsPlaybackEvent::End(end)) if matches!((&end.status,cancel),(TtsFinishStatus::Cancelled,true)|(TtsFinishStatus::Error,false)))
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn pcm_integration_file_and_snapshot_exact_wav() {
+        use wiremock::{
+            matchers::{body_json, method, path},
+            Mock, MockServer, ResponseTemplate,
+        };
+        let server = MockServer::start().await;
+        let raw = vec![1, 0, 255, 127, 0, 128, 255, 255];
+        Mock::given(method("POST"))
+            .and(path("/v1/audio/speech"))
+            .and(body_json(pcm_integration_payload("Fixture.")))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(raw.clone(), "audio/pcm"))
+            .expect(3)
+            .mount(&server)
+            .await;
+        let service = TtsService::init_from_config(&pcm_integration_config(&server.uri())).await;
+        let expected = wrap_pcm_s16le_as_wav(&raw, 24_000, 1).unwrap();
+        assert_eq!(
+            service.synthesize_text("Fixture.", None).await.unwrap(),
+            expected
+        );
+        assert_eq!(
+            service
+                .execution_snapshot(None, None)
+                .await
+                .unwrap()
+                .synthesize("Fixture.")
+                .await
+                .unwrap(),
+            expected
+        );
+        for id in ["new", "cached"] {
+            let playback = RecordingPlayback::default();
+            service
+                .speak(
+                    &playback,
+                    None,
+                    "Fixture.".into(),
+                    Some("template:pcm".into()),
+                    None,
+                    id.into(),
+                )
+                .await
+                .unwrap();
+            let events = playback.events.lock().unwrap();
+            assert_eq!(pcm_integration_live_bytes(&events), raw);
+        }
+        assert_eq!(server.received_requests().await.unwrap().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn pcm_integration_file_consumers_reject_late_partial_frame() {
+        use std::time::Duration;
+        for snapshot in [false, true] {
+            let (origin, release, server) =
+                pcm_integration_gated_server([1u8, 0].repeat(4_800), vec![77]).await;
+            let service = TtsService::init_from_config(&pcm_integration_config(&origin)).await;
+            release.send(()).unwrap();
+            let result = tokio::time::timeout(Duration::from_secs(5), async {
+                if snapshot {
+                    service
+                        .execution_snapshot(None, None)
+                        .await
+                        .unwrap()
+                        .synthesize("Fixture.")
+                        .await
+                } else {
+                    service.synthesize_text("Fixture.", None).await
+                }
+            })
+            .await
+            .unwrap();
+            assert!(
+                result.is_err(),
+                "must not export a valid-looking WAV from a malformed stream"
+            );
+            assert!(server.await.unwrap());
+            assert_eq!(service.cache.read().await.len(), 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn pcm_integration_multiple_sentences_preserve_order_and_stop_on_closed_output() {
+        use wiremock::{
+            matchers::{body_json, method, path},
+            Mock, MockServer, ResponseTemplate,
+        };
+        // A synchronous closed/overloaded output sink is the backend failure
+        // contract, not a claim of feedback/backpressure from real WebView.
+        #[derive(Default)]
+        struct PendingSink {
+            state: SyncMutex<(usize, Vec<TtsPlaybackEvent>)>,
+        }
+        impl TtsPlayback for PendingSink {
+            fn emit(&self, event: TtsPlaybackEvent) -> Result<(), String> {
+                let mut state = self.state.lock().unwrap();
+                if let TtsPlaybackEvent::Audio(audio) = &event {
+                    if audio.data.len() > 1_000_000 - state.0 {
+                        return Err("fixture pending audio limit".into());
+                    }
+                    state.0 += audio.data.len();
+                }
+                state.1.push(event);
+                Ok(())
+            }
+        }
+        let server = MockServer::start().await;
+        for (text, value) in [("One.", 1u8), ("Two.", 2u8), ("Three.", 3u8)] {
+            Mock::given(method("POST"))
+                .and(path("/v1/audio/speech"))
+                .and(body_json(pcm_integration_payload(text)))
+                .respond_with(
+                    ResponseTemplate::new(200).set_body_raw(vec![value; 640_000], "audio/pcm"),
+                )
+                .mount(&server)
+                .await;
+        }
+        let service = TtsService::init_from_config(&pcm_integration_config(&server.uri())).await;
+        let sink = PendingSink::default();
+        assert!(service
+            .speak(
+                &sink,
+                None,
+                "One.Two.Three.".into(),
+                Some("template:pcm".into()),
+                None,
+                "long".into()
+            )
+            .await
+            .is_err());
+        let reqs = server.received_requests().await.unwrap();
+        assert_eq!(
+            reqs.len(),
+            2,
+            "must not initiate a third sentence after closed output"
+        );
+        assert_eq!(
+            service.cache.read().await.len(),
+            1,
+            "only completed first sentence cached"
+        );
+        let state = sink.state.lock().unwrap();
+        let bytes = pcm_integration_live_bytes(&state.1);
+        assert_eq!(bytes.len(), state.0);
+        assert!(bytes.len() > 640_000 && bytes.len() <= 1_000_000);
+        assert!(bytes[..640_000].iter().all(|&v| v == 1));
+        assert!(bytes[640_000..].iter().all(|&v| v == 2));
+        assert!(
+            matches!(state.1.last(),Some(TtsPlaybackEvent::End(end)) if matches!(end.status,TtsFinishStatus::Error))
+        );
+    }
 }

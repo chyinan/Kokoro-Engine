@@ -5,7 +5,7 @@ const bytes = new TextEncoder();
 const decode = new TextDecoder("utf-8", { ignoreBOM: true });
 const sources = new Set(["utterance.text", "connection.model", "voice.id", "voice.language",
   "voice.server_asset", "voice.reference_text", "voice.reference_language"]);
-const properties = new Set(["schema_version", "id", "revision", "driver", "path", "bindings", "fixed"]);
+const properties = new Set(["schema_version", "id", "revision", "driver", "path", "bindings", "fixed", "pcm"]);
 const object = (x) => x !== null && typeof x === "object" && !Array.isArray(x);
 const fail = (field, why) => { throw new Error(`${field}: ${why}`); };
 const validWord = (x, re) => typeof x === "string" && x.length > 0 && x.length <= 64 && re.test(x);
@@ -20,7 +20,17 @@ export function parseVoiceTemplate(text) {
   let t;
   try { t = JSON.parse(text); } catch { fail("JSON", "invalid JSON document"); }
   if (!object(t) || Object.keys(t).some((key) => !properties.has(key))) fail("template", "unexpected fields");
-  if (t.schema_version !== 1 || t.driver !== "http-json-wav@1") fail("driver/schema_version", "expected http-json-wav@1, version 1");
+  if (t.schema_version !== 1 || (t.driver !== "http-json-wav@1" && t.driver !== "http-json-pcm-s16le@1"))
+    fail("driver/schema_version", "expected http-json-wav@1 or http-json-pcm-s16le@1, version 1");
+  if (t.driver === "http-json-pcm-s16le@1") {
+    const pcm = t.pcm;
+    if (!object(pcm) || Object.keys(pcm).some(key => key !== "sample_rate" && key !== "channels") ||
+        !Number.isInteger(pcm.sample_rate) || pcm.sample_rate < 8000 || pcm.sample_rate > 192000 ||
+        (pcm.channels !== 1 && pcm.channels !== 2))
+      fail("pcm", "expected sample_rate (integer 8000–192000) and channels (1 or 2)");
+  } else if ("pcm" in t) {
+    fail("pcm", "only http-json-pcm-s16le@1 accepts a PCM descriptor");
+  }
   for (const key of ["id", "revision"]) {
     if (!validWord(t[key], /^[A-Za-z0-9._-]+$/)) fail(key, "expected 1–64 ASCII letters, digits, dots, dashes or underscores");
   }

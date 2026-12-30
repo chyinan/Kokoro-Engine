@@ -17,6 +17,44 @@ for (const sample of cases) {
   });
 }
 
+const pcmCase = JSON.parse(await fixture("tests/pcm-protocol-case.json"));
+const pcmExample = JSON.parse(await fixture(pcmCase.template + ".json"));
+test("editor accepts the pinned incremental PCM example and preserves its declared request and format", () => {
+  const t = parseVoiceTemplate(JSON.stringify(pcmExample));
+  assert.equal(t.driver, "http-json-pcm-s16le@1");
+  assert.equal(t.path, pcmCase.endpoint);
+  assert.deepEqual(t.pcm, pcmCase.pcm);
+  assert.deepEqual(t.fixed, { response_format: "pcm", stream: true });
+});
+for (const [sample_rate, channels] of [[8000, 1], [192000, 2], [24000, 1]]) {
+  test(`PCM accepts explicit format ${sample_rate}/${channels}`, () => {
+    const pcm = { sample_rate, channels };
+    assert.deepEqual(parseVoiceTemplate(JSON.stringify({ ...pcmExample, pcm })).pcm, pcm);
+  });
+}
+for (const [reason, pcm] of [
+  ["missing", undefined], ["null", null], ["array", [24000, 1]], ["empty", {}],
+  ["extra MIME", { sample_rate: 24000, channels: 1, mime_type: "audio/L16" }],
+  ["extra encoding", { sample_rate: 24000, channels: 1, endian: "big" }],
+  ["missing rate", { channels: 1 }], ["missing channels", { sample_rate: 24000 }],
+  ["low rate", { sample_rate: 7999, channels: 1 }], ["high rate", { sample_rate: 192001, channels: 1 }],
+  ["fractional rate", { sample_rate: 24000.5, channels: 1 }], ["string rate", { sample_rate: "24000", channels: 1 }],
+  ["boolean rate", { sample_rate: true, channels: 1 }],
+  ["zero channels", { sample_rate: 24000, channels: 0 }], ["surround", { sample_rate: 24000, channels: 3 }],
+  ["fractional channels", { sample_rate: 24000, channels: 1.5 }], ["string channels", { sample_rate: 24000, channels: "1" }],
+  ["boolean channels", { sample_rate: 24000, channels: true }],
+]) test("PCM rejects " + reason + " format", () => assert.throws(
+  () => parseVoiceTemplate(JSON.stringify({ ...pcmExample, pcm })), /pcm/));
+test("WAV still rejects any pcm descriptor (including null)", async () => {
+  const wav = JSON.parse(await fixture("kokoro-fastapi.json"));
+  for (const pcm of [null, { sample_rate: 24000, channels: 1 }])
+    assert.throws(() => parseVoiceTemplate(JSON.stringify({ ...wav, pcm })));
+});
+test("PCM cannot choose its own MIME, encoding, or HTTP headers", () => {
+  for (const unsafe of [{ mime_type: "audio/pcm" }, { encoding: "base64" }, { headers: { authorization: "example" } }])
+    assert.throws(() => parseVoiceTemplate(JSON.stringify({ ...pcmExample, ...unsafe })));
+});
+
 const base = JSON.parse(await fixture("piper-1-3.json"));
 const parse = (patch) => parseVoiceTemplate(JSON.stringify({ ...base, ...patch }));
 for (const [reason, patch] of [
@@ -52,6 +90,10 @@ test("creator's offline CLI accepts an example and fails cleanly without exposin
   assert.equal(ok.status, 0);
   assert.match(ok.stdout, /no network request/);
   assert.equal(ok.stderr, "");
+  const pcm = run(fileURLToPath(new URL("kokoro-fastapi-pcm.json", here)));
+  assert.equal(pcm.status, 0);
+  assert.match(pcm.stdout, /valid http-json-pcm-s16le@1 template; no network request/);
+  assert.equal(pcm.stderr, "");
   assert.equal(run().status, 2);
   const dir = await mkdtemp(join(tmpdir(), "kokoro-template-test-"));
   try {

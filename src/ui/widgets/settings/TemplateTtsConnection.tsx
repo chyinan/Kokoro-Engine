@@ -87,6 +87,9 @@ export function TemplateTtsConnectionFields({ provider, onUpdate }: {
     return (
         <>
             <p className="text-xs">{template.id} · {template.revision} · POST {template.path}</p>
+            {template.driver === "http-json-pcm-s16le@1" && (
+                <p className="text-xs">PCM S16LE · {template.pcm.sample_rate} Hz · {template.pcm.channels} ch</p>
+            )}
             <details className="text-xs">
                 <summary>{t("settings.tts.templates.inspect")}</summary>
                 <pre className="max-h-52 overflow-auto whitespace-pre-wrap break-all">{JSON.stringify(template, null, 2)}</pre>
