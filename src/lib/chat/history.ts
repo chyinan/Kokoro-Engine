@@ -44,8 +44,7 @@ function parseDenyKind(meta: Record<string, unknown> | null, errorText: string, 
 export function buildChatMessagesFromConversation(msgs: ConversationMessage[]): ChatHistoryMessage[] {
     const chatMsgs: ChatHistoryMessage[] = [];
     const turnToAssistantIndex = new Map<string, number>();
-    const pendingToolsByTurn = new Map<string, ToolTraceItem[]>();
-    const pendingTurnOrder: string[] = [];
+    const pendingToolsByTurn = new Map<string, { index: number; tools: ToolTraceItem[] }>();
 
     for (const m of msgs) {
         let meta: Record<string, unknown> | null = null;
@@ -96,13 +95,9 @@ export function buildChatMessagesFromConversation(msgs: ConversationMessage[]): 
                     tools: [...(target.tools || []), toolEntry],
                 };
             } else if (turnId) {
-                if (!pendingToolsByTurn.has(turnId)) {
-                    pendingTurnOrder.push(turnId);
-                }
-                pendingToolsByTurn.set(turnId, [
-                    ...(pendingToolsByTurn.get(turnId) || []),
-                    toolEntry,
-                ]);
+                const pending = pendingToolsByTurn.get(turnId);
+                if (pending) pending.tools.push(toolEntry);
+                else pendingToolsByTurn.set(turnId, { index: chatMsgs.length, tools: [toolEntry] });
             }
             continue;
         }
@@ -146,7 +141,7 @@ export function buildChatMessagesFromConversation(msgs: ConversationMessage[]): 
             }
 
             const text = stripStoredMarkup(m.content).trim();
-            const pendingTools = turnId ? pendingToolsByTurn.get(turnId) : undefined;
+            const pendingTools = turnId ? pendingToolsByTurn.get(turnId)?.tools : undefined;
 
             chatMsgs.push({
                 id: m.id,
@@ -169,15 +164,17 @@ export function buildChatMessagesFromConversation(msgs: ConversationMessage[]): 
         chatMsgs.push({ id: m.id, role: "user", text: m.content });
     }
 
-    for (const turnId of pendingTurnOrder) {
-        const tools = pendingToolsByTurn.get(turnId);
-        if (!tools || tools.length === 0) continue;
-        chatMsgs.push({
+    // A completed tool-only turn has no assistant row to own its results.
+    // Place the group at the first tool row, not after later conversation turns.
+    let inserted = 0;
+    for (const [turnId, { index, tools }] of pendingToolsByTurn) {
+        chatMsgs.splice(index + inserted, 0, {
             role: "kokoro",
             text: "",
             turnId,
             tools,
         });
+        inserted += 1;
     }
 
     return chatMsgs;
