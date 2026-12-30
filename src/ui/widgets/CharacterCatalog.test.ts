@@ -560,3 +560,44 @@ describe("main character catalog actions", () => {
     expect(result).toBeNull();
   });
 });
+
+it("confirms a customized character reset before applying it", async () => {
+  const actions=dependencies();
+  const character: CharacterRecord = {
+    ...emptyCharacterDetails, id:"mine",name:"Mine",persona:"My own long-form persona",
+    description:"My own text",user_nickname:"User",source_format:"template",
+    created_at:1,updated_at:2,user_modified_at:2,
+    template_id:"template-character",template_version:"1.0.0",avatar_path:"character-instance-resource://mine/avatar.png"
+  };
+  const {root,container}=renderOpenCatalog(character,{templates:[template("1.0.0","Original")],actions});
+  expect(actions.restoreCharacterDefaults).not.toHaveBeenCalled();
+  const reset=container.querySelector<HTMLButtonElement>('button[aria-label="characterCatalog.restoreDefault"]')!;
+  await act(async()=>reset.click());
+  expect(document.querySelector("dialog[open]")).not.toBeNull();
+  expect(actions.restoreCharacterDefaults).not.toHaveBeenCalled();
+  const dialog = document.querySelector<HTMLDialogElement>("dialog[open]")!;
+  expect(document.activeElement).toBe(dialog.querySelector('button[type="button"]'));
+  await act(async () => dialog.querySelector<HTMLButtonElement>('button[type="button"]')!.click());
+  expect(actions.restoreCharacterDefaults).not.toHaveBeenCalled();
+  await act(async()=>reset.click());
+  const next = document.querySelector<HTMLDialogElement>("dialog[open]")!;
+  await act(async () => next.querySelector('form')!.dispatchEvent(new Event('submit', {bubbles: true, cancelable: true})));
+  expect(actions.restoreCharacterDefaults).toHaveBeenCalledExactlyOnceWith("mine");
+  act(()=>root.unmount());container.remove();
+});
+
+it("keeps the exact package identity in avatars with identical relative filenames", async () => {
+  const {mapCharacterAvatarUrl}=await import("./character-avatar-url");
+  const id1="spring", id2="winter";
+  const {root,container}=renderOpenCatalog(null, {
+    characters:[id1,id2].map(id=>({...emptyCharacterDetails,id,name:id,persona:"test",description:"test",user_nickname:"User",source_format:"template",created_at:1,updated_at:1,template_id:id,template_version:"1.0.0",avatar_path:"avatar.png"})),
+    templates:[id1,id2].map(id=>({...template("1.0.0","Test"),id,avatar:"avatar.png"})),
+  });
+  const paths=[...container.querySelectorAll<HTMLImageElement>('[role="option"] img')].map(img=>img.getAttribute("src"));
+  expect(paths).toEqual(["character-instance-resource://template-avatar/spring/1.0.0","character-instance-resource://template-avatar/winter/1.0.0"]);
+  const converter=vi.fn((path:string)=>'http://asset.localhost/'+encodeURIComponent(path));
+  const urls=paths.map(path=>mapCharacterAvatarUrl(path!,converter,"windows"));
+  expect(urls).toEqual(["http://character-instance-resource.localhost/template-avatar/spring/1.0.0","http://character-instance-resource.localhost/template-avatar/winter/1.0.0"]);
+  expect(converter).not.toHaveBeenCalled();
+  act(()=>root.unmount());container.remove();
+});

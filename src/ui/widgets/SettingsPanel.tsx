@@ -1,3 +1,4 @@
+import { characterAvatarPath } from "./character-avatar-url";
 // pattern: Imperative Shell
 
 import { AppLanguageSelect } from "./settings/AppLanguageSelect";
@@ -667,7 +668,7 @@ export default function SettingsPanel(props: SettingsPanelProps) {
     const character = charactersProp?.find(item => item.id === activeCharacterId);
     let portrait: string | undefined;
     if (character?.avatar_path && resolveAvatarUrl) {
-        portrait = resolveAvatarUrl(character.avatar_path);
+        portrait = resolveAvatarUrl(characterAvatarPath(character) ?? character.avatar_path);
     } else if (localVrmModel === DEFAULT_VRM_MODEL_ID || (!localVrmModel && !import.meta.env.KOKORO_HAS_HIYORI)) {
         portrait = previewArt.vrm?.portrait;
     } else if (!localVrmModel && (!distribution.allowCustomLive2d || !localCustomModelPath

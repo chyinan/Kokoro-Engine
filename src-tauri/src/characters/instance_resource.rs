@@ -78,3 +78,24 @@ pub fn parse_instance_avatar_request(host: Option<&str>, path: &str) -> Option<(
     }
     Some((instance_id.to_string(), relative.to_string()))
 }
+
+/// Presentation-only reference to the declared portrait of an immutable
+/// installed package. The request never supplies a filesystem path.
+pub(crate) fn parse_template_avatar_request<'a>(
+    host: Option<&str>,
+    path: &'a str,
+) -> Option<(&'a str, &'a str)> {
+    let host = host?;
+    let clean = path.strip_prefix('/')?;
+    let identity = if host.eq_ignore_ascii_case("template-avatar") {
+        clean
+    } else if host.eq_ignore_ascii_case("character-instance-resource.localhost")
+        || host.eq_ignore_ascii_case("localhost")
+    {
+        clean.strip_prefix("template-avatar/")?
+    } else {
+        return None;
+    };
+    let (id, version) = identity.split_once('/')?;
+    (!id.is_empty() && !version.is_empty() && !version.contains('/')).then_some((id, version))
+}

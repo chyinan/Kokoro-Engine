@@ -426,6 +426,45 @@ fn bundled_roster_matches_the_two_embedded_avatars() {
     let kokoro = entries[0].manifest.runtime.as_ref().unwrap();
     assert!(kokoro.vrm_model.is_none() && kokoro.live2d_model.is_none());
     let tsumugi = entries[1].manifest.runtime.as_ref().unwrap();
-    assert_eq!(tsumugi.vrm_model.as_deref(), Some(crate::vrm::DEFAULT_MODEL_ID));
+    assert_eq!(
+        tsumugi.vrm_model.as_deref(),
+        Some(crate::vrm::DEFAULT_MODEL_ID)
+    );
     assert!(tsumugi.live2d_model.is_none());
+}
+
+#[test]
+fn template_portraits_resolve_the_exact_package_and_version() {
+    let profile = tempfile::tempdir().unwrap();
+    let catalog = CharacterCatalog::new(profile.path().to_owned(), semver::Version::new(0, 5, 1));
+    for (id, version, bytes) in [
+        ("spring", "1.0.0", b"red".as_slice()),
+        ("winter", "1.0.0", b"blue".as_slice()),
+        ("spring", "2.0.0", b"green".as_slice()),
+    ] {
+        let dir = profile.path().join(id).join(version);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("LICENSE"), "Test fixture").unwrap();
+        std::fs::write(dir.join("avatar.PNG"), bytes).unwrap();
+        std::fs::write(
+            dir.join("character.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema_version":1,"id":id,"version":version,"engine_version":">=0.5.1",
+                "name":id,"description":"Test","persona":"Test","greeting":"Hello",
+                "author":"Test","license":"CC0-1.0","avatar":"avatar.PNG"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            std::fs::read(catalog.template_avatar_path(id, version).unwrap()).unwrap(),
+            bytes
+        );
+    }
+    assert_eq!(
+        std::fs::read(catalog.template_avatar_path("spring", "1.0.0").unwrap()).unwrap(),
+        b"red"
+    );
+    assert!(catalog.template_avatar_path("../spring", "1.0.0").is_none());
+    assert!(catalog.template_avatar_path("spring", "3.0.0").is_none());
 }

@@ -223,31 +223,7 @@ pub fn create_request_from_manifest(
     if manifest.id != request.template_id || manifest.version != request.template_version {
         return Err("selected template does not match the requested id and version".to_string());
     }
-    let mut localized = manifest.clone();
-    if let Some(language) = request.language.as_deref() {
-        let tag = language.replace('_', "-");
-        let base = tag.split('-').next().unwrap_or_default();
-        if let Some((key, copy)) = [tag.as_str(), base].into_iter().find_map(|candidate| {
-            manifest
-                .locales
-                .iter()
-                .find(|(key, _)| key.eq_ignore_ascii_case(candidate))
-        }) {
-            localized.name.clone_from(&copy.name);
-            localized.description.clone_from(&copy.description);
-            if let Some(greeting) = &copy.greeting {
-                localized.greeting.clone_from(greeting);
-            }
-            if let Some(runtime) = localized.runtime.as_mut() {
-                if runtime.response_language.is_some()
-                    && runtime.response_language == manifest.locale
-                {
-                    runtime.response_language = Some(key.clone());
-                }
-            }
-            localized.locale = Some(key.clone());
-        };
-    }
+    let localized = manifest.localized_for_language(request.language.as_deref());
     let manifest = &localized;
     let template_snapshot_json = serde_json::to_string(manifest)
         .map_err(|error| format!("failed to serialize template snapshot: {error}"))?;
@@ -274,6 +250,23 @@ pub fn create_request_from_manifest(
     })
 }
 
+pub(crate) fn localized_reconciliation_manifest(
+    character: &CharacterRecord,
+    new_manifest: &CharacterTemplateManifest,
+) -> Result<CharacterTemplateManifest, String> {
+    let old_manifest = stored_manifest(character)?;
+    Ok(new_manifest.localized_for_language(old_manifest.locale.as_deref()))
+}
+
+fn stored_manifest(character: &CharacterRecord) -> Result<CharacterTemplateManifest, String> {
+    let snapshot = character
+        .template_snapshot_json
+        .as_deref()
+        .ok_or_else(|| "character has no template snapshot".to_string())?;
+    CharacterTemplateManifest::from_json(snapshot)
+        .map_err(|error| format!("invalid stored template snapshot: {error}"))
+}
+
 pub fn build_reconcile_preview(
     character: &CharacterRecord,
     new_manifest: &CharacterTemplateManifest,
@@ -289,12 +282,7 @@ pub fn build_reconcile_preview(
     if template_id != new_manifest.id {
         return Err("new template id does not match the character origin".to_string());
     }
-    let old_snapshot = character
-        .template_snapshot_json
-        .as_deref()
-        .ok_or_else(|| "character has no template snapshot".to_string())?;
-    let old_manifest = CharacterTemplateManifest::from_json(old_snapshot)
-        .map_err(|error| format!("invalid stored template snapshot: {error}"))?;
+    let old_manifest = stored_manifest(character)?;
     let old_fields = CharacterTemplateFields::from(&old_manifest);
     let runtime: CharacterRuntimeProfile = serde_json::from_str(&character.runtime_profile_json)
         .map_err(|error| format!("invalid character runtime profile: {error}"))?;
@@ -314,7 +302,8 @@ pub fn build_reconcile_preview(
         assets: old_fields.assets.clone(),
         runtime: Some(runtime),
     };
-    let new_fields = CharacterTemplateFields::from(new_manifest);
+    let localized = new_manifest.localized_for_language(old_manifest.locale.as_deref());
+    let new_fields = CharacterTemplateFields::from(&localized);
     let merge = merge_character_template(&old_fields, &user_fields, &new_fields);
 
     Ok(ReconcileCharacterTemplatePreview {

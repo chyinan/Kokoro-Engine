@@ -1861,14 +1861,15 @@ function App({ revealApp }: { revealApp?: () => void }) {
               setSettingsOpen(true);
             }}
             onInstallMemoryModel={memoryModelDialog.installOptional}
-            characters={characters.map<OnboardingCharacter>((character) => ({
-              id: character.id,
-              name: character.name,
-              description: character.description?.trim() || character.persona,
-              avatarPath: character.avatar_path
-                ? mapCharacterAvatarUrl(character.avatar_path, convertFileSrc)
-                : characterAvatarPath(character),
-            }))}
+            characters={characters.map<OnboardingCharacter>((character) => {
+              const path = characterAvatarPath(character);
+              return {
+                id: character.id,
+                name: character.name,
+                description: character.description?.trim() || character.persona,
+                avatarPath: path ? mapCharacterAvatarUrl(path, convertFileSrc) : null,
+              };
+            })}
           />
         </Suspense>
       )}
