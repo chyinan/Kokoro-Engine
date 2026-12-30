@@ -156,7 +156,7 @@ describe("deleteCharacterWithLegacySource", () => {
         expect(deps.deleteCharacter).not.toHaveBeenCalled();
         release();
         await Promise.all([migration, deletion]);
-        expect(order.at(-1)).toBe("deleted");
+        expect(order[order.length - 1]).toBe("deleted");
         expect(order[0]).toBe("created");
     });
 });

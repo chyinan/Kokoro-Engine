@@ -21,7 +21,6 @@ const defaultDependencies: LegacyCharacterMigrationDependencies = {
     remove: (id) => characterDb.remove(id),
     createCharacter,
     createCharacterWithAvatar,
-    deleteCharacter,
     listCharacters,
 };
 
