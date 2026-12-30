@@ -396,7 +396,8 @@ describe("SettingsPanel persona lifecycle and isolation", () => {
     await action("manage:night-theme");
     expect(container.querySelectorAll("[data-installed-mod]")).toHaveLength(2);
     expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === "list_registry_entries")).toHaveLength(2);
-    expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === "list_character_templates")).toHaveLength(1);
+    // Installed content includes exact character versions as well as MODs.
+    expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === "list_character_templates")).toHaveLength(2);
   });
 
   it("keeps runtime load and stop separate from removing the installed package", async () => {

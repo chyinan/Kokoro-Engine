@@ -1460,6 +1460,7 @@ export type InstalledContentPackage = {
     readonly content_type: "character" | "mod";
     readonly id: string;
     readonly version: string;
+    readonly name?: string;
 };
 
 export async function listInstalledContent(): Promise<Array<InstalledContentPackage>> {
@@ -1469,6 +1470,7 @@ export async function listInstalledContent(): Promise<Array<InstalledContentPack
             content_type: "character" as const,
             id: character.id,
             version: character.version,
+            name: character.name,
         })),
         ...mods.map((mod) => ({
             content_type: "mod" as const,

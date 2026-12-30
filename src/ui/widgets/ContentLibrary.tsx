@@ -19,7 +19,7 @@ import {
   groupMods, type ModFilter, createContentLibraryState, contentKey, getActionableContentError, getContentTrustLabel, getContentVersionState,
   getSafePreviewUrl, getUrlInstallWarning, reduceContentLibraryState, selectRegistryEntries,
   type ContentActionableError, type ContentLibraryEvent, type ContentLibraryEntry,
-  type ContentOperation, type ContentUrlWarning,
+  type ContentOperation, type ContentUrlWarning, type InstalledContentPackage as CharacterPackage,
 } from "./content-library-state";
 import "./content-workspace.css";
 
@@ -41,7 +41,7 @@ export type ContentLibraryDependencies = {
   readonly installMod: (entry: Readonly<RegistryEntry>, permissionConfirmed: boolean, registryUrl?: string) => Promise<ModManifest | void>;
   readonly installModFromUrl?: (url: string, permissionConfirmed: boolean) => Promise<ModManifest | void>;
   readonly update: (entry: Readonly<RegistryEntry>, permissionConfirmed: boolean, registryUrl?: string) => Promise<ModManifest | void>;
-  readonly removeCharacter?: (entry: Readonly<RegistryEntry>) => Promise<unknown>;
+  readonly removeCharacter?: (entry: Readonly<Pick<RegistryEntry, "id" | "version">>) => Promise<unknown>;
   readonly removeMod: (id: string) => Promise<unknown>;
   readonly pickZip: () => Promise<string | null>;
   readonly importZip: (path: string) => Promise<ModManifest>;
@@ -62,7 +62,7 @@ type ContentLibraryProps = {
 
 const defaultDependencies: ContentLibraryDependencies = {
   listRegistry: listRegistryEntries,
-  listInstalled: async () => (await listCharacterTemplates()).map(({ id, version }) => ({ content_type: "character", id, version })),
+  listInstalled: async () => (await listCharacterTemplates()).map(({ id, version, name }) => ({ content_type: "character", id, version, name })),
   listMods,
   installCharacter: installCharacterFromRegistry,
   installCharacterFromUrl,
@@ -227,7 +227,7 @@ export default function ContentLibrary(props: Readonly<ContentLibraryProps>) {
     setInventoryReady(current => ({ ...current, characters: true }));
     dispatch({
       type: "installed-refreshed", scope: "character",
-      packages: result.filter(pkg => pkg.content_type === "character").map(pkg => ({ contentType: "character", id: pkg.id, version: pkg.version })),
+      packages: result.filter(pkg => pkg.content_type === "character").map(pkg => ({ contentType: "character", id: pkg.id, version: pkg.version, name: pkg.name })),
     });
   });
   const invalidateCharacterScan = () => {
@@ -410,7 +410,35 @@ export default function ContentLibrary(props: Readonly<ContentLibraryProps>) {
     });
   }
 
+  function removeInstalledCharacter(pkg: Readonly<CharacterPackage>) {
+    const handle = () => run(async () => {
+      dispatch({ type: "operation-started", operation: "remove", contentType: "character", entryId: pkg.id });
+      try {
+        if (!dependencies.removeCharacter) throw new Error("Character removal is unavailable");
+        await dependencies.removeCharacter({ id: pkg.id, version: pkg.version });
+        invalidateCharacterScan();
+        dispatch({ type: "operation-succeeded", operation: "remove", contentType: "character", entryId: pkg.id, version: pkg.version });
+        await reconcileCharacters();
+      } catch (error) {
+        setLastAction({ name: pkg.name ?? pkg.id, retry: handle });
+        dispatch({ type: "operation-failed", operation: "remove", contentType: "character", entryId: pkg.id, error });
+      }
+    });
+    setConfirmation({
+      kind: "remove", title: t("contentLibrary.removeCharacterTitle"),
+      description: t("contentLibrary.removeCharacterDesc", { name: pkg.name ?? pkg.id, version: pkg.version }),
+      confirmLabel: t("contentLibrary.uninstall"),
+      run: () => { setConfirmation(null); void handle(); },
+    });
+  }
+
   function actOnEntry(entry: Readonly<ContentLibraryEntry>, operation: ContentOperation) {
+    if (entry.content_type === "character" && operation === "remove") {
+      const version = state.installedVersions[contentKey("character", entry.id)];
+      const installed = state.characterPackages.find(pkg => pkg.id === entry.id && pkg.version === version);
+      if (installed) removeInstalledCharacter(installed);
+      return;
+    }
     if (entry.content_type === "mod" && operation === "update") {
       reviewUpdates([entry]);
       return;
@@ -419,18 +447,11 @@ export default function ContentLibrary(props: Readonly<ContentLibraryProps>) {
       dispatch({ type: "operation-started", operation, contentType: entry.content_type, entryId: entry.id });
       try {
         if (entry.content_type === "character") {
-          if (operation === "remove") {
-            if (!dependencies.removeCharacter) throw new Error("Character removal is unavailable");
-            await dependencies.removeCharacter(entry);
-            invalidateCharacterScan();
-          }
-          else {
-            const manifest = await dependencies.installCharacter(entry.id, entry.version, registryUrl);
-            invalidateCharacterScan();
-            dispatch({ type: "operation-succeeded", operation, contentType: "character", entryId: entry.id, version: manifest.version || entry.version });
-          }
-          if (operation === "remove") dispatch({ type: "operation-succeeded", operation, contentType: "character", entryId: entry.id });
-          await reconcileCharacters(operation === "remove" ? undefined : entry.id);
+          const manifest = await dependencies.installCharacter(entry.id, entry.version, registryUrl);
+          invalidateCharacterScan();
+          dispatch({ type: "operation-succeeded", operation, contentType: "character", entryId: manifest.id,
+            version: manifest.version, name: manifest.name });
+          await reconcileCharacters(manifest.id);
         } else if (operation !== "remove") {
           const manifest = await dependencies.installMod(entry, true, registryUrl);
           dispatch({ type: "operation-succeeded", operation, contentType: "mod", entryId: entry.id, version: manifest?.version || entry.version });
@@ -478,7 +499,7 @@ export default function ContentLibrary(props: Readonly<ContentLibraryProps>) {
           if (!dependencies.installCharacterFromUrl) throw new Error("Character URL installation is unavailable");
           const installed = await dependencies.installCharacterFromUrl(target.url);
           invalidateCharacterScan();
-          dispatch({ type: "operation-succeeded", operation: "install", contentType: "character", entryId: installed.id, version: installed.version });
+          dispatch({ type: "operation-succeeded", operation: "install", contentType: "character", entryId: installed.id, version: installed.version, name: installed.name });
           await reconcileCharacters(installed.id);
         }
         setUrl("");
@@ -544,7 +565,7 @@ export default function ContentLibrary(props: Readonly<ContentLibraryProps>) {
     }, "local-zip")();
   }
 
-  const relevantScopes: RefreshScope[] = view === "installed" ? ["registry", "mods"] : ["registry", state.activeTab === "character" ? "characters" : "mods"];
+  const relevantScopes: RefreshScope[] = view === "installed" ? ["registry", "characters", "mods"] : ["registry", state.activeTab === "character" ? "characters" : "mods"];
   const readFunctions = { registry: loadRegistry, characters: loadCharacters, mods: () => loadMods() };
   const refreshing = relevantScopes.some(scope => loading[scope]);
   const error = state.error && state.error.message.includes("steam_mod_restricted")
@@ -578,6 +599,9 @@ export default function ContentLibrary(props: Readonly<ContentLibraryProps>) {
   };
   const results = selectRegistryEntries(entries, state.activeTab).filter(matches);
   const groups = state.activeTab === "mod" ? groupMods(results, filter) : [{ section: "", entries: results }];
+  const installedCharacters = state.characterPackages.filter(pkg =>
+    pkg.id !== "kokoro" && pkg.id !== "tsumugi"
+    && (!query || [pkg.name, pkg.id, pkg.version].some(value => value?.toLowerCase().includes(query))));
   const installedGroups = groupMods(mods.filter(matches).map(mod => ({ ...mod, ...display(mod) })), filter);
   const filters = (
     <div className="mod-filters" role="group" aria-label={t("contentLibrary.mods")}>
@@ -661,7 +685,7 @@ export default function ContentLibrary(props: Readonly<ContentLibraryProps>) {
         <div className="content-tabs" role="group" aria-label={t("contentLibrary.title")}>
           {(["browse", "installed"] as const).map(next => (
             <button type="button" key={next} data-content-view={next} aria-pressed={view === next} onClick={() => { setSearch(""); setView(next); }}>
-              {t(next === "browse" ? "contentLibrary.browse" : "contentLibrary.installedMods")}
+              {t(next === "browse" ? "contentLibrary.browse" : "contentLibrary.installedContent")}
               {next === "installed" && updates.size > 0 && <span className="ml-2 text-[var(--settings-accent)]">{updates.size}</span>}
             </button>
           ))}
@@ -746,6 +770,9 @@ export default function ContentLibrary(props: Readonly<ContentLibraryProps>) {
                           </span>
                         </div>
                         <p className="settings-description">v{entry.version} · {entry.author}</p>
+                        {entry.content_type === "character" && state.installedVersions[key] && state.installedVersions[key] !== entry.version && (
+                          <p className="settings-description">{t("contentLibrary.installedVersion", { version: state.installedVersions[key] })}</p>
+                        )}
                         <p className="content-description">{copy.description}</p>
                       </div>
                       <div className="content-actions">
@@ -795,6 +822,31 @@ export default function ContentLibrary(props: Readonly<ContentLibraryProps>) {
       ) : (
         <section className="content-list" ref={installedSection} tabIndex={-1} aria-label={t("contentLibrary.installedMods")}>
           {searchBox}
+          <section aria-label={t("contentLibrary.installedCharacters")}>
+            <h4 className="settings-description mb-2">{t("contentLibrary.installedCharacters")}</h4>
+            {inventoryReady.characters && installedCharacters.length === 0 && (
+              <p className="content-empty">{t("contentLibrary.noInstalledCharacters")}</p>
+            )}
+            {installedCharacters.map(pkg => (
+              <article key={pkg.id + "@" + pkg.version} className="content-row">
+                <div className="content-row-main">
+                  <div className="content-icon"><Package size={19} aria-hidden="true" /></div>
+                  <div className="content-row-copy">
+                    <h4>{pkg.name ?? pkg.id}</h4>
+                    <p className="settings-description">{pkg.id} · v{pkg.version}</p>
+                  </div>
+                  <div className="content-actions">
+                    {props.characters && props.onCharacterCatalogChanged && !props.characters.some(item => item.template_id === pkg.id) &&
+                      <button type="button" className="content-action" disabled={working}
+                        onClick={() => void run(() => reconcileCharacters(pkg.id))}>{t("contentLibrary.addInstance")}</button>}
+                    <button type="button" className="content-action" disabled={working}
+                      data-content-action={"remove-character:" + pkg.id + ":" + pkg.version}
+                      onClick={() => removeInstalledCharacter(pkg)}><Trash2 size={14} />{t("contentLibrary.uninstall")}</button>
+                  </div>
+                </div>
+              </article>
+            ))}
+          </section>
           {filters}
           {!installedGroups.length && mods.length > 0 && <p className="content-empty">{t("contentLibrary.sections.empty")}</p>}
           {(mods.length ? installedGroups : [{ section: "", entries: [] }]).map(group => (
