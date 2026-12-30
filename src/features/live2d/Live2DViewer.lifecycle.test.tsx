@@ -21,6 +21,7 @@ const pixiApps = vi.hoisted(() => [] as Array<{
   start: ReturnType<typeof vi.fn>;
   renderer: { resize: ReturnType<typeof vi.fn> };
 }>);
+const createContext = vi.hoisted(() => vi.fn());
 vi.mock("./pixi-runtime", () => ({
   clearTextureCache: vi.fn(), Ticker: class {},
   Application: class {
@@ -31,7 +32,7 @@ vi.mock("./pixi-runtime", () => ({
     start = vi.fn();
     stop = vi.fn();
     renderer = { on: vi.fn(), resize: vi.fn() };
-    constructor() { pixiApps.push(this); }
+    constructor() { createContext(); pixiApps.push(this); }
     destroy = vi.fn(() => this.view.remove());
   },
 }));
@@ -152,6 +153,21 @@ describe("Live2DViewer subscription lifecycle", () => {
       vi.advanceTimersByTime(600);
       b.handlers.get("pointerup")!(pointer);
       expect(onHitAreaTap).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("waits for a graphics context when the GPU is still restarting", async () => {
+    vi.useFakeTimers();
+    try {
+      createContext.mockImplementationOnce(() => { throw new Error("context unavailable"); });
+      queueModel();
+      await act(async () => root.render(<Live2DViewer modelUrl="a" />));
+      expect(container.querySelector("canvas")).toBeNull();
+      await act(async () => { await vi.advanceTimersByTimeAsync(1100); });
+      expect(container.querySelector("canvas")).toBeTruthy();
+      expect(Live2DModel.from).toHaveBeenCalledOnce();
     } finally {
       vi.useRealTimers();
     }

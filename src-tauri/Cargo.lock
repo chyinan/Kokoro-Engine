@@ -7544,6 +7544,7 @@ dependencies = [
  "ureq 3.3.0",
  "uuid",
  "warp",
+ "webview2-com",
  "which",
  "windows 0.62.2",
  "windows-sys 0.61.2",

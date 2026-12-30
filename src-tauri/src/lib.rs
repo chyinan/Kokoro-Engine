@@ -4,6 +4,8 @@ pub mod actions;
 pub mod ai;
 mod app_shutdown;
 mod app_startup;
+#[cfg(windows)]
+mod webview_recovery;
 pub(crate) mod bot;
 pub mod characters;
 pub mod chat;
@@ -154,6 +156,10 @@ pub fn run() {
         })
         .setup(move |app| {
             ipc.mount_events(app);
+            #[cfg(windows)]
+            if let Some(main) = app.get_webview_window("main") {
+                webview_recovery::watch(main);
+            }
             let host = Arc::new(app.handle().clone());
             let desktop = desktop_chat::TauriChatDesktop::new(&host);
             *setup_desktop_owner.lock().unwrap() = Some(host);

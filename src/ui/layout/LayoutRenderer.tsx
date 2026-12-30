@@ -1,6 +1,6 @@
 // pattern: Imperative Shell
 
-import { useSyncExternalStore, memo } from "react";
+import { createContext, Fragment, useContext, useEffect, useState, useSyncExternalStore, memo } from "react";
 import { LayoutConfig, LayoutNode } from "./types";
 import { registry } from "../registry/ComponentRegistry";
 import { IframeSandbox } from "../mods/IframeSandbox";
@@ -25,6 +25,40 @@ function modIdFromSource(src: string): string | undefined {
     return match?.[1];
 }
 
+const GraphicsRevision = createContext(0);
+
+// WebView2 can restart its GPU process while the page and its input state survive.
+function useGraphicsRevision() {
+    const [revision, setRevision] = useState(0);
+    useEffect(() => {
+        let pending = false;
+        let timer: number | undefined;
+        const resume = () => {
+            if (!pending || document.hidden) return;
+            window.clearTimeout(timer);
+            timer = window.setTimeout(() => {
+                if (document.hidden) return;
+                pending = false;
+                setRevision(current => current + 1);
+            }, 500);
+        };
+        const reset = () => {
+            pending = true;
+            resume();
+        };
+        window.addEventListener("kokoro:gpu-reset", reset);
+        window.addEventListener("focus", resume);
+        document.addEventListener("visibilitychange", resume);
+        return () => {
+            window.clearTimeout(timer);
+            window.removeEventListener("kokoro:gpu-reset", reset);
+            window.removeEventListener("focus", resume);
+            document.removeEventListener("visibilitychange", resume);
+        };
+    }, []);
+    return revision;
+}
+
 const LayoutNodeRenderer = memo(({
     node,
     modPermissions,
@@ -33,6 +67,7 @@ const LayoutNodeRenderer = memo(({
     modPermissions: ModPermissions;
 }) => {
     const { activeTheme } = useTheme();
+    const revision = useContext(GraphicsRevision);
     // Re-render when registry changes (mod component registered / unregistered)
     useSyncExternalStore(subscribeRegistry, getRegistrySnapshot);
 
@@ -74,6 +109,7 @@ const LayoutNodeRenderer = memo(({
         if (node.component === "AvatarStage" || node.component === "Live2DStage") {
             return (
                 <div
+                    key={revision}
                     style={{ ...node.style, zIndex: node.zIndex || 0 }}
                     className="absolute inset-0 pointer-events-auto"
                 >
@@ -164,20 +200,23 @@ export const LayoutRenderer = ({
     backgroundLayer,
     overlayLayer,
 }: LayoutRendererProps) => {
+    const revision = useGraphicsRevision();
     return (
         <div className={clsx(
             "w-screen h-screen overflow-hidden text-[var(--color-text-primary)] font-body relative",
             transparent ? "bg-transparent" : "bg-[var(--color-bg-primary)]"
         )}>
             {/* Background image layer — sits behind the avatar */}
-            {backgroundLayer}
+            <Fragment key={revision}>{backgroundLayer}</Fragment>
 
             {/* Noise texture overlay — §2.3 */}
             <div className="noise-overlay" />
 
-            <AnimatePresence mode="wait">
-                <LayoutNodeRenderer node={config.root} modPermissions={modPermissions} />
-            </AnimatePresence>
+            <GraphicsRevision.Provider value={revision}>
+                <AnimatePresence mode="wait">
+                    <LayoutNodeRenderer node={config.root} modPermissions={modPermissions} />
+                </AnimatePresence>
+            </GraphicsRevision.Provider>
 
             {overlayLayer && (
                 <div className="pointer-events-none absolute inset-0 z-30">

@@ -65,6 +65,7 @@ const Live2DViewer = forwardRef<Live2DViewerHandle, Live2DViewerProps>(
     ({ modelUrl, previewOnly = false, onModelError, modelPath = null, modelSource = "none", controller, onHitAreaTap, className, backgroundAlpha = 0, displayMode = "full", gazeTracking = true, fixedSize, scaleMultiplier = 1, maxFps = 60, onModelLoaded, enableHorizontalDrag, horizontalOffsetStorageKey, enableVerticalDrag, verticalOffsetStorageKey }, ref) => {
         const containerRef = useRef<HTMLDivElement>(null);
         const [rendererRevision, setRendererRevision] = useState(0);
+        const initFailures = useRef(0);
         const appRef = useRef<Application | null>(null);
         const modelRef = useRef<Live2DModel | null>(null);
         const gazeTrackingRef = useRef(gazeTracking);
@@ -203,15 +204,31 @@ const Live2DViewer = forwardRef<Live2DViewerHandle, Live2DViewerProps>(
             if (!container) return;
 
             // Create PixiJS application
-            const app = new Application({
-                backgroundAlpha: backgroundAlpha,
-                resizeTo: fixedSize ? undefined : container,
-                width: fixedSize?.width,
-                height: fixedSize?.height,
-                antialias: true,
-                autoStart: true,
-                powerPreference: fixedSize ? "low-power" : "high-performance",
-            });
+            let app: Application;
+            try {
+                app = new Application({
+                    backgroundAlpha: backgroundAlpha,
+                    resizeTo: fixedSize ? undefined : container,
+                    width: fixedSize?.width,
+                    height: fixedSize?.height,
+                    antialias: true,
+                    autoStart: true,
+                    powerPreference: fixedSize ? "low-power" : "high-performance",
+                });
+                initFailures.current = 0;
+            } catch (error) {
+                // A replacement GPU process may not be ready to create contexts yet.
+                console.warn("[Live2DViewer] Renderer unavailable", error);
+                const delay = [1000, 3000, 8000][initFailures.current++];
+                const retry = () => setRendererRevision(value => value + 1);
+                if (delay !== undefined) {
+                    const timer = window.setTimeout(retry, delay);
+                    return () => window.clearTimeout(timer);
+                }
+                onModelError?.();
+                window.addEventListener("focus", retry, { once: true });
+                return () => window.removeEventListener("focus", retry);
+            }
             app.ticker.maxFPS = maxFps > 0 ? maxFps : 0;
             appRef.current = app;
             container.appendChild(app.view as HTMLCanvasElement);
