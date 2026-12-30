@@ -1544,6 +1544,7 @@
             "drop_image_hint": "支援 PNG, JPG, WebP 格式 (單張最大 5MB)"
         },
         "image": {
+            "preview": "檢視圖片",
             "zoom_in": "放大",
             "zoom_out": "縮小",
             "rotate": "旋轉",
@@ -1556,6 +1557,9 @@
             "rename": "重命名",
             "rename_failed": "無法重新命名此對話，請再試一次儲存。",
             "pin_failed": "無法變更這則對話的置頂狀態，請再試一次。",
+            "create_failed": "無法開始新對話，請重試。",
+            "select_failed": "無法切換至該對話，請重試。",
+            "delete_failed": "無法刪除此對話，請重試。",
             "loading": "正在載入對話記錄…",
             "loadFailed": "無法載入對話記錄。",
             "empty": "暫無對話記錄",

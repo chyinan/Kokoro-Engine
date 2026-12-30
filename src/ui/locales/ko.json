@@ -1543,6 +1543,7 @@
             "drop_image_hint": "PNG, JPG, WebP 지원 (최대 5MB)"
         },
         "image": {
+            "preview": "이미지 보기",
             "zoom_in": "확대",
             "zoom_out": "축소",
             "rotate": "회전",
@@ -1555,6 +1556,9 @@
             "rename": "이름 변경",
             "rename_failed": "대화 이름을 변경하지 못했습니다. 다시 저장해 주세요.",
             "pin_failed": "이 대화의 고정 상태를 변경하지 못했습니다. 다시 시도해 주세요.",
+            "create_failed": "새 대화를 시작하지 못했습니다. 다시 시도해 주세요.",
+            "select_failed": "대화를 전환하지 못했습니다. 다시 시도해 주세요.",
+            "delete_failed": "이 대화를 삭제하지 못했습니다. 다시 시도해 주세요.",
             "loading": "대화 기록을 불러오는 중…",
             "loadFailed": "대화 기록을 불러오지 못했습니다.",
             "empty": "대화 기록이 없습니다",
