@@ -1516,6 +1516,8 @@
             "new_messages": "New Messages ↓"
         },
         "errors": {
+            "regeneration_prompt_unavailable": "The original prompt for this reply is unavailable or belongs to another turn. Send a new message instead.",
+            "regeneration_attachments_unavailable": "The original image attachments are no longer available. Attach the images and send your message again.",
             "history_turns_interleaved": "Messages from different turns are interleaved. Continuing here could remove part of a reply.",
             "content_blocked": "Content blocked by the local safety check. Try rephrasing or choosing another image.",
             "image_moderation_unavailable": "The image check is unavailable. Send text only or try again later.",

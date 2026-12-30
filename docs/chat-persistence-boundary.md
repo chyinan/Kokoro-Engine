@@ -171,3 +171,5 @@ SEARCH conversation_messages USING INDEX idx_chat_non_user_save_id (conversation
 ```powershell
 cargo test --locked --manifest-path src-tauri/Cargo.toml --lib chat::persistence -- --nocapture
 ```
+
+新保存的用户消息记录原始图片附件数量（不保存图片内容或 URL），助手回复记录对应的用户消息 ID；主动问候等没有可见用户提示的回复明确记录为空。重生成或重试失败回复时，缺少原始图片或无法确认提示词归属将拒绝发送，请重新添加图片并发送新消息。一次性摄像头画面仍不会被重新播放。旧记录如果没有这些元数据，会尽可能利用仍有效的运行日志；没有可靠证据时保留原有普通文本历史行为；旧的纯图片占位符 `(image attached)` 在原图缺失时不重发。无法追溯旧记录中不可区分的图文混合输入和隐藏触发提示。导入备份时按原有消息 ID 转换机制重映射回复的提示词引用。

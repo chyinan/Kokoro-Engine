@@ -393,6 +393,46 @@ impl ChatRuntimeState {
         })
     }
 
+    /// Legacy replies may have their origin in the live journal only. An
+    /// outer None means unknown; Some(None) is a known non-user reply.
+    pub(crate) fn reply_prompt(
+        &self,
+        character: &str,
+        conversation: &str,
+        assistant: i64,
+        turn: Option<&str>,
+    ) -> Option<Option<i64>> {
+        let journal = self.0.lock().unwrap();
+        journal.entries.values().find_map(|entry| {
+            let snapshot = &entry.snapshot;
+            if snapshot.character_id.as_deref() == Some(character)
+                && snapshot.conversation_id.as_deref() == Some(conversation)
+                && snapshot.assistant_message_id == Some(assistant)
+                && turn.is_none_or(|id| snapshot.turn_id.as_deref() == Some(id))
+            {
+                Some(if snapshot.hidden { None } else { snapshot.user_message_id })
+            } else {
+                None
+            }
+        })
+    }
+
+    pub(crate) fn saved_prompt_attachment_count(
+        &self,
+        character: &str,
+        conversation: &str,
+        prompt: i64,
+        request: &str,
+    ) -> Option<usize> {
+        let journal = self.0.lock().unwrap();
+        let snapshot = &journal.entries.get(request)?.snapshot;
+        (!snapshot.hidden
+            && snapshot.character_id.as_deref() == Some(character)
+            && snapshot.conversation_id.as_deref() == Some(conversation)
+            && snapshot.user_message_id == Some(prompt))
+        .then_some(snapshot.images.len())
+    }
+
     pub(crate) fn failed_turn_prompt(
         &self,
         character: &str,

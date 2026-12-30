@@ -586,3 +586,53 @@ describe("application history command session ownership", () => {
     expect(h.io.send).not.toHaveBeenCalled();
   });
 });
+
+describe("regeneration prompt provenance", () => {
+  const images = ["http://127.0.0.1:1234/vision/test.png"];
+  const user = { ...messages[0], metadata: JSON.stringify({ client_request_id: "original", attachment_count: 1 }) };
+  const assistant = { ...messages[1], metadata: JSON.stringify({ type: "assistant_reply", user_message_id: 101, turn_id: "turn_original" }) };
+  const original = { ...turn("original", 2, "completed"), user_message_id: 101, assistant_message_id: 102, images };
+  const diagnostic = { id: 104, role: "system", content: "model failed", created_at: "now", metadata: JSON.stringify({
+    type: "failure_event", user_message_id: 101, event: { character_id: "character-a", conversation_id: "conversation-a", turn_id: "failed" },
+  }) };
+  it.each(["regenerate", "retry"])("rejects %s when the saved images cannot be recovered", async mode => {
+    const h = harness();
+    h.set({ messages: [user, mode === "regenerate" ? assistant : diagnostic], turns: [] });
+    await h.app.refresh();
+    const remove = vi.spyOn(bridge, "deleteLastMessages").mockResolvedValue(undefined);
+    await expect(h.app.continueFrom({ ...answerTarget, messageId: mode === "regenerate" ? 102 : 104 }, true)).rejects.toThrow("regeneration_attachments_unavailable");
+    expect(h.io.send).not.toHaveBeenCalled();
+    expect(remove).not.toHaveBeenCalled();
+    expect(h.app.getSnapshot().messages).toHaveLength(2);
+  });
+  it("cannot replay the ambiguous legacy image-only placeholder without a surviving image", async () => {
+    const h = harness(); h.set({ messages: [{ ...messages[0], content: "(image attached)" }, assistant] }); await h.app.refresh();
+    await expect(h.app.continueFrom(answerTarget, true)).rejects.toThrow("regeneration_attachments_unavailable");
+    expect(h.io.send).not.toHaveBeenCalled();
+  });
+  it("keeps a known text-only literal editable and regeneratable", async () => {
+    const h = harness(); h.set({ messages: [{ ...user, content: "(image attached)", metadata: JSON.stringify({ attachment_count: 0 }) }, assistant] }); await h.app.refresh();
+    await h.app.continueFrom(answerTarget, true);
+    expect(h.io.send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ message: "(image attached)" }));
+  });
+  it("still regenerates with the same retained images", async () => {
+    const h = harness(); h.set({ messages: [user, assistant], turns: [original], revision: 2 }); await h.app.refresh();
+    await h.app.continueFrom(answerTarget, true);
+    expect(h.io.send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ message: user.content, images }));
+  });
+  it.each([true, false])("does not submit an earlier question for a proactive reply (legacy = %s)", async legacy => {
+    const h = harness();
+    const metadata = legacy ? { turn_id: "turn_hidden" } : { type: "assistant_reply", user_message_id: null, turn_id: "turn_hidden" };
+    const proactive = { ...assistant, content: "Good morning!", id: 104, metadata: JSON.stringify(metadata) };
+    h.set({ messages: [user, assistant, proactive], turns: legacy
+      ? [{ ...turn("hidden", 2, "completed"), assistant_message_id: 104, user_message_id: null, hidden: true }] : [], revision: 2 });
+    await h.app.refresh();
+    await expect(h.app.continueFrom({ ...answerTarget, messageId: 104 }, true)).rejects.toThrow("regeneration_prompt_unavailable");
+    expect(h.io.send).not.toHaveBeenCalled();
+  });
+  it("does not silently pick a different user row when a saved reply names its actual prompt", async () => {
+    const h = harness(); h.set({ messages: [messages[0], { ...messages[2], id: 102 }, { ...assistant, id: 104 }] }); await h.app.refresh();
+    await expect(h.app.continueFrom({ ...answerTarget, messageId: 104 }, true)).rejects.toThrow("regeneration_prompt_unavailable");
+    expect(h.io.send).not.toHaveBeenCalled();
+  });
+});

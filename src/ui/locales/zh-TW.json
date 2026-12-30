@@ -1507,6 +1507,8 @@
             "new_messages": "有新訊息 ↓"
         },
         "errors": {
+            "regeneration_prompt_unavailable": "無法恢復此回覆對應的原始提示詞，或該提示詞屬於其他輪次。請傳送新訊息。",
+            "regeneration_attachments_unavailable": "原始圖片附件已無法恢復。請重新加入圖片並傳送訊息。",
             "history_turns_interleaved": "不同輪次的訊息交錯，從這裡繼續可能會刪除部分回覆。",
             "content_blocked": "此內容未通過本機審核。請調整措辭或更換圖片。",
             "image_moderation_unavailable": "圖片審核暫時無法使用。請改傳純文字或稍後再試。",

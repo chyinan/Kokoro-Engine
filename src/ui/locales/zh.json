@@ -1516,6 +1516,8 @@
             "new_messages": "有新消息 ↓"
         },
         "errors": {
+            "regeneration_prompt_unavailable": "无法恢复此回复对应的原始提示词，或该提示词属于其他轮次。请发送新消息。",
+            "regeneration_attachments_unavailable": "原始图片附件已无法恢复。请重新添加图片并发送消息。",
             "history_turns_interleaved": "不同轮次的消息交错，从这里继续可能会删掉部分回复。",
             "content_blocked": "此内容未通过本地审核。请调整措辞或更换图片。",
             "image_moderation_unavailable": "图片审核暂时不可用。请改发纯文字或稍后再试。",
