@@ -298,6 +298,18 @@ impl ChatRuntimeState {
                     let mut outcome = entry.outcome.borrow().clone().expect("terminal entry");
                     if let Ok(response) = &mut outcome {
                         response.speech_snapshot = None;
+                        if entry.desktop {
+                            // Desktop replays return the original IPC response,
+                            // not another translation/media delivery. These
+                            // fields are skipped by serialization and have
+                            // already been delivered via the runtime events.
+                            // Keep the wire fields (including save-retry text)
+                            // and the fingerprint for process-wide idempotency.
+                            response.translation = None;
+                            response.images = Vec::new();
+                            response.output_warnings = Vec::new();
+                            response.external_media = Default::default();
+                        }
                     }
                     // A recoverable external save/preparation failure must still
                     // reach SQLite after journal eviction. Started generations
@@ -890,8 +902,11 @@ pub async fn get_chat_view(
         conversation_history_revision =
             super::retry::conversation_message_revision(&mut tx, id).await?;
         let rows = sqlx::query_as::<_, (i64, String, String, Option<String>, String)>(
-            super::persistence::CONVERSATION_HISTORY
-        ).bind(id).fetch_all(&mut *tx).await?;
+            super::persistence::CONVERSATION_HISTORY,
+        )
+        .bind(id)
+        .fetch_all(&mut *tx)
+        .await?;
         messages = rows
             .into_iter()
             .map(
@@ -1575,6 +1590,53 @@ mod tests {
         changed.message = "collision".into();
         assert!(journal.begin(&changed).is_err());
     }
+    #[test]
+    fn desktop_retirement_releases_non_wire_payloads_and_preserves_reply() {
+        let runtime = ChatRuntimeState::default();
+        let mut response = result("0").unwrap();
+        // Save-retry replies may carry text on the wire. It must survive.
+        response.text = "saved reply".into();
+        response.translation = Some("translated text".repeat(4096));
+        response.images.push(super::super::application::ChatImage {
+            prompt: "image".into(),
+            path: "fixture.png".into(),
+        });
+        response.output_warnings.push("fixture warning".into());
+        let expected = serde_json::to_value(&response).unwrap();
+
+        for index in 0..300 {
+            let id = index.to_string();
+            runtime.begin(&request(&id)).unwrap();
+            let mut reply = response.clone();
+            reply.client_request_id = Some(id.clone());
+            runtime.complete(&id, Ok(reply));
+        }
+        {
+            let journal = runtime.0.lock().unwrap();
+            assert_eq!(journal.entries.len(), 256);
+            assert_eq!(journal.retired.len(), 44);
+            for (_, retired) in journal.retired.values() {
+                let RetiredOutcome::Terminal(outcome) = retired else {
+                    panic!("desktop reply must keep its terminal outcome");
+                };
+                let reply = outcome.as_ref().as_ref().unwrap();
+                assert!(reply.translation.is_none());
+                assert!(reply.images.is_empty());
+                assert!(reply.output_warnings.is_empty());
+                assert_eq!(reply.text, "saved reply");
+            }
+        }
+        let replay = runtime.desktop_replay(&request("0")).unwrap().unwrap();
+        let reply = replay.borrow();
+        assert_eq!(
+            serde_json::to_value(reply.as_ref().unwrap().as_ref().unwrap()).unwrap(),
+            expected,
+        );
+        let mut changed = request("0");
+        changed.message = "different input".into();
+        assert!(runtime.begin(&changed).is_err());
+    }
+
     #[test]
     fn external_retirement_drops_reply_payloads_but_keeps_replay_and_import_guards() {
         let runtime = ChatRuntimeState::default();

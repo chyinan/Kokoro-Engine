@@ -267,17 +267,18 @@ impl OfficialRegistryPackageResolver {
         else {
             return Ok(None);
         };
-        let bytes = match crate::commands::registry::fetch_character_bytes(&entry.download_url).await {
-            Ok(bytes) => bytes,
-            Err(error) => {
-                tracing::warn!(
-                    target: "backup",
-                    package = %format!("{template_id}@{template_version}"),
-                    "official character package unavailable: {error}"
-                );
-                return Ok(None);
-            }
-        };
+        let bytes =
+            match crate::commands::registry::fetch_character_bytes(&entry.download_url).await {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    tracing::warn!(
+                        target: "backup",
+                        package = %format!("{template_id}@{template_version}"),
+                        "official character package unavailable: {error}"
+                    );
+                    return Ok(None);
+                }
+            };
         stage_verified_official_package(&self.root, &bytes, entry)
             .map(Some)
             .map_err(|error| format!("failed to validate official character package: {error}"))
@@ -2347,13 +2348,51 @@ async fn restore_optional_backup_tables(
     connection: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     overwrite: bool,
 ) -> Result<(), KokoroError> {
-    restore_optional_table(
-        connection,
-        "session_summaries",
-        &["id", "character_id", "summary", "created_at"],
-        overwrite,
+    if overwrite {
+        restore_optional_table(
+            connection,
+            "session_summaries",
+            &["id", "character_id", "summary", "created_at"],
+            true,
+        )
+        .await?;
+    } else if sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM import_db.sqlite_master
+         WHERE type = 'table' AND name = 'session_summaries')",
     )
-    .await?;
+    .fetch_one(&mut **connection)
+    .await?
+    {
+        // Session summary row IDs are allocated independently on each device.
+        // After ownership routing, retain the larger number of occurrences
+        // of each (character, complete summary, timestamp) on either side.
+        // Allocate fresh local IDs for missing occurrences so repeated restores
+        // are idempotent without dropping another device's unrelated summary.
+        sqlx::query(
+            "WITH local_counts AS (
+                SELECT character_id, summary, created_at, COUNT(*) AS copies
+                FROM main.session_summaries GROUP BY character_id, summary, created_at
+             ), imported AS (
+                SELECT id, character_id, summary, created_at,
+                       ROW_NUMBER() OVER (
+                           PARTITION BY character_id, summary, created_at ORDER BY id
+                       ) AS occurrence
+                FROM import_db.session_summaries
+             )
+             INSERT OR IGNORE INTO main.session_summaries (character_id, summary, created_at)
+             SELECT imported.character_id, imported.summary, imported.created_at
+             FROM imported
+             LEFT JOIN local_counts local ON local.character_id = imported.character_id
+                AND local.summary = imported.summary AND local.created_at = imported.created_at
+             WHERE imported.occurrence > COALESCE(local.copies, 0)
+             ORDER BY imported.id",
+        )
+        .execute(&mut **connection)
+        .await
+        .map_err(|error| {
+            KokoroError::Database(format!("failed to restore session_summaries: {error}"))
+        })?;
+    }
     // `conversation_summaries` is handled by the caller instead: a skip import
     // must only accept summaries for conversations that are new locally, and has
     // to shift their message id range together with the imported messages.
@@ -3579,21 +3618,33 @@ async fn import_backup(
         let local_resolver = LocalCatalogPackageResolver::new(catalog_root.clone());
         let official_resolver = OfficialRegistryPackageResolver::new(catalog_root);
         for (template_id, template_version) in references {
-            let local = local_resolver.resolve_exact(&template_id, &template_version)
+            let local = local_resolver
+                .resolve_exact(&template_id, &template_version)
                 .map_err(KokoroError::Validation)?;
             let resolved = match local {
                 Some(package) => Some(package),
-                None => official_resolver.hydrate_exact(&template_id, &template_version)
-                    .await.map_err(KokoroError::Validation)?,
+                None => official_resolver
+                    .hydrate_exact(&template_id, &template_version)
+                    .await
+                    .map_err(KokoroError::Validation)?,
             };
             if let Some(package) = resolved {
-                if package.package_dir.join(crate::vrm::MODEL_FILE).try_exists()? {
+                if package
+                    .package_dir
+                    .join(crate::vrm::MODEL_FILE)
+                    .try_exists()?
+                {
                     let manifest = validate_catalog_package_directory(
-                        &package.package_dir, &crate::commands::registry::engine_version(),
-                    ).map_err(|error| KokoroError::Validation(error.to_string()))?;
+                        &package.package_dir,
+                        &crate::commands::registry::engine_version(),
+                    )
+                    .map_err(|error| KokoroError::Validation(error.to_string()))?;
                     crate::characters::catalog::prepare_packaged_vrm(
-                        &package.package_dir, &manifest, Some(app_data),
-                    ).map_err(|error| KokoroError::Validation(error.to_string()))?;
+                        &package.package_dir,
+                        &manifest,
+                        Some(app_data),
+                    )
+                    .map_err(|error| KokoroError::Validation(error.to_string()))?;
                 }
             }
         }
@@ -7050,6 +7101,87 @@ mod tests {
                 .unwrap();
 
         assert_eq!(summary, "restored summary");
+    }
+
+    #[tokio::test]
+    async fn skip_session_summaries_preserve_cross_device_rows_and_are_idempotent() {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+        let mut connection = pool.acquire().await.unwrap();
+        sqlx::query("ATTACH DATABASE ':memory:' AS import_db")
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE TABLE import_db.session_summaries (id INTEGER PRIMARY KEY, character_id TEXT NOT NULL, summary TEXT NOT NULL, created_at INTEGER NOT NULL)",
+        )
+        .execute(&mut *connection)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO session_summaries (id, character_id, summary, created_at) VALUES
+             (1, 'local', 'local summary', 1),
+             (2, 'merged', 'shared summary', 1)",
+        )
+        .execute(&mut *connection)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO import_db.session_summaries (id, character_id, summary, created_at) VALUES
+             (1, 'remote', 'remote summary', 1),
+             (2, 'merged', 'different summary', 1),
+             (3, 'merged', 'shared summary', 1),
+             (4, 'merged', 'shared summary', 1)",
+        )
+        .execute(&mut *connection)
+        .await
+        .unwrap();
+
+        for _ in 0..2 {
+            let mut transaction = connection.begin().await.unwrap();
+            restore_optional_backup_tables(&mut transaction, false)
+                .await
+                .unwrap();
+            transaction.commit().await.unwrap();
+            let stored = sqlx::query_as::<_, (String, String, i64)>(
+                "SELECT character_id, summary, COUNT(*) FROM session_summaries GROUP BY character_id, summary ORDER BY character_id, summary",
+            )
+            .fetch_all(&mut *connection)
+            .await
+            .unwrap();
+            assert_eq!(
+                stored,
+                vec![
+                    ("local".to_string(), "local summary".to_string(), 1),
+                    ("merged".to_string(), "different summary".to_string(), 1),
+                    ("merged".to_string(), "shared summary".to_string(), 2),
+                    ("remote".to_string(), "remote summary".to_string(), 1),
+                ],
+            );
+        }
+
+        let mut transaction = connection.begin().await.unwrap();
+        restore_optional_backup_tables(&mut transaction, true)
+            .await
+            .unwrap();
+        transaction.commit().await.unwrap();
+        let restored = sqlx::query_as::<_, (i64, String, String, i64)>(
+            "SELECT id, character_id, summary, created_at FROM session_summaries ORDER BY id",
+        )
+        .fetch_all(&mut *connection)
+        .await
+        .unwrap();
+        let original = sqlx::query_as::<_, (i64, String, String, i64)>(
+            "SELECT id, character_id, summary, created_at FROM import_db.session_summaries ORDER BY id",
+        )
+        .fetch_all(&mut *connection)
+        .await
+        .unwrap();
+        assert_eq!(restored, original);
     }
 
     #[tokio::test]
