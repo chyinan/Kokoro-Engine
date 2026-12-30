@@ -205,6 +205,42 @@ describe("Test Voice feedback", () => {
         expect(ui.provider().default_voice).toBe(active ? "voice_marin" : "alloy");
     });
 
+    const retirementHint = "settings.tts.fields.openai_speech_retirement";
+    const official = { id: "speech", provider_type: "openai", enabled: true, extra: {} };
+    it.each([
+        [undefined, undefined, true], // Rust defaults to official Speech and tts-1.
+        ["https://api.openai.com/v1", "tts-1-hd", true],
+        ["https://API.OPENAI.COM:443/v1", "gpt-4o-mini-tts", true],
+        ["https://api.openai.com/v1", "gpt-4o-mini-tts-2025-03-20", true],
+        ["https://api.openai.com/v1", "gpt-4o-mini-tts-2025-12-15", true],
+        ["https://api.openai.com/v1", "gpt-4o-mini-tts-future", false],
+        ["https://compatible.example/v1", "tts-1", false],
+        ["https://api.openai.com.example/v1", "tts-1", false],
+        ["https://api.openai.com:8880/v1", "tts-1", false],
+        ["blob:https://api.openai.com/resource", "tts-1", false],
+        ["https://api.openai.com@compatible.example/v1", "tts-1", false],
+        ["http://localhost:8880/v1", "tts-1", false],
+        ["", "tts-1", false], // An explicit empty Speech base URL does not default.
+    ] as const)("scopes the Speech retirement notice to the synthesis target (%s, %s)",
+        async (base_url, model, shouldWarn) => {
+            const onUpdate = vi.fn();
+            await act(async () => root.render(<TtsProviderCard
+                provider={{ ...official, base_url, model }} expanded={false}
+                activeVoice={{ value: "nova", onChange: vi.fn() }}
+                onUpdate={onUpdate} voices={[]} onRemove={vi.fn()} onToggle={vi.fn()}
+            />));
+            expect(container.textContent?.includes(retirementHint)).toBe(shouldWarn);
+            expect(onUpdate).not.toHaveBeenCalled();
+            expect(invoke).not.toHaveBeenCalled();
+        });
+
+    it("shows the notice when editing an inactive Speech provider, not for Realtime", async () => {
+        for (const [provider_type, warn] of [["openai", true], ["openai_realtime", false]] as const) {
+            await openProvider({ ...official, provider_type, enabled: false, model: "tts-1" }, "browser");
+            expect(container.textContent?.includes(retirementHint)).toBe(warn);
+        }
+    });
+
     async function openModelSettings() {
         await openProvider({ id: "local", enabled: true, provider_type: "gpt_sovits",
             extra: { install_path: "D:/A", gpt_weights: "manual.ckpt" } }, "local");

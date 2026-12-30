@@ -1106,13 +1106,14 @@ describe("SettingsPanel persona lifecycle and isolation", () => {
   });
 
   it.each([
-    ["openai", "nova", "nova"],
-    ["openai_realtime", "marin", "marin"],
-    ["omnivoice", null, null],
-    ["azure", null, null],
-  ] as const)("uses the next %s provider voice for both Test and Save", async (providerType, defaultVoice, expectedVoice) => {
-    const savedVoice = "zh-CN-YunxiNeural";
-    const oldId = "edge";
+    ["openai", "nova", "nova", false],
+    ["openai_realtime", "marin", "marin", false],
+    ["omnivoice", null, null, false],
+    ["azure", null, null, false],
+    ["openai_realtime", "cedar", "cedar", true],
+  ] as const)("uses the next %s provider voice for both Test and Save", async (providerType, defaultVoice, expectedVoice, fromLegacySpeech) => {
+    const savedVoice = fromLegacySpeech ? "nova" : "zh-CN-YunxiNeural";
+    const oldId = fromLegacySpeech ? "speech" : "edge";
     const newId = "target";
     localStorage.setItem(APP_SETTING_KEYS.ttsProvider, oldId);
     localStorage.setItem(APP_SETTING_KEYS.ttsVoice, savedVoice);
@@ -1120,7 +1121,7 @@ describe("SettingsPanel persona lifecycle and isolation", () => {
       cache: { enabled: true, max_entries: 100, ttl_secs: 3600 },
       queue: { max_concurrent: 2 },
       providers: [
-        { id: oldId, provider_type: "edge_tts", enabled: true, extra: {} },
+        { id: oldId, provider_type: fromLegacySpeech ? "openai" : "edge_tts", enabled: true, extra: {} },
         {
           id: newId, provider_type: providerType, enabled: true, default_voice: defaultVoice, extra: {},
           model: providerType === "openai_realtime" ? "gpt-realtime-2.1-mini" : providerType === "openai" ? "gpt-4o-mini-tts" : null,
@@ -1154,11 +1155,18 @@ describe("SettingsPanel persona lifecycle and isolation", () => {
     };
     const testVoice = () => clickBotButton("settings.tts.active_settings.test");
     const preview = () => vi.mocked(invoke).mock.calls.filter(([command]) => command === "synthesize").pop()?.[1];
-    await chooseFrom("EDGE", "EDGE");
+    if (fromLegacySpeech) {
+      expect(container.textContent).toContain("settings.tts.fields.openai_speech_retirement");
+      await saveSettings(); // Ignoring the notice must not migrate the existing character or config.
+      expect(vi.mocked(invoke).mock.calls.some(([command]) => command === "save_tts_config")).toBe(false);
+      expect(onCharacterRuntimeChange).not.toHaveBeenCalled();
+      expect(localStorage.getItem(APP_SETTING_KEYS.ttsVoice)).toBe(savedVoice);
+    }
+    await chooseFrom(oldId.toUpperCase(), oldId.toUpperCase());
     await testVoice();
     expect(preview()).toMatchObject({ config: { provider_id: oldId, voice: savedVoice } });
 
-    await chooseFrom("EDGE", "TARGET");
+    await chooseFrom(oldId.toUpperCase(), "TARGET");
     await testVoice();
     if (expectedVoice === null) {
       expect(preview()).toMatchObject({ config: { provider_id: newId, voice: undefined } });

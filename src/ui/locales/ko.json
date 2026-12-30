@@ -593,6 +593,7 @@
                 "default_hint": "서버 기본값을 사용하려면 비워두세요.",
                 "model_id": "모델 ID",
                 "fetch_models": "사용 가능한 모델 가져오기",
+                "openai_speech_retirement": "OpenAI는 2027년 1월 6일에 이 Speech 모델의 제공을 종료합니다. 전환하려면 OpenAI Realtime TTS를 활성화하고(목록에 없으면 먼저 추가하세요) API 키를 설정한 뒤 저장하세요. 그런 다음 재생 설정에서 해당 제공자와 음성을 선택하고 다시 저장하세요. 자동으로 전환되지 않으며 Realtime TTS는 마이크를 사용하지 않습니다.",
                 "model_list_hint": "이 API 키에서 사용할 수 있는 음성 또는 Realtime 모델 ID를 가져옵니다. 모델 ID를 직접 입력할 수도 있습니다.",
                 "model_path": "모델 경로 / 설정",
                 "project_path": "OmniVoice 프로젝트 경로",

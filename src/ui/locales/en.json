@@ -599,6 +599,7 @@
                 "default_hint": "Leave empty to use server default.",
                 "model_id": "Model ID",
                 "fetch_models": "Fetch available models",
+                "openai_speech_retirement": "OpenAI’s shutdown date for this Speech model is January 6, 2027. To switch, enable OpenAI Realtime TTS (add it first if missing), configure its key and save. Then select it for playback, choose a Realtime voice and save again. Nothing switches automatically; Realtime TTS does not use your microphone.",
                 "model_list_hint": "Fetches speech or Realtime model IDs available to this API key. You can still enter a model ID manually.",
                 "reading_style": "Optional Reading Style",
                 "reading_style_placeholder": "For example: calm and measured delivery",
