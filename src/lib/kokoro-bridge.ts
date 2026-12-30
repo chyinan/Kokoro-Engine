@@ -945,7 +945,7 @@ export async function listMemories(characterId: string, limit = 50, offset = 0):
     return withKokoroError(commands.listMemories({ character_id: characterId, limit, offset }));
 }
 
-export async function updateMemory(characterId: string, id: number, content: string, importance: number): Promise<void> {
+export async function updateMemory(characterId: string, id: number, content: string, importance: number | null): Promise<void> {
     await withKokoroError(commands.updateMemory({ character_id: characterId, id, content, importance }));
     window.dispatchEvent(new Event("kokoro:calendar-changed"));
 }

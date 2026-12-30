@@ -533,6 +533,7 @@ interface MemoryRecord {
   content: string;
   created_at: number;
   importance: number;
+  base_importance: number;
   tier: string;
   memory_type: string;
   entity_key: string | null;
@@ -543,6 +544,13 @@ interface MemoryRecord {
   evidence_count: number;
 }
 ```
+
+`importance` is the effective weight shown in the memory list (30-day half-life
+for non-core memories); `base_importance` is the stored weight used by the editor.
+An omitted or null importance in `update_memory` preserves the stored weight and
+tier. An explicit weight still updates the tier at the existing 0.8 boundary.
+Periodic cleanup archives active ephemeral memories whose effective importance
+is strictly below the cleanup threshold; core memories are never pruned.
 
 ### `ListMemoriesResponse`
 
@@ -1013,7 +1021,7 @@ The tables below list the current IPC commands. The `Bridge` column shows whethe
 | Command | Bridge | Request | Response | Notes |
 |---|---|---|---|---|
 | `list_memories` | `listMemories` | `request: { character_id: string; limit: number; offset: number }` | `ListMemoriesResponse` | Lists memories for one character. |
-| `update_memory` | `updateMemory` | `request: { id: number; content: string; importance: number }` | `void` | Updates a memory record. |
+| `update_memory` | `updateMemory` | `request: { character_id: string; id: number; content: string; importance?: number \| null }` | `void` | Updates a memory record; omit importance or send null for content-only edits. |
 | `delete_memory` | `deleteMemory` | `request: { id: number }` | `void` | Deletes a memory record. |
 | `update_memory_tier` | `updateMemoryTier` | `request: { id: number; tier: string }` | `void` | Updates the memory tier. |
 

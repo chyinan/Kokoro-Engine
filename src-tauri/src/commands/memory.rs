@@ -57,7 +57,7 @@ pub struct UpdateMemoryRequest {
     pub character_id: String,
     pub id: i64,
     pub content: String,
-    pub importance: f64,
+    pub importance: Option<f64>,
 }
 
 fn memory_write_error(error: anyhow::Error) -> KokoroError {
@@ -351,6 +351,22 @@ mod tests {
             super::memory_write_error(anyhow::anyhow!("query failed")),
             KokoroError::Database("query failed".into())
         );
+    }
+
+    #[test]
+    fn memory_update_distinguishes_explicit_weight_and_content_only() {
+        for json in [
+            r#"{"character_id":"demo","id":1,"content":"updated"}"#,
+            r#"{"character_id":"demo","id":1,"content":"updated","importance":null}"#,
+        ] {
+            let update: UpdateMemoryRequest = serde_json::from_str(json).unwrap();
+            assert_eq!(update.importance, None);
+        }
+        let update: UpdateMemoryRequest = serde_json::from_str(
+            r#"{"character_id":"demo","id":1,"content":"updated","importance":0.8}"#,
+        )
+        .unwrap();
+        assert_eq!(update.importance, Some(0.8));
     }
 
     #[test]

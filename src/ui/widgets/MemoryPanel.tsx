@@ -37,6 +37,7 @@ interface MemoryDraft {
     text: string;
     prefix: string | null;
     importance: number;
+    originalImportance: number;
 }
 
 const PAGE_SIZE = 50;
@@ -145,7 +146,8 @@ export default function MemoryPanel({ characterId }: MemoryPanelProps) {
 
     const startEdit = (memory: MemoryRecord) => {
         const { text, prefix } = splitStructuredMemoryContent(memory.content);
-        setDraft({ id: memory.id, text, prefix, importance: memory.importance ?? 0 });
+        const importance = memory.base_importance ?? 0;
+        setDraft({ id: memory.id, text, prefix, importance, originalImportance: importance });
     };
 
     const writeMemory = async (action: "save" | "delete", id: number) => {
@@ -156,7 +158,10 @@ export default function MemoryPanel({ characterId }: MemoryPanelProps) {
         try {
             if (action === "save") {
                 if (draft?.id !== id) return;
-                await updateMemory(selectedCharId, id, restoreStructuredMemoryPrefix(draft.prefix, draft.text), draft.importance);
+                await updateMemory(
+                    selectedCharId, id, restoreStructuredMemoryPrefix(draft.prefix, draft.text),
+                    draft.importance === draft.originalImportance ? null : draft.importance,
+                );
                 // Edits made after the click still belong to the user.
                 setDraft(current => current === draft ? null : current);
             } else {
