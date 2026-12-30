@@ -68,12 +68,24 @@ pub fn run() {
         #[cfg(target_os = "linux")]
         const ORT_LIB_NAME: &str = "libonnxruntime.so";
 
+        let executable_dir = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(Path::to_path_buf));
+        let working_dir = std::env::current_dir().ok();
+        // Tauri's macOS bundler installs and signs dylibs in Contents/Frameworks.
+        // Prefer that library for installed .apps, retaining development fallbacks.
+        #[cfg(target_os = "macos")]
         let search_roots = [
-            std::env::current_dir().ok(),
-            std::env::current_exe()
-                .ok()
-                .and_then(|p| p.parent().map(|d| d.to_path_buf())),
+            executable_dir
+                .as_deref()
+                .filter(|dir| dir.ends_with("Contents/MacOS"))
+                .and_then(Path::parent)
+                .map(|contents| contents.join("Frameworks")),
+            working_dir,
+            executable_dir,
         ];
+        #[cfg(not(target_os = "macos"))]
+        let search_roots = [working_dir, executable_dir];
         for root in search_roots.into_iter().flatten() {
             let candidate = root.join(ORT_LIB_NAME);
             if is_usable_dylib(&candidate) {

@@ -38,6 +38,8 @@ npm run build:steam
 
 两个渠道共用代码、数据库迁移和 `.kokoro` 备份格式。切换渠道前请退出正在使用同一份数据的程序。两版均可导入 VRM。Steam 版的 Live2D 仅使用随包的 Hiyori，导入旧备份时跳过破限提示词配置。切回社区版后可继续使用原有 Live2D 选择和提示词。
 
+macOS 社区版将与目标架构对应的 ONNX Runtime 1.23.0 库放入 `Kokoro Engine.app/Contents/Frameworks/libonnxruntime.dylib` 并签名，附带官方许可与第三方声明。发行工作流通过固定的官方归档校验值准备运行库，验证 APP 和 DMG 中的库（架构、代码签名和原生 API 加载），无须用户单独安装。开发构建仍可从工作目录或可执行文件旁加载，显式的 `ORT_DYLIB_PATH` 优先。切换本地构建架构或版本时，请先移除旧的生成文件 `src-tauri/libonnxruntime.dylib`；更新版本时同步更新 [.github/scripts/prepare-macos-ort.sh](../.github/scripts/prepare-macos-ort.sh) 中的校验值与许可文件。
+
 Steam 构建命令同时启用 Cargo 的 `steam` 特性、Tauri 资源配置和前端 Steam 模式。默认输出为 `src-tauri/target/steam-windows/`，测试时请使用整个目录。也可手动运行 Windows 工作流并勾选 `build_steam` 获取测试包。发布到 Steam 和接入 Steamworks 服务另行处理。
 
 Steam 版把 Hiyori 运行文件内嵌到程序中，仅主窗口和桌宠通过模型协议读取。社区版沿用原模型目录。Steam 模组独立存入 `steam-mods`，仅支持无需权限的声明式主题和布局。社区版的脚本、模组目录和已保存的角色设置保留原样。
