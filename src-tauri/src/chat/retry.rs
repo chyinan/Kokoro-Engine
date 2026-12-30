@@ -180,7 +180,7 @@ impl RegenerationPlan {
         };
 
         let legacy_image_placeholder =
-            attachment_count.is_none() && prompt_row.2 == "(image attached)";
+            prompt_metadata.get("attachment_count").is_none() && prompt_row.2 == "(image attached)";
         let mut history = VecDeque::new();
         let max_chars = *state.max_message_chars.lock().await;
         sync_history_window(
