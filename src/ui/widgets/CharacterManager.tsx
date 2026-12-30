@@ -254,6 +254,24 @@ const CharacterManager = forwardRef<CharacterManagerRef, CharacterManagerProps>(
         const editChar = editingRecord && { ...editingRecord, ...drafts.get(editingRecord.id) };
         const [isLoading, setIsLoading] = useState(true);
         const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+        const armedDelete = useRef<string | null>(null);
+        const pendingDelete = useRef<string | null>(null);
+        const [isDeleting, setIsDeleting] = useState(false);
+        const cancelDeleteButton = useRef<HTMLButtonElement>(null);
+        const newCharacterButton = useRef<HTMLButtonElement>(null);
+        const characterList = useRef<HTMLDivElement>(null);
+        const restoreDeleteFocus = useRef<string | null>(null);
+        useLayoutEffect(() => {
+            if (isDeleting) return;
+            if (confirmDeleteId) {
+                cancelDeleteButton.current?.focus({ preventScroll: true });
+            } else if (restoreDeleteFocus.current) {
+                const target = [...(characterList.current?.querySelectorAll<HTMLButtonElement>("[data-character-delete]") ?? [])]
+                    .find(button => button.dataset.characterDelete === restoreDeleteFocus.current);
+                (target ?? newCharacterButton.current)?.focus({ preventScroll: true });
+                restoreDeleteFocus.current = null;
+            }
+        }, [confirmDeleteId, isDeleting]);
         const [importFeedback, setImportFeedback] = useState<ImportFeedback | null>(null);
         const avatarInputRef = useRef<HTMLInputElement | null>(null);
         const [avatarWrite, setAvatarWrite] = useState<Promise<void> | null>(null);
@@ -445,6 +463,7 @@ const CharacterManager = forwardRef<CharacterManagerRef, CharacterManagerProps>(
                 editRequest.dismissed = true;
                 setEditId(char.id);
             }
+            armedDelete.current = null;
             setConfirmDeleteId(null);
             if (importedMessage) {
                 setImportFeedback({ kind: "success", message: importedMessage, dismissAfterMs: 3000 });
@@ -469,6 +488,7 @@ const CharacterManager = forwardRef<CharacterManagerRef, CharacterManagerProps>(
     };
 
     const handleCreate = async () => {
+        if (pendingDelete.current) return;
         const now = Date.now();
         const newChar: CharacterRecord = {
             ...emptyCharacterDetails,
@@ -550,6 +570,12 @@ const CharacterManager = forwardRef<CharacterManagerRef, CharacterManagerProps>(
     };
 
     const handleDelete = async (charId: string) => {
+        if (pendingDelete.current || armedDelete.current !== charId) return;
+        // Claim the whole operation synchronously, including replacement of
+        // the final character. Two events may arrive before React disables
+        // the confirmation button.
+        pendingDelete.current = charId;
+        setIsDeleting(true);
         try {
             await deleteCharacter(charId);
             setDrafts(current => {
@@ -559,6 +585,8 @@ const CharacterManager = forwardRef<CharacterManagerRef, CharacterManagerProps>(
             });
             const remaining = charactersRef.current.filter(c => c.id !== charId);
             publishCharacters(remaining);
+            armedDelete.current = null;
+            restoreDeleteFocus.current = charId;
             setConfirmDeleteId(null);
 
             if (activeId === charId || editId === charId) {
@@ -581,10 +609,14 @@ const CharacterManager = forwardRef<CharacterManagerRef, CharacterManagerProps>(
                     error: getKokoroErrorMessage(err),
                 }),
             });
+        } finally {
+            pendingDelete.current = null;
+            setIsDeleting(false);
         }
     };
 
     const handleImport = async () => {
+        if (pendingDelete.current) return;
         const input = document.createElement("input");
         input.type = "file";
         input.accept = ".json,.png";
@@ -696,8 +728,11 @@ const CharacterManager = forwardRef<CharacterManagerRef, CharacterManagerProps>(
                         <motion.button
                             whileHover={{ scale: 1.05 }}
                             whileTap={{ scale: 0.95 }}
+                            ref={newCharacterButton}
+                            type="button"
+                            disabled={isDeleting}
                             onClick={handleCreate}
-                            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[10px] font-heading font-semibold tracking-wider uppercase border border-[var(--color-border)] text-[var(--color-text-secondary)] hover:border-[var(--color-accent)] hover:text-[var(--color-accent)] transition-colors"
+                            className="disabled:opacity-50 flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[10px] font-heading font-semibold tracking-wider uppercase border border-[var(--color-border)] text-[var(--color-text-secondary)] hover:border-[var(--color-accent)] hover:text-[var(--color-accent)] transition-colors"
                         >
                             <Plus size={12} strokeWidth={2} />
                             {t("settings.persona.list.new")}
@@ -705,8 +740,10 @@ const CharacterManager = forwardRef<CharacterManagerRef, CharacterManagerProps>(
                         <motion.button
                             whileHover={{ scale: 1.05 }}
                             whileTap={{ scale: 0.95 }}
+                            type="button"
+                            disabled={isDeleting}
                             onClick={handleImport}
-                            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[10px] font-heading font-semibold tracking-wider uppercase border border-[var(--color-border)] text-[var(--color-text-secondary)] hover:border-[var(--color-accent)] hover:text-[var(--color-accent)] transition-colors"
+                            className="disabled:opacity-50 flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[10px] font-heading font-semibold tracking-wider uppercase border border-[var(--color-border)] text-[var(--color-text-secondary)] hover:border-[var(--color-accent)] hover:text-[var(--color-accent)] transition-colors"
                         >
                             <Upload size={12} strokeWidth={2} />
                             {t("settings.persona.list.import")}
@@ -734,7 +771,7 @@ const CharacterManager = forwardRef<CharacterManagerRef, CharacterManagerProps>(
                 </AnimatePresence>
 
                 {/* ── Character list ── */}
-                <div className="bg-black/30 border border-[var(--color-border)] rounded-lg overflow-hidden max-h-[180px] overflow-y-auto scrollable">
+                <div ref={characterList} className="bg-black/30 border border-[var(--color-border)] rounded-lg overflow-hidden max-h-[180px] overflow-y-auto scrollable">
                     {characters.map(char => (
                         <div key={char.id} className="group relative">
                             {confirmDeleteId === char.id ? (
@@ -746,16 +783,26 @@ const CharacterManager = forwardRef<CharacterManagerRef, CharacterManagerProps>(
                                         <motion.button
                                             whileHover={{ scale: 1.05 }}
                                             whileTap={{ scale: 0.95 }}
+                                            type="button"
+                                            disabled={isDeleting}
                                             onClick={() => handleDelete(char.id)}
-                                            className="px-2.5 py-1 rounded text-[10px] font-heading font-semibold uppercase bg-[var(--color-error)]/20 text-[var(--color-error)] hover:bg-[var(--color-error)]/30 transition-colors"
+                                            className="disabled:opacity-50 px-2.5 py-1 rounded text-[10px] font-heading font-semibold uppercase bg-[var(--color-error)]/20 text-[var(--color-error)] hover:bg-[var(--color-error)]/30 transition-colors"
                                         >
                                             {t("settings.persona.list.delete")}
                                         </motion.button>
                                         <motion.button
                                             whileHover={{ scale: 1.1 }}
                                             whileTap={{ scale: 0.9 }}
-                                            onClick={() => setConfirmDeleteId(null)}
-                                            className="p-1 rounded text-[var(--color-text-muted)] hover:text-[var(--color-text-secondary)] transition-colors"
+                                            ref={cancelDeleteButton}
+                                            type="button"
+                                            disabled={isDeleting}
+                                            onClick={() => {
+                                                if (pendingDelete.current) return;
+                                                armedDelete.current = null;
+                                                restoreDeleteFocus.current = char.id;
+                                                setConfirmDeleteId(null);
+                                            }}
+                                            className="disabled:opacity-50 p-1 rounded text-[var(--color-text-muted)] hover:text-[var(--color-text-secondary)] transition-colors"
                                             title={t("common.actions.cancel")}
                                         >
                                             <X size={14} strokeWidth={2} />
@@ -763,9 +810,12 @@ const CharacterManager = forwardRef<CharacterManagerRef, CharacterManagerProps>(
                                     </div>
                                 </div>
                             ) : (
+                            <>
                             <button
-                                onClick={() => selectCharacter(char)}
-                                className="w-full flex items-center gap-3 px-4 py-2.5 text-left text-[var(--color-text-secondary)] hover:bg-white/5 transition-colors"
+                                type="button"
+                                disabled={isDeleting}
+                                onClick={() => { if (!pendingDelete.current) void selectCharacter(char); }}
+                                className="w-full flex items-center gap-3 py-2.5 pl-4 pr-12 disabled:opacity-50 text-left text-[var(--color-text-secondary)] hover:bg-white/5 transition-colors"
                             >
                                 <AvatarPreview
                                     path={characterAvatarPath(char)}
@@ -787,18 +837,22 @@ const CharacterManager = forwardRef<CharacterManagerRef, CharacterManagerProps>(
                                 {activeId === char.id && (
                                     <Check size={14} strokeWidth={2} className="text-[var(--color-accent)] shrink-0" />
                                 )}
-                                <motion.div
-                                    whileHover={{ scale: 1.15 }}
-                                    whileTap={{ scale: 0.9 }}
-                                    onClick={(e) => {
-                                        e.stopPropagation();
-                                        setConfirmDeleteId(char.id);
-                                    }}
-                                    className="shrink-0 p-1 rounded opacity-0 group-hover:opacity-100 text-[var(--color-text-muted)] hover:text-[var(--color-error)] transition-all cursor-pointer"
-                                >
-                                    <Trash2 size={13} strokeWidth={1.5} />
-                                </motion.div>
                             </button>
+                            <button
+                                type="button"
+                                data-character-delete={char.id}
+                                aria-label={`${t("settings.persona.list.delete")}: ${drafts.get(char.id)?.name ?? char.name}`}
+                                disabled={isDeleting}
+                                onClick={() => {
+                                    if (pendingDelete.current) return;
+                                    armedDelete.current = char.id;
+                                    setConfirmDeleteId(char.id);
+                                }}
+                                className="absolute right-3 top-1/2 -translate-y-1/2 p-1 rounded opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 disabled:opacity-50 text-[var(--color-text-muted)] hover:text-[var(--color-error)] transition-all cursor-pointer"
+                            >
+                                <Trash2 size={13} strokeWidth={1.5} />
+                            </button>
+                            </>
                             )}
                         </div>
                     ))}
