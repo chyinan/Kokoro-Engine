@@ -1400,6 +1400,8 @@
             "restore_preview": "還原預覽",
             "restore_select_content": "請至少選擇一項要還原的內容。",
             "restore_confirm_hint": "確認後會依照上方選項變更本機資料。",
+            "restore_exit_hint": "確認後會依照所選選項變更本機資料。如果實際還原了設定，Kokoro 將完全結束，請重新開啟以套用設定。",
+            "restore_exit_completed": "設定已還原。Kokoro 正在結束，請重新開啟以套用設定。",
             "auto_title": "自動備份排程",
             "auto_desc": "按設定間隔把資料備份到本機資料夾。",
             "auto_enable": "啟用自動備份",

@@ -1409,6 +1409,8 @@
             "restore_preview": "恢复预览",
             "restore_select_content": "请选择至少一项要恢复的内容。",
             "restore_confirm_hint": "确认后会按上方选项更改本机数据。",
+            "restore_exit_hint": "确认后会按所选选项更改本机数据。如果实际恢复了配置，Kokoro 将完全退出，请重新打开以应用配置。",
+            "restore_exit_completed": "配置已恢复。Kokoro 正在退出，请重新打开以应用配置。",
             "auto_title": "自动备份计划",
             "auto_desc": "按设定间隔把数据备份到本机目录。",
             "auto_enable": "启用自动备份",

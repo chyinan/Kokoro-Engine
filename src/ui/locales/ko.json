@@ -1399,6 +1399,8 @@
             "restore_preview": "복원 미리 보기",
             "restore_select_content": "복원할 항목을 하나 이상 선택하세요.",
             "restore_confirm_hint": "확인하면 위 옵션에 따라 이 기기의 데이터가 변경됩니다.",
+            "restore_exit_hint": "확인하면 선택한 옵션에 따라 이 기기의 데이터가 변경됩니다. 설정이 복원되면 Kokoro가 완전히 종료됩니다. 설정을 적용하려면 다시 실행하세요.",
+            "restore_exit_completed": "설정이 복원되었습니다. Kokoro가 종료됩니다. 설정을 적용하려면 다시 실행하세요.",
             "auto_title": "자동 백업 일정",
             "auto_desc": "정해진 간격에 맞춰 로컬 폴더에 데이터를 백업합니다.",
             "auto_enable": "자동 백업 활성화",

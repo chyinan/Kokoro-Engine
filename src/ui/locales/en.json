@@ -1409,6 +1409,8 @@
             "restore_preview": "Restore preview",
             "restore_select_content": "Select at least one item to restore.",
             "restore_confirm_hint": "Confirming changes local data according to the options above.",
+            "restore_exit_hint": "Confirming changes local data according to the selected options. If any settings are restored, Kokoro will close completely; reopen it to use the restored settings.",
+            "restore_exit_completed": "Settings restored. Kokoro is closing; reopen it to apply them.",
             "auto_title": "Scheduled backups",
             "auto_desc": "Back up your data to a local folder on a schedule.",
             "auto_enable": "Enable auto backup",
