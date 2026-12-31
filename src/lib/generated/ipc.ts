@@ -240,10 +240,10 @@ export const commands = {
 	 */
 	snapshotAudioStream: (options?: InvokeOptions) => __TAURI_INVOKE<TranscriptionResult_Serialize>("snapshot_audio_stream", undefined, options),
 	/**
-	 *  Prune the audio buffer, keeping only the last `keep_seconds`.
-	 *  Useful for sliding window streaming (infinite stream).
+	 *  Transcribe a fixed prefix and prune it only after successful recognition.
+	 *  Audio captured during recognition and the `keep_seconds` tail stay buffered.
 	 */
-	pruneAudioBuffer: (keepSeconds: number | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("prune_audio_buffer", { keepSeconds }, options),
+	pruneAudioBuffer: (keepSeconds: number | null, options?: InvokeOptions) => __TAURI_INVOKE<TranscriptionResult_Serialize>("prune_audio_buffer", { keepSeconds }, options),
 };
 
 /** Events */

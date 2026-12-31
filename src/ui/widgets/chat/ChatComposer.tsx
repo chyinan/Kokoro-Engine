@@ -229,6 +229,14 @@ export function ChatComposer({
         )}
       </AnimatePresence>
 
+      {voice.sttEnabled && voice.wakeWordError && (
+        <div role="alert" className="mx-3 mb-2 flex items-start gap-2 text-xs text-red-300">
+          <span className="min-w-0 flex-1 break-words">{voice.wakeWordError}</span>
+          <button type="button" disabled={isBusy} onClick={() => void voice.retryWakeWord?.()}
+            className="shrink-0 underline disabled:opacity-50">{t("chat.actions.retry")}</button>
+        </div>
+      )}
+
       {voice.sttEnabled && voice.deviceLost && (
         <div role="alert" className="mx-3 mb-2 break-words text-xs text-red-300">
           {t("chat.input.mic.device_lost")}
