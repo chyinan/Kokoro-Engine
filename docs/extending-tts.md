@@ -9,13 +9,13 @@ This guide explains how to add a new TTS provider to Kokoro Engine. The system i
 
 The existing `provider_type: "openai"` continues to use OpenAI's Speech API for old configurations and compatible gateways. The separate `provider_type: "openai_realtime"` uses the GA Realtime WebSocket protocol with `gpt-realtime-2.1-mini` by default. It does not call `/v1/audio/speech`, listen to a microphone, use tools, or generate a replacement chat answer.
 
-OpenAI's current text-to-speech guide says `tts-1`, `tts-1-hd`, and `gpt-4o-mini-tts` are deprecated with shutdown scheduled for 2027-01-06; it explicitly names `gpt-realtime-2.1-mini` as a Realtime migration target, not a Speech API model.
+[OpenAI’s deprecation table](https://developers.openai.com/api/docs/deprecations) lists a shutdown date of 2027-01-06 for `tts-1`, `tts-1-hd`, `gpt-4o-mini-tts`, and its `2025-03-20` and `2025-12-15` snapshots on the official API. The settings notice does not apply to third-party Speech-compatible services using those names. Do not put `gpt-realtime-2.1-mini` in the old Speech model field: it needs the Realtime protocol.
 
 The Realtime provider uses one short-lived server-side WebSocket per sentence, sends a `response.create` with `conversation: "none"` and only that sentence as `input_text`, and streams `response.output_audio.delta` as 24 kHz mono PCM16 little-endian. Do not share a Realtime connection between independent TTS requests. Keep the instructions in the control field and the text to be read in the user input item; the model is generative, so exact verbatim output is not guaranteed.
 
 The desktop `speak()` path sends those PCM deltas directly to the audio clock/analyser. The separate non-streaming `synthesize_text()` helper wraps PCM as WAV for file-oriented integrations that need a recognizable container; this is not used by desktop playback and is not the streaming path.
 
-The example entry in `config/tts_config.json` is disabled and does not change the default provider. In the Settings → TTS tab, enable the provider, configure `OPENAI_API_KEY` (or enter a key), select a built-in Realtime voice, and save. The API key stays in the Rust backend. Realtime PCM chunks must include the `TtsAudioFormat` metadata; never pass these bytes through MP3 detection or `decodeAudioData`.
+The example entry in `config/tts_config.json` is disabled and does not change the default provider. To opt in, open **Settings → TTS → Manage Providers**, enable the existing OpenAI Realtime TTS entry (or add one if missing and enable it), configure `OPENAI_API_KEY` or its own API key, and save. Then select it as the active playback provider, choose a supported Realtime voice and save again. Merely opening the settings does not migrate the previous provider, voice or key. Realtime PCM chunks must include the `TtsAudioFormat` metadata; never pass these bytes through MP3 detection or `decodeAudioData`.
 
 ---
 

@@ -606,6 +606,7 @@
                 "default_hint": "留空以使用服务器默认值。",
                 "model_id": "模型 ID",
                 "fetch_models": "获取可用模型",
+                "openai_speech_retirement": "OpenAI 将于 2027 年 1 月 6 日停止提供此 Speech 模型。如需切换，请先启用 OpenAI Realtime TTS（若列表中没有，请先添加），配置密钥并保存。然后在播放设置中选用该服务和音色，再保存一次。不会自动切换，Realtime TTS 不使用麦克风。",
                 "model_list_hint": "从当前 API 密钥可用的模型中读取语音或 Realtime 模型 ID；仍可手动输入。",
                 "reading_style": "可选朗读风格",
                 "reading_style_placeholder": "例如：平静、从容地朗读",

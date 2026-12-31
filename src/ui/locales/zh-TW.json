@@ -601,6 +601,7 @@
                 "default_hint": "留空以使用伺服器預設值。",
                 "model_id": "模型 ID",
                 "fetch_models": "取得可用模型",
+                "openai_speech_retirement": "OpenAI 將於 2027 年 1 月 6 日停止提供此 Speech 模型。如要切換，請先啟用 OpenAI Realtime TTS（若清單中沒有，請先新增），設定金鑰並儲存。接著在播放設定中選用該服務和語音，再次儲存。不會自動切換，Realtime TTS 不使用麥克風。",
                 "model_list_hint": "從目前 API 金鑰可用的模型中讀取語音或 Realtime 模型 ID；仍可手動輸入。",
                 "model_path": "模型路徑 / 設定",
                 "project_path": "OmniVoice 專案路徑",
