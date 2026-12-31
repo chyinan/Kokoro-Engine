@@ -1653,10 +1653,15 @@ function App({ revealApp }: { revealApp?: () => void }) {
     });
   };
 
-  const activeBackgroundUrl = bgSlideshow.config.mode === "generated" && generatedImage
-    ? generatedImage
-    : characterBackground ?? bgSlideshow.currentUrl;
-  const renderedBackgroundUrl = mapBackgroundAssetUrl(activeBackgroundUrl, convertFileSrc);
+  const generatedBackground = bgSlideshow.config.mode === "generated" ? generatedImage : null;
+  const activeBackgroundUrl = bgSlideshow.config.enabled
+    ? generatedBackground ?? characterBackground ?? bgSlideshow.currentUrl
+    : null;
+  const packageBackground = generatedBackground === null && characterBackground !== null
+    && readStringSetting(APP_SETTING_KEYS.characterBackgroundSource, "") === "package";
+  const renderedBackgroundUrl = mapBackgroundAssetUrl(
+    activeBackgroundUrl, convertFileSrc, packageBackground ? "package" : undefined,
+  );
 
   if (!runtimeReady) {
     // A fallback character may need confirmation before startup completes.

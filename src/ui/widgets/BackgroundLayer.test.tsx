@@ -85,3 +85,16 @@ it("resets the lighting on a blocked pixel read, a transparent image or a load e
     }
     expect(onLightSample.mock.calls).toEqual([[null], [null], [null]]);
 });
+
+it("replaces a failed scene with the bundled default even without a lighting consumer", () => {
+    render("missing-package-room.png", false);
+    const failed = host.querySelector<HTMLImageElement>('img[src="missing-package-room.png"]')!;
+    act(() => failed.dispatchEvent(new Event("error", { bubbles: true })));
+    const fallback = host.querySelector<HTMLImageElement>('img[src="/backgrounds/default-cozy-room.png"]')!;
+    expect(fallback).not.toBeNull();
+    // If the fallback itself is unavailable, do not repeatedly retry it.
+    act(() => fallback.dispatchEvent(new Event("error", { bubbles: true })));
+    expect(host.querySelector('img[src="/backgrounds/default-cozy-room.png"]')).toBeNull();
+    render("valid-new-room.png", false);
+    expect(host.querySelector('img[src="valid-new-room.png"]')).not.toBeNull();
+});
