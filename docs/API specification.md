@@ -970,7 +970,7 @@ The tables below list the current IPC commands. The `Bridge` column shows whethe
 | `load_mod` | `loadMod` | `modId: string` | `ModManifest` | Loads and activates a mod. |
 | `install_mod` | `installMod` | `filePath: string` | `ModManifest` | Installs a mod archive. |
 | `get_mod_theme` | `getModTheme` | none | `ModThemeJson \| null` | Returns the active mod theme override. |
-| `get_mod_layout` | `getModLayout` | none | `unknown \| null` | Returns the active mod layout override. |
+| `get_mod_layout` | `getModLayout` | none | `unknown \| null` | Returns the active MOD layout override, including the standalone timer configuration when enabled, for presentation recovery. |
 | `dispatch_mod_event` | `dispatchModEvent` | `event: string`, `payload: unknown` | `void` | Sends an event into the active mod. |
 | `unload_mod` | `unloadMod` | none | `void` | Unloads the active mod. |
 
