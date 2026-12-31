@@ -80,8 +80,15 @@ export interface VoiceSessionTransport {
     close(stamp: VoiceStamp): void;
     result?(stamp: VoiceStamp, id: string, result: HostReceipt): void;
 }
+interface ReservedPcm {
+    queue(bytes: Uint8Array): Promise<void>;
+    release(): void;
+}
 export interface VoiceOutputSink {
-    queue(bytes: Uint8Array, format: typeof PCM_FORMAT): Promise<void>;
+    /** Graph-backed sinks must reserve before a frame is copied. */
+    reservePcm?(frames: number): ReservedPcm | null;
+    /** Only for offline sinks without a playout clock. */
+    queue?(bytes: Uint8Array, format: typeof PCM_FORMAT): Promise<void>;
     attachOpaqueTrack?(token: string): void;
     /** Must synchronously invalidate queued/in-flight output for this lease. */
     stop(): void;
@@ -182,6 +189,7 @@ export class VoiceSessions {
         if (![scope.session, scope.window, scope.character, scope.conversation].every(isId) ||
             !isIndex(scope.selection) || transport.simulation !== true ||
             (media !== "pcm" && media !== "track") ||
+            (media === "pcm" && !sink.reservePcm && !sink.queue) ||
             (media === "track" && !sink.attachOpaqueTrack)) return null;
         const frozen = Object.freeze({ session: scope.session, window: scope.window, character: scope.character,
             conversation: scope.conversation, selection: scope.selection });
@@ -212,6 +220,7 @@ class VoiceSession {
     private inputEpoch = 0;
     private outputEpoch = 0;
     private nextSeq = 0;
+    private pcmFailure: "pcm-capacity" | null = null;
     private track: string | null = null;
     private readonly seenTracks = new Set<string>();
     private outputWork: Promise<void> = Promise.resolve();
@@ -229,6 +238,7 @@ class VoiceSession {
 
     get isReady(): boolean { return this.ready && !this.closed; }
     get isClosed(): boolean { return this.closed; }
+    get outputFailure(): "pcm-capacity" | null { return this.pcmFailure; }
     get outputGeneration(): number { return this.outputEpoch; }
     get transcript(): Transcript | null { return this.currentTranscript; }
 
@@ -394,20 +404,38 @@ class VoiceSession {
             this.close(); return false;
         }
         ++this.nextSeq;
-        const epoch = this.outputEpoch, own = event.bytes.slice();
+        const epoch = this.outputEpoch, length = event.bytes.length;
+        let reservation: ReservedPcm | null | undefined;
+        let own: Uint8Array;
+        try {
+            reservation = this.sink.reservePcm?.(length / 2);
+            if (reservation === null) {
+                this.pcmFailure = "pcm-capacity";
+                release(this.outputPending, length);
+                this.close();
+                return false;
+            }
+            own = event.bytes.slice();
+        } catch {
+            reservation?.release();
+            release(this.outputPending, length);
+            this.close();
+            return false;
+        }
         // The existing PCM player awaits AudioContext.resume/capacity. Preserve
         // arrival order within the output generation while input remains independent.
         const work = this.outputWork.then(async () => {
             if (!this.active() || epoch !== this.outputEpoch) return false;
             try {
-                await this.sink.queue(own, PCM_FORMAT);
+                if (reservation) await reservation.queue(own);
+                else await this.sink.queue!(own, PCM_FORMAT);
                 return this.active() && epoch === this.outputEpoch;
             } catch {
                 // A settled stale error must not stop a replacement generation.
                 if (epoch === this.outputEpoch) this.close();
                 return false;
             }
-        });
+        }).finally(() => reservation?.release()); // underlying work, not the cancelled/deadline wait
         this.outputWork = work.then(() => undefined, () => undefined);
         try {
             return await bounded(() => work, this.cancel.signal, MEDIA_TIMEOUT_MS);

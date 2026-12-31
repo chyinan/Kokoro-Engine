@@ -18,6 +18,10 @@ export interface AudioAnalysis {
 export type AudioContainer = "mp3" | "wav" | "pcm_s16_le" | "unknown";
 
 const MAX_PCM_QUEUED_SECONDS = 8;
+const PCM_START_LEAD_SECONDS = 0.02;
+const LIVE_PCM_RATE = 24_000;
+const LIVE_PCM_WINDOW_FRAMES = 6000;
+const LIVE_PCM_MAX_ITEMS = 64;
 const MAX_WAV_QUEUED_SECONDS = 8;
 
 export function detectAudioContainer(chunk: Uint8Array): AudioContainer {
@@ -70,6 +74,9 @@ export class AudioStreamManager {
     private pcmSources = new Set<AudioBufferSourceNode>();
     private pcmRemainder = new Uint8Array(0);
     private nextPcmStartTime = 0;
+    // Shared across output generations: old asynchronous work can still own a copy.
+    private liveReservedFrames = 0;
+    private liveReservations = 0;
     private streamMode: AudioContainer | null = null;
     private _isPlaying = false;
     private analysisListeners: ((data: AudioAnalysis) => void)[] = [];
@@ -129,6 +136,52 @@ export class AudioStreamManager {
         this.audioElement.onerror = () => {
             if (!currentMpeg() || !this.audioElement.error) return;
             this.failPlayback(this.audioElement.error?.message || "Failed to decode or play streaming audio.");
+        };
+    }
+
+    /** Local graph capacity, not samples heard or a provider consumption ACK. */
+    public get livePcmFrameCredit(): number {
+        if (!this.cleanupCertain || this.audioContext.state === "closed" || this.streamEnded ||
+            (this.streamMode !== null && this.streamMode !== "pcm_s16_le") || this.pcmRemainder.length ||
+            this.pcmSources.size + this.liveReservations >= LIVE_PCM_MAX_ITEMS) return 0;
+        const lead = Math.ceil(Math.max(PCM_START_LEAD_SECONDS,
+            this.nextPcmStartTime - this.audioContext.currentTime) * LIVE_PCM_RATE);
+        return Number.isFinite(lead) ? Math.max(0, LIVE_PCM_WINDOW_FRAMES - lead - this.liveReservedFrames) : 0;
+    }
+
+    /** Only for a lease-bound Live session. Classic TTS keeps its own queue policy. */
+    public createLivePcmSink() {
+        return {
+            reservePcm: (frames: number) => this.reserveLivePcm(frames),
+            stop: () => {
+                this.stop();
+                if (!this.cleanupConfirmed) throw new Error("Live PCM cleanup is unconfirmed");
+            },
+        };
+    }
+
+    private reserveLivePcm(frames: number) {
+        if (!Number.isSafeInteger(frames) || frames <= 0 || frames > this.livePcmFrameCredit) return null;
+        this.liveReservedFrames += frames;
+        ++this.liveReservations;
+        const generation = this.playbackGeneration;
+        let state: "reserved" | "submitting" | "released" = "reserved";
+        const refund = () => {
+            state = "released";
+            this.liveReservedFrames -= frames;
+            --this.liveReservations;
+        };
+        return {
+            release: () => { if (state === "reserved") refund(); },
+            queue: async (bytes: Uint8Array) => {
+                if (state !== "reserved") throw new Error("Live PCM reservation already used");
+                state = "submitting";
+                try {
+                    if (generation !== this.playbackGeneration || bytes.byteLength !== frames * 2)
+                        throw new Error("Stale or mismatched Live PCM reservation");
+                    await this.queueAudio(bytes, { codec: "pcm_s16_le", sample_rate: LIVE_PCM_RATE, channels: 1 });
+                } finally { refund(); }
+            },
         };
     }
 
@@ -405,7 +458,7 @@ export class AudioStreamManager {
             const now = this.audioContext.currentTime;
             const scheduledStart = Math.max(
                 this.nextPcmStartTime,
-                now + (this.pcmSources.size === 0 ? 0.02 : 0),
+                now + (this.pcmSources.size === 0 ? PCM_START_LEAD_SECONDS : 0),
             );
             this.nextPcmStartTime = scheduledStart + segmentDuration;
             this.pcmSources.add(source);
