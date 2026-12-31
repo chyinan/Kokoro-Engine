@@ -48,6 +48,7 @@ describe("automatic speech follows the selected view", () => {
   let view: ChatViewSnapshot;
   let spoken: string[];
   let sources: Array<{ start: ReturnType<typeof vi.fn>; stop: ReturnType<typeof vi.fn>; disconnect: ReturnType<typeof vi.fn> }>;
+  let element: HTMLAudioElement;
   let decode: ReturnType<typeof vi.fn>;
   let browserCancel: ReturnType<typeof vi.fn>;
 
@@ -58,7 +59,10 @@ describe("automatic speech follows the selected view", () => {
     vi.stubGlobal("SpeechSynthesisUtterance", class { constructor(public text: string) {} });
     vi.stubGlobal("localStorage", { getItem: () => "false" });
     vi.stubGlobal("requestAnimationFrame", vi.fn(() => 1)); vi.stubGlobal("cancelAnimationFrame", vi.fn());
-    vi.stubGlobal("Audio", class { pause = vi.fn(); load = vi.fn(); removeAttribute = vi.fn(); });
+    vi.stubGlobal("Audio", class {
+      constructor() { element = this as unknown as HTMLAudioElement; }
+      pause = vi.fn(); load = vi.fn(); removeAttribute = vi.fn();
+    });
     vi.stubGlobal("AudioContext", class {
       state = "running"; currentTime = 0; destination = {};
       createAnalyser() { return { connect: vi.fn(), frequencyBinCount: 128, getByteTimeDomainData: vi.fn(), getByteFrequencyData: vi.fn() }; }
@@ -146,6 +150,22 @@ describe("automatic speech follows the selected view", () => {
     const acknowledgment = fakes.finishChatPlayback.mock.calls.findIndex(call => call[2] === "101");
     expect(acknowledgment).toBeGreaterThanOrEqual(0);
     expect(sources[0].stop.mock.invocationCallOrder[0]).toBeLessThan(fakes.finishChatPlayback.mock.invocationCallOrder[acknowledgment]);
+  });
+
+  it("does not acknowledge a replacement physical output on a late HTML media event", async () => {
+    const request = { request_id: "manual-new", media_lease: "201" };
+    await emitEvent("tts:start", { ...request, text: "preview" });
+    await emitEvent("tts:audio", { ...request, data: [1], format: { codec: "wav" } });
+    await emitEvent("tts:end", { ...request, status: "completed" });
+    await settle();
+    expect(sources).toHaveLength(1);
+    expect(fakes.finishChatPlayback).not.toHaveBeenCalled();
+    element.onpause?.call(element, new Event("pause"));
+    element.onended?.call(element, new Event("ended"));
+    expect(fakes.finishChatPlayback).not.toHaveBeenCalled();
+    const source = sources[0] as unknown as AudioBufferSourceNode;
+    source.onended?.call(source, new Event("ended"));
+    expect(fakes.finishChatPlayback).toHaveBeenCalledExactlyOnceWith(request.request_id, undefined, request.media_lease, true);
   });
 
   it("reports unconfirmed physical teardown even when the failed source has been removed", async () => {
