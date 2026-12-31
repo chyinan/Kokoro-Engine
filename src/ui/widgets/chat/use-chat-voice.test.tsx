@@ -67,3 +67,12 @@ it.each([
     expect(loadSavedCharacterDraft(charId)).toBe(expected);
     expect(send).not.toHaveBeenCalled();
 });
+it("does not auto-send continuous speech over an existing unsent draft", async () => {
+    writeBooleanSetting(APP_SETTING_KEYS.sttAutoSend, true);
+    saveCharacterDraft(charId, "Existing unsent work");
+    await act(async () => root.render(<Composer />));
+    await act(async () => wake.current?.("more speech"));
+    expect(send).not.toHaveBeenCalled();
+    expect(host.querySelector("textarea")?.value).toBe("Existing unsent work more speech");
+    expect(loadSavedCharacterDraft(charId)).toBe("Existing unsent work more speech");
+});

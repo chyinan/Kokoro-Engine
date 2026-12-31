@@ -139,6 +139,18 @@ impl Template {
                 "Invalid TTS request mapping: use unique fields and bind utterance.text once",
             ));
         }
+        // Backup redaction removes these object keys recursively. Do not admit
+        // mappings that would silently change semantics on backup/restore.
+        if template
+            .bindings
+            .keys()
+            .chain(template.fixed.keys())
+            .any(|key| crate::config::is_backup_secret_key(key))
+        {
+            return Err(config_error(
+                "TTS request field name is reserved by backup secret redaction",
+            ));
+        }
         if template.fixed.values().any(|v| match v {
             Value::Bool(_) => false,
             // Configs cross JavaScript IPC. Reject integers that the WebView could silently round.
