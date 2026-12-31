@@ -154,6 +154,51 @@ describe("AudioStreamManager format routing", () => {
     };
   }
 
+  it("plays one long WAV while bounding later scheduling and releasing it on stop", async () => {
+    vi.useFakeTimers();
+    try {
+      const { AudioStreamManager } = await import("./audio-player");
+      const manager = new AudioStreamManager();
+      env.decodeAudioDataMock.mockResolvedValueOnce({ duration: 11 });
+      await manager.queueAudio(wavChunk);
+      expect(env.sources).toHaveLength(1);
+      expect(manager.isPlaying).toBe(true);
+
+      const waiting = manager.queueAudio(wavChunk);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(env.sources).toHaveLength(1);
+      manager.stop();
+      await vi.advanceTimersByTimeAsync(25);
+      await waiting;
+      expect(env.sources).toHaveLength(1);
+      expect(manager.isPlaying).toBe(false);
+
+      await manager.queueAudio(wavChunk);
+      expect(env.sources).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("resumes a waiting WAV as soon as the previous long asset has drained", async () => {
+    vi.useFakeTimers();
+    try {
+      const { AudioStreamManager } = await import("./audio-player");
+      const manager = new AudioStreamManager();
+      env.decodeAudioDataMock.mockResolvedValueOnce({ duration: 11 });
+      await manager.queueAudio(wavChunk);
+      const waiting = manager.queueAudio(wavChunk);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(env.sources).toHaveLength(1);
+      env.sources[0].onended?.call(env.sources[0], new Event("ended"));
+      await vi.advanceTimersByTimeAsync(25);
+      await waiting;
+      expect(env.sources).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("discards audio stopped while waiting for resume", async () => {
     const { AudioStreamManager } = await import("./audio-player");
     const manager = new AudioStreamManager();

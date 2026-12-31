@@ -18,6 +18,7 @@ export interface AudioAnalysis {
 export type AudioContainer = "mp3" | "wav" | "pcm_s16_le" | "unknown";
 
 const MAX_PCM_QUEUED_SECONDS = 8;
+const MAX_WAV_QUEUED_SECONDS = 8;
 
 export function detectAudioContainer(chunk: Uint8Array): AudioContainer {
     if (chunk.byteLength >= 12) {
@@ -330,6 +331,14 @@ export class AudioStreamManager {
             console.error("[Audio] Failed to decode WAV chunk:", error);
             this.failPlayback("Failed to decode WAV audio.");
             return;
+        }
+        if (generation !== this.playbackGeneration) return;
+        // Complete WAV assets may exceed the normal short-chunk queue horizon.
+        // Let a single long asset play, but backpressure subsequent decoding/
+        // scheduling instead of accumulating minutes of decoded speech.
+        while (generation === this.playbackGeneration && this.wavSources.size > 0
+            && Math.max(0, this.nextWavStartTime - this.audioContext.currentTime) + decoded.duration > MAX_WAV_QUEUED_SECONDS) {
+            await new Promise<void>(resolve => window.setTimeout(resolve, 25));
         }
         if (generation !== this.playbackGeneration) return;
         this.wavQueue.set(sequence, { buffer: decoded, cues: readVisemes(chunk) });
