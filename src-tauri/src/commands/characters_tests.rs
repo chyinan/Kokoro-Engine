@@ -167,14 +167,22 @@ async fn concurrent_template_provisioning_preserves_existing_edits() {
     let provision = || instantiate_character_template_in_pool(&pool, &catalog, request.clone());
     tokio::try_join!(provision(), provision()).unwrap();
     sqlx::query("UPDATE characters SET name = 'Edited' WHERE id = 'kokoro'")
-        .execute(&pool).await.unwrap();
+        .execute(&pool)
+        .await
+        .unwrap();
     provision().await.unwrap();
     let rows = list_characters_from_pool(&pool).await.unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].name, "Edited");
-    assert!(create_character_in_pool(&pool, complete_create_request("kokoro")).await.is_err());
+    assert!(
+        create_character_in_pool(&pool, complete_create_request("kokoro"))
+            .await
+            .is_err()
+    );
     sqlx::query("UPDATE characters SET template_id = 'other' WHERE id = 'kokoro'")
-        .execute(&pool).await.unwrap();
+        .execute(&pool)
+        .await
+        .unwrap();
     assert!(provision().await.is_err());
 }
 
@@ -577,6 +585,7 @@ async fn restore_defaults_preserves_consumed_greeting_conversations_and_memories
 
     restore_character_defaults_in_pool(
         &pool,
+        None,
         RestoreCharacterDefaultsRequest {
             id: "instance".to_string(),
             updated_at: 500,
@@ -2653,9 +2662,10 @@ async fn test_activation_early_return_when_stage_greeting_or_db_fails_releases_g
 
 #[test]
 fn localized_market_character_uses_the_requested_language_and_keeps_the_source_intact() {
-    let manifest = crate::characters::manifest::CharacterTemplateManifest::from_json(
-        include_str!("../../../characters/quill/character.json"),
-    ).unwrap();
+    let manifest = crate::characters::manifest::CharacterTemplateManifest::from_json(include_str!(
+        "../../../characters/quill/character.json"
+    ))
+    .unwrap();
     let request = InstantiateCharacterTemplateRequest {
         language: Some("en-US".into()),
         template_id: manifest.id.clone(),
@@ -2665,10 +2675,128 @@ fn localized_market_character_uses_the_requested_language_and_keeps_the_source_i
         created_at: 1,
         updated_at: 1,
     };
-    let instance = crate::commands::character_instance_core::create_request_from_manifest(&manifest, &request).unwrap();
+    let instance =
+        crate::commands::character_instance_core::create_request_from_manifest(&manifest, &request)
+            .unwrap();
     assert_eq!(instance.name, "Quill");
     assert_eq!(instance.description, manifest.locales["en"].description);
     assert_eq!(Some(instance.greeting), manifest.locales["en"].greeting);
     assert_eq!(manifest.name, "墨羽");
-    assert_eq!(serde_json::from_str::<serde_json::Value>(&instance.runtime_profile_json).unwrap()["response_language"], "en");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&instance.runtime_profile_json).unwrap()
+            ["response_language"],
+        "en"
+    );
+}
+
+#[tokio::test]
+async fn reconciliation_and_restore_keep_the_instance_locale_and_user_overrides() {
+    use crate::characters::manifest::CharacterTemplateManifest;
+    let pool = migrated_pool().await;
+    let profile = tempfile::tempdir().unwrap();
+    let catalog = CharacterCatalog::new(profile.path().to_owned(), semver::Version::new(0, 5, 1));
+    let mut manifest = CharacterTemplateManifest::from_json(include_str!(
+        "../../../characters/quill/character.json"
+    ))
+    .unwrap();
+    let install = |manifest: &CharacterTemplateManifest| {
+        let dir = profile.path().join(&manifest.id).join(&manifest.version);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("LICENSE"), "Test fixture").unwrap();
+        fs::write(
+            dir.join("character.json"),
+            serde_json::to_vec(manifest).unwrap(),
+        )
+        .unwrap();
+    };
+    // Keep the test independent of image resources.
+    manifest.avatar = None;
+    manifest.assets = None;
+    manifest.engine_version = ">=0.5.1".to_string();
+    let original_version = manifest.version.clone();
+    install(&manifest);
+    for language in ["en-US", "ja-JP"] {
+        instantiate_character_template_in_pool(
+            &pool,
+            &catalog,
+            InstantiateCharacterTemplateRequest {
+                language: Some(language.into()),
+                template_id: manifest.id.clone(),
+                template_version: manifest.version.clone(),
+                instance_id: language.into(),
+                user_nickname: "Reader".into(),
+                created_at: 1,
+                updated_at: 1,
+            },
+        )
+        .await
+        .unwrap();
+        sqlx::query("UPDATE characters SET persona = 'My persona' WHERE id = ?")
+            .bind(language)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    manifest.version = "9.9.9".into();
+    install(&manifest);
+    for language in ["en-US", "ja-JP"] {
+        let expected = manifest.localized_for_language(Some(language));
+        let preview = reconcile_character_template_from_pool(
+            &pool,
+            &catalog,
+            ReconcileCharacterTemplateRequest {
+                instance_id: language.into(),
+                template_version: manifest.version.clone(),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(preview.merged.name, expected.name);
+        assert_eq!(preview.merged.persona, "My persona");
+        assert_eq!(
+            preview.merged.runtime.as_ref().unwrap().response_language,
+            expected.runtime.as_ref().unwrap().response_language
+        );
+        apply_character_template_reconciliation_in_pool(
+            &pool,
+            &catalog,
+            ApplyCharacterTemplateReconciliationRequest {
+                instance_id: language.into(),
+                expected_current_template_version: original_version.clone(),
+                expected_new_template_version: manifest.version.clone(),
+                selected: preview.merged,
+                updated_at: 2,
+            },
+        )
+        .await
+        .unwrap();
+        let current = find_character_from_pool(&pool, language)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            CharacterTemplateManifest::from_json(
+                current.template_snapshot_json.as_deref().unwrap()
+            )
+            .unwrap(),
+            expected
+        );
+        assert_eq!(current.persona, "My persona");
+        restore_character_defaults_in_pool(
+            &pool,
+            Some(&catalog),
+            RestoreCharacterDefaultsRequest {
+                id: language.into(),
+                updated_at: 3,
+            },
+        )
+        .await
+        .unwrap();
+        let reset = find_character_from_pool(&pool, language)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(reset.name, expected.name);
+        assert_eq!(reset.greeting, expected.greeting);
+    }
 }

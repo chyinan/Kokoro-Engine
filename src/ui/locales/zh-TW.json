@@ -53,6 +53,7 @@
     "edit": "編輯角色",
     "duplicate": "複製角色",
     "restoreDefault": "還原範本預設值",
+    "confirmRestore": "將 {{name}} 恢復為已儲存的範本預設值？自訂名稱、角色設定、問候語、頭像和角色設定將被取代，聊天記錄和記憶將保留。",
     "resolveConflict": "保留我的修改並套用範本更新",
     "copySuffix": "副本",
     "preview": "預覽",

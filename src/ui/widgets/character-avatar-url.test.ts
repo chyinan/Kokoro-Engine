@@ -39,3 +39,21 @@ describe("bundled character portraits", () => {
     expect(characterAvatarPath({ ...kokoro, source_format: "manual", template_id: null })).toBeNull();
   });
 });
+
+describe("package character portraits", () => {
+  const record = {
+    source_format: "template", template_id: "spring", template_version: "1.0.0",
+    avatar_path: "portrait.png",
+    template_snapshot_json: JSON.stringify({ id: "spring", version: "1.0.0", avatar: "portrait.png" }),
+  };
+  it("uses the persisted instance version rather than the newest package", () => {
+    expect(characterAvatarPath(record, "new.png"))
+      .toBe("character-instance-resource://template-avatar/spring/1.0.0");
+  });
+  it("respects custom avatar paths and legacy non-package portraits", () => {
+    expect(characterAvatarPath({ ...record, avatar_path: "character-instance-resource://custom/avatar.png" }))
+      .toBe("character-instance-resource://custom/avatar.png");
+    expect(characterAvatarPath({ ...record, source_format: "manual" })).toBe("portrait.png");
+    expect(characterAvatarPath({ ...record, template_snapshot_json: null })).toBe("portrait.png");
+  });
+});

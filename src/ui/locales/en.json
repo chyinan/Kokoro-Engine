@@ -52,6 +52,7 @@
     "edit": "Edit character",
     "duplicate": "Duplicate character",
     "restoreDefault": "Restore template defaults",
+    "confirmRestore": "Restore {{name}} to the saved template defaults? Your custom name, persona, greeting, portrait, and character settings will be replaced. Chats and memories will be kept.",
     "resolveConflict": "Keep my edits and apply template update",
     "copySuffix": "Copy",
     "preview": "Preview",

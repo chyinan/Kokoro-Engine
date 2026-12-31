@@ -52,6 +52,7 @@
     "edit": "캐릭터 편집",
     "duplicate": "캐릭터 복제",
     "restoreDefault": "템플릿 기본값 복원",
+    "confirmRestore": "{{name}}을(를) 저장된 템플릿 기본값으로 복원하시겠습니까? 사용자 지정 이름, 페르소나, 인사말, 초상화 및 캐릭터 설정이 교체됩니다. 대화와 기억은 유지됩니다.",
     "resolveConflict": "내 편집을 유지하고 템플릿 업데이트 적용",
     "copySuffix": "복사본",
     "preview": "미리 보기",

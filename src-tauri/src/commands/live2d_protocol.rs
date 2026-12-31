@@ -4,7 +4,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use tauri::Manager;
 
-use crate::characters::instance_resource::parse_instance_avatar_request;
+use crate::characters::instance_resource::{
+    parse_instance_avatar_request, parse_template_avatar_request,
+};
 use crate::distribution::ALLOW_CUSTOM_LIVE2D;
 #[cfg(test)]
 use crate::live2d::BUILTIN_LIVE2D_MODEL_PATH;
@@ -119,7 +121,7 @@ pub fn handle_live2d_request() -> impl Fn(
     }
 }
 
-/// Serves managed character avatars from the app data directory.
+/// Serves managed character avatars and declared package portraits from app data.
 pub fn handle_character_instance_resource_request() -> impl Fn(
     tauri::UriSchemeContext<'_, tauri::Wry>,
     tauri::http::Request<Vec<u8>>,
@@ -127,7 +129,7 @@ pub fn handle_character_instance_resource_request() -> impl Fn(
        + Send
        + Sync
        + 'static {
-    move |_ctx, request| {
+    move |ctx, request| {
         let app_data = match crate::utils::paths::try_app_data_dir() {
             Ok(path) => path,
             Err(error) => {
@@ -146,6 +148,43 @@ pub fn handle_character_instance_resource_request() -> impl Fn(
                 .unwrap();
         }
         let decoded_path = percent_decode(uri.path());
+        if let Some((id, version)) = parse_template_avatar_request(uri.host(), &decoded_path) {
+            if request.method() != tauri::http::Method::GET
+                || !crate::distribution::allows_avatar_request(
+                    ctx.webview_label(),
+                    request.method(),
+                )
+            {
+                return tauri::http::Response::builder()
+                    .status(403)
+                    .body(Vec::new())
+                    .unwrap();
+            }
+            let Some(path) = ctx
+                .app_handle()
+                .try_state::<crate::characters::catalog::CharacterCatalog>()
+                .and_then(|catalog| catalog.template_avatar_path(id, version))
+            else {
+                return tauri::http::Response::builder()
+                    .status(404)
+                    .body(Vec::new())
+                    .unwrap();
+            };
+            return match fs::read(&path) {
+                Ok(content) => {
+                    let mut response = model_response(&path, content);
+                    response.headers_mut().insert(
+                        "Cache-Control",
+                        tauri::http::HeaderValue::from_static("no-store"),
+                    );
+                    response
+                }
+                Err(_) => tauri::http::Response::builder()
+                    .status(404)
+                    .body(Vec::new())
+                    .unwrap(),
+            };
+        }
         let Some((instance_id, relative)) =
             parse_instance_avatar_request(uri.host(), &decoded_path)
         else {
@@ -217,7 +256,11 @@ fn embedded_hiyori(path: &str) -> Option<&'static [u8]> {
 }
 
 fn model_response(path: &Path, content: Vec<u8>) -> tauri::http::Response<Vec<u8>> {
-    let mime_type = match path.extension().and_then(|e| e.to_str()) {
+    let extension = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase);
+    let mime_type = match extension.as_deref() {
         Some("json") => "application/json",
         Some("moc3") => "application/octet-stream",
         Some("png") => "image/png",

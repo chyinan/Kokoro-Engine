@@ -1,4 +1,5 @@
 import { characterAvatarPath } from "./character-avatar-url";
+import { useActionDialog } from "./ActionDialog";
 // pattern: Imperative Shell
 
 import {
@@ -124,7 +125,11 @@ function buildCatalogEntries(
         persona: character.persona,
         greeting: character.greeting ?? template.greeting,
         exampleDialogue: character.example_dialogue ?? template.example_dialogue ?? "",
-        avatarPath: characterAvatarPath(character, template.avatar),
+        avatarPath: characterAvatarPath(
+          character,
+          templates.find(candidate => candidate.id === character.template_id
+            && candidate.version === character.template_version)?.avatar,
+        ),
         source: "instance",
         hasTemplate: true,
         templateVersion: character.template_version ?? null,
@@ -227,6 +232,7 @@ function initials(name: string): string {
 /** Compact, main-surface character selector that leaves Live2D and chat visible. */
 export function CharacterCatalog(props: Readonly<CharacterCatalogProps>) {
   const { t } = useTranslation();
+  const { ask, dialog } = useActionDialog();
   const [isOpen, setIsOpen] = useState(false);
   const [previewEntry, setPreviewEntry] = useState<CharacterCatalogEntry | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -255,7 +261,7 @@ export function CharacterCatalog(props: Readonly<CharacterCatalogProps>) {
   }
 
   useEffect(() => {
-    if (!isOpen || previewEntry !== null) return;
+    if (!isOpen || previewEntry !== null || dialog !== null) return;
 
     const handlePointerDown = (event: MouseEvent | TouchEvent): void => {
       if (
@@ -273,7 +279,7 @@ export function CharacterCatalog(props: Readonly<CharacterCatalogProps>) {
       document.removeEventListener("mousedown", handlePointerDown);
       document.removeEventListener("touchstart", handlePointerDown);
     };
-  }, [isOpen, previewEntry, closeCatalog]);
+  }, [isOpen, previewEntry, closeCatalog, dialog]);
 
   useEffect(() => {
     if (previewEntry === null) return;
@@ -318,6 +324,13 @@ export function CharacterCatalog(props: Readonly<CharacterCatalogProps>) {
     setPendingAction(key);
     setError(null);
     try {
+      if (action.type === "restore-default" && await ask({
+        title: t("characterCatalog.restoreDefault"),
+        description: t("characterCatalog.confirmRestore", { name: characterName }),
+        confirmLabel: t("characterCatalog.restoreDefault"),
+        cancelLabel: t("common.actions.cancel"),
+        danger: true,
+      }) === null) return;
       const recommendation = await executeCharacterCatalogAction(action, props.actions);
       if (recommendation !== null && getRecommendationItems(recommendation).length > 0) {
         props.onRecommendations(characterName, recommendation);
@@ -487,6 +500,7 @@ export function CharacterCatalog(props: Readonly<CharacterCatalogProps>) {
       )}
     </AnimatePresence>
 
+      {dialog}
       {previewEntry !== null && (
         <div
           className="fixed inset-0 z-[80] flex items-center justify-center bg-black/45 p-4 backdrop-blur-sm"

@@ -297,13 +297,17 @@ fn versioned_character_zip_resolves_the_selected_model_and_rejects_invalid_repla
         let mut manifest = json!({"schema_version":1,"id":"fixture","name":"Fixture","version":version,
             "engine_version":">=0.5.1","author":"Fixture","license":"CC0-1.0","description":"Synthetic fixture",
             "persona":"Test.","greeting":"Hello"});
-        if let Some(id) = id { manifest["runtime"] = json!({"vrm_model": id}); }
+        if let Some(id) = id {
+            manifest["runtime"] = json!({"vrm_model": id});
+        }
         let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
         let options = SimpleFileOptions::default();
         zip.start_file("character.json", options).unwrap();
-        zip.write_all(&serde_json::to_vec(&manifest).unwrap()).unwrap();
+        zip.write_all(&serde_json::to_vec(&manifest).unwrap())
+            .unwrap();
         zip.start_file("LICENSE", options).unwrap();
-        zip.write_all(b"CC0-1.0 for generated fixture and card").unwrap();
+        zip.write_all(b"CC0-1.0 for generated fixture and card")
+            .unwrap();
         if let Some(bytes) = model {
             zip.start_file("model.vrm", options).unwrap();
             zip.write_all(bytes).unwrap();
@@ -312,7 +316,7 @@ fn versioned_character_zip_resolves_the_selected_model_and_rejects_invalid_repla
     }
 
     let app = tempfile::tempdir().unwrap();
-    let version = semver::Version::new(0,5,1);
+    let version = semver::Version::new(0, 5, 1);
     let catalog = CharacterCatalog::for_profile(app.path(), version.clone());
     let install = |bytes: Vec<u8>| {
         let verified = verify_character_archive(&bytes, None, &version).unwrap();
@@ -328,11 +332,138 @@ fn versioned_character_zip_resolves_the_selected_model_and_rejects_invalid_repla
     let new_id = model_id(&next);
     assert!(install(archive("1.1.0", Some(&id), Some(&next))).is_err());
     assert!(install(archive("1.1.0", Some(&model_id(b"bad")), Some(b"bad"))).is_err());
-    assert_eq!(fs::read(entry.package_dir.join("model.vrm")).unwrap(), first);
+    assert_eq!(
+        fs::read(entry.package_dir.join("model.vrm")).unwrap(),
+        first
+    );
     let _updated = install(archive("1.2.0", Some(&new_id), Some(&next))).unwrap();
     assert_eq!(read_model(app.path(), &new_id).unwrap().as_ref(), next);
     catalog.remove_package("fixture", "1.1.0").unwrap();
     assert_eq!(read_model(app.path(), &id).unwrap().as_ref(), first);
     let _linked = install(archive("2.0.0", Some(&id), None)).unwrap();
     assert_eq!(read_model(app.path(), &id).unwrap().as_ref(), first);
+}
+
+#[tokio::test]
+async fn packaged_model_can_be_reselected_after_its_library_copy_was_deleted() {
+    use crate::characters::catalog::CharacterCatalog;
+    use crate::commands::characters::{
+        apply_character_template_reconciliation_in_pool, instantiate_character_template_in_pool,
+        list_characters_from_pool, reconcile_character_template_from_pool,
+        restore_character_defaults_with_resources_in_pool,
+        ApplyCharacterTemplateReconciliationRequest, InstantiateCharacterTemplateRequest,
+        ReconcileCharacterTemplateRequest, RestoreCharacterDefaultsRequest,
+    };
+    let profile = tempfile::tempdir().unwrap();
+    let catalog = CharacterCatalog::for_profile(profile.path(), semver::Version::new(0, 5, 1));
+    let pool = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
+    sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+
+    let install_fixture = |version: &str, bytes: &[u8]| {
+        let id = model_id(bytes);
+        let dir = catalog.root().join("fixture").join(version);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("LICENSE"), "Test fixture").unwrap();
+        fs::write(dir.join(MODEL_FILE), bytes).unwrap();
+        fs::write(
+            dir.join("character.json"),
+            serde_json::to_vec(&json!({
+                "schema_version":1,"id":"fixture","name":"Fixture","version":version,
+                "engine_version":">=0.5.1","author":"Fixture","license":"CC0-1.0",
+                "description":"Synthetic fixture","persona":"Test.","greeting":"Hello",
+                "runtime":{"vrm_model":id}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        id
+    };
+    let original = glb(document(false));
+    let original_id = install_fixture("1.0.0", &original);
+    let replacement = glb(document(true));
+    let new_id = install_fixture("2.0.0", &replacement);
+
+    // Simulate the existing legal deletion of a model whose only remaining
+    // source is a package. Instantiation must restore it automatically.
+    let source = catalog.root().join("fixture/1.0.0/model.vrm");
+    import_model(profile.path(), &source).unwrap();
+    delete_model(profile.path(), &original_id).unwrap();
+    instantiate_character_template_in_pool(
+        &pool,
+        &catalog,
+        InstantiateCharacterTemplateRequest {
+            language: None,
+            template_id: "fixture".into(),
+            template_version: "1.0.0".into(),
+            instance_id: "character".into(),
+            user_nickname: "Player".into(),
+            created_at: 1,
+            updated_at: 1,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        read_model(profile.path(), &original_id).unwrap().as_ref(),
+        original
+    );
+
+    // A player switches models, then deletes the unselected original.
+    let replacement_source = catalog.root().join("fixture/2.0.0/model.vrm");
+    import_model(profile.path(), &replacement_source).unwrap();
+    sqlx::query("UPDATE characters SET runtime_profile_json = ? WHERE id = 'character'")
+        .bind(json!({"vrm_model":new_id}).to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+    delete_model(profile.path(), &original_id).unwrap();
+    assert!(read_model(profile.path(), &original_id).is_err());
+    restore_character_defaults_with_resources_in_pool(
+        &pool,
+        profile.path(),
+        RestoreCharacterDefaultsRequest {
+            id: "character".into(),
+            updated_at: 2,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        read_model(profile.path(), &original_id).unwrap().as_ref(),
+        original
+    );
+
+    delete_model(profile.path(), &new_id).unwrap();
+    let preview = reconcile_character_template_from_pool(
+        &pool,
+        &catalog,
+        ReconcileCharacterTemplateRequest {
+            instance_id: "character".into(),
+            template_version: "2.0.0".into(),
+        },
+    )
+    .await
+    .unwrap();
+    apply_character_template_reconciliation_in_pool(
+        &pool,
+        &catalog,
+        ApplyCharacterTemplateReconciliationRequest {
+            instance_id: "character".into(),
+            expected_current_template_version: "1.0.0".into(),
+            expected_new_template_version: "2.0.0".into(),
+            selected: preview.merged,
+            updated_at: 3,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        read_model(profile.path(), &new_id).unwrap().as_ref(),
+        replacement
+    );
+    let current = list_characters_from_pool(&pool).await.unwrap().remove(0);
+    assert_eq!(
+        serde_json::from_str::<Value>(&current.runtime_profile_json).unwrap()["vrm_model"],
+        new_id
+    );
 }

@@ -53,6 +53,7 @@
     "edit": "编辑角色",
     "duplicate": "复制角色",
     "restoreDefault": "恢复模板默认值",
+    "confirmRestore": "将 {{name}} 恢复为已保存的模板默认值？自定义名称、角色设定、问候语、头像和角色设置将被替换，聊天记录和记忆将保留。",
     "resolveConflict": "保留我的修改并应用模板更新",
     "copySuffix": "副本",
     "preview": "预览",
