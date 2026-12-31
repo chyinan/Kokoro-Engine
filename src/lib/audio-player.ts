@@ -77,6 +77,8 @@ export class AudioStreamManager {
     // Shared across output generations: old asynchronous work can still own a copy.
     private liveReservedFrames = 0;
     private liveReservations = 0;
+    private liveSinkOwner: symbol | null = null;
+    private playbackStopping = false;
     private streamMode: AudioContainer | null = null;
     private _isPlaying = false;
     private analysisListeners: ((data: AudioAnalysis) => void)[] = [];
@@ -149,18 +151,51 @@ export class AudioStreamManager {
         return Number.isFinite(lead) ? Math.max(0, LIVE_PCM_WINDOW_FRAMES - lead - this.liveReservedFrames) : 0;
     }
 
-    /** Only for a lease-bound Live session. Classic TTS keeps its own queue policy. */
+    /** One-use graph ownership; acquire only after the session lease is held. */
     public createLivePcmSink() {
+        const token = Symbol("live PCM owner");
+        let state: "fresh" | "active" | "retired" = "fresh";
+        const hasToken = () => state === "active" && this.liveSinkOwner === token;
+        const owns = () => hasToken() && !this.playbackStopping;
+        const requireClean = () => {
+            if (this.playbackStopping || !this.cleanupConfirmed) throw new Error("Live PCM cleanup is unconfirmed");
+        };
         return {
-            reservePcm: (frames: number) => this.reserveLivePcm(frames),
+            activate: () => {
+                if (state !== "fresh") return false;
+                state = "retired";
+                // Never interrupt classic output or another sink just to claim it.
+                if (this.playbackStopping || this.liveSinkOwner !== null || !this.cleanupConfirmed ||
+                    this.audioContext.state === "closed" || this.streamMode !== null ||
+                    this._isPlaying || this.hasPendingMediaPlayback) return false;
+                this.liveSinkOwner = token;
+                // Fence stale classic work that might still be awaiting resume.
+                ++this.playbackGeneration;
+                state = "active";
+                return true;
+            },
+            isCurrent: owns,
+            reservePcm: (frames: number) => owns() ? this.reserveLivePcm(token, frames) : null,
             stop: () => {
-                this.stop();
-                if (!this.cleanupConfirmed) throw new Error("Live PCM cleanup is unconfirmed");
+                if (!owns()) throw new Error("Stale Live PCM sink");
+                this.stopPlayback(); // same owner, new output generation
+                requireClean();
+                if (!owns()) throw new Error("Stale Live PCM sink");
+            },
+            close: () => {
+                const current = hasToken();
+                state = "retired";
+                if (current) {
+                    this.liveSinkOwner = null;
+                    this.stopPlayback();
+                }
+                // A stale close must not touch someone else's graph.
+                requireClean();
             },
         };
     }
 
-    private reserveLivePcm(frames: number) {
+    private reserveLivePcm(owner: symbol, frames: number) {
         if (!Number.isSafeInteger(frames) || frames <= 0 || frames > this.livePcmFrameCredit) return null;
         this.liveReservedFrames += frames;
         ++this.liveReservations;
@@ -177,9 +212,14 @@ export class AudioStreamManager {
                 if (state !== "reserved") throw new Error("Live PCM reservation already used");
                 state = "submitting";
                 try {
-                    if (generation !== this.playbackGeneration || bytes.byteLength !== frames * 2)
+                    if (this.liveSinkOwner !== owner || generation !== this.playbackGeneration ||
+                        bytes.byteLength !== frames * 2)
                         throw new Error("Stale or mismatched Live PCM reservation");
-                    await this.queueAudio(bytes, { codec: "pcm_s16_le", sample_rate: LIVE_PCM_RATE, channels: 1 });
+                    await this.queueAudioInternal(bytes, { codec: "pcm_s16_le", sample_rate: LIVE_PCM_RATE, channels: 1 });
+                    // Classic queueAudio intentionally resolves early after a stop;
+                    // a reserved Live submission must not report this as scheduled.
+                    if (this.liveSinkOwner !== owner || generation !== this.playbackGeneration)
+                        throw new Error("Stale Live PCM reservation");
                 } finally { refund(); }
             },
         };
@@ -192,6 +232,11 @@ export class AudioStreamManager {
     }
 
     public async queueAudio(data: Uint8Array | number[], format?: TtsAudioFormat | null) {
+        if (this.liveSinkOwner !== null) throw new Error("Live PCM graph is already owned");
+        return this.queueAudioInternal(data, format);
+    }
+
+    private async queueAudioInternal(data: Uint8Array | number[], format?: TtsAudioFormat | null) {
         const chunk = data instanceof Uint8Array ? data : new Uint8Array(data);
         if (chunk.byteLength === 0) {
             return;
@@ -223,6 +268,8 @@ export class AudioStreamManager {
     }
 
     public finishStream() {
+        // This is a classic stream completion, not a Live turn/stream marker.
+        if (this.liveSinkOwner !== null) return;
         this.streamEnded = true;
 
         if (this.streamMode === "pcm_s16_le") {
@@ -303,6 +350,18 @@ export class AudioStreamManager {
     }
 
     public stop() {
+        this.liveSinkOwner = null;
+        this.stopPlayback();
+    }
+
+    private stopPlayback() {
+        if (this.playbackStopping) return;
+        this.playbackStopping = true;
+        try { this.resetPlayback(); }
+        finally { this.playbackStopping = false; }
+    }
+
+    private resetPlayback() {
         // Invalidate pending resume/decode operations before tearing down playback.
         this.playbackGeneration++;
         this.attemptCleanup(() => this.audioElement.pause());

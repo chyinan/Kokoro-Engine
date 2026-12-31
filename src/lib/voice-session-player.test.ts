@@ -204,6 +204,7 @@ describe("fake voice session with the existing audio player", () => {
 
   it("rejects reused, mismatched and stale tickets without leaking or double-refunding credit", async () => {
     const sink = player.createLivePcmSink();
+    expect(sink.activate()).toBe(true);
     for (const n of [0, -1, 1.5, NaN, Infinity, 5521]) expect(sink.reservePcm(n)).toBeNull();
     const released = sink.reservePcm(2)!;
     released.release(); released.release();
@@ -218,6 +219,7 @@ describe("fake voice session with the existing audio player", () => {
     expect(sink.reservePcm(1)).toBeNull();
     for (const ticket of pending) ticket.release();
     expect(player.livePcmFrameCredit).toBe(5520);
+    sink.close();
   });
 
   it("prevents a new media owner from using a graph with unconfirmed cleanup", async () => {
@@ -229,6 +231,133 @@ describe("fake voice session with the existing audio player", () => {
     const rival = fakeTransport("pcm");
     expect(await new VoiceSessions(lease).open(scope, rival.transport, player.createLivePcmSink(), () => true))
       .toBeNull();
+  });
+
+  it("retires graph owners permanently and does not stop replacement Live or classic output", async () => {
+    const old = player.createLivePcmSink();
+    expect(old.activate()).toBe(true);
+    await old.reservePcm(2)!.queue(new Uint8Array(4));
+    const rival = player.createLivePcmSink();
+    expect(rival.activate()).toBe(false);
+    rival.close();
+    expect(player.isPlaying).toBe(true);
+    old.close();
+
+    const fresh = player.createLivePcmSink();
+    expect(fresh.activate()).toBe(true);
+    await fresh.reservePcm(2)!.queue(new Uint8Array(4));
+    const replacement = audio.sources[audio.sources.length - 1]!;
+    expect(old.reservePcm(1)).toBeNull();
+    expect(old.activate()).toBe(false);
+    expect(() => old.stop()).toThrow("Stale Live PCM sink");
+    old.close();
+    expect(replacement.stop).not.toHaveBeenCalled();
+    expect(player.isPlaying).toBe(true);
+    fresh.close();
+
+    await player.queueAudio(pcm50ms(), { codec: "pcm_s16_le", sample_rate: 24000, channels: 1 });
+    const classic = audio.sources[audio.sources.length - 1]!;
+    expect(() => old.stop()).toThrow("Stale Live PCM sink");
+    old.close();
+    expect(classic.stop).not.toHaveBeenCalled();
+    expect(player.isPlaying).toBe(true);
+  });
+
+  it("does not acknowledge a reserved PCM frame whose graph was revoked during resume", async () => {
+    const { live, wire } = await openPcmFixture();
+    const { entered, release } = holdResume();
+    const pending = wire.pcm(live.outputGeneration, 0, pcm50ms());
+    await entered;
+    player.stop();
+    release();
+    expect(await pending).toBe(false);
+    expect(audio.sources).toHaveLength(0);
+    expect(live.isClosed).toBe(true);
+    expect(lease.isHeld).toBe(false);
+    const next = await openPcmFixture();
+    expect(await next.wire.pcm(next.live.outputGeneration, 0, pcm50ms())).toBe(true);
+    next.live.close();
+  });
+
+  it("isolates classic enqueue and completion from Live graph ownership", async () => {
+    const { live, wire } = await openPcmFixture();
+    await expect(player.queueAudio(pcm50ms(), { codec: "pcm_s16_le", sample_rate: 24000, channels: 1 }))
+      .rejects.toThrow("Live PCM graph is already owned");
+    player.finishStream();
+    expect(await wire.pcm(live.outputGeneration, 0, pcm50ms())).toBe(true);
+    expect(live.stopOutput()).toBe(true);
+    expect(await wire.pcm(live.outputGeneration, 0, pcm50ms())).toBe(true);
+    live.close();
+    await player.queueAudio(pcm50ms(), { codec: "pcm_s16_le", sample_rate: 24000, channels: 1 });
+    expect(player.isPlaying).toBe(true);
+  });
+
+  it("rejects successor activation during a synchronous old graph cleanup callback", async () => {
+    const previous = player.createLivePcmSink();
+    expect(previous.activate()).toBe(true);
+    await previous.reservePcm(1)!.queue(new Uint8Array(2));
+    const successor = player.createLivePcmSink();
+    let admitted: boolean | undefined;
+    const unlisten = player.onPlayStateChange(playing => {
+      if (!playing) admitted = successor.activate();
+    });
+    previous.close();
+    unlisten();
+    expect(admitted).toBe(false);
+    expect(successor.isCurrent()).toBe(false);
+    const fresh = player.createLivePcmSink();
+    expect(fresh.activate()).toBe(true);
+    fresh.close();
+  });
+
+  it("preserves reentrant user cancellation during graph activation before any transport open", async () => {
+    const wire = fakeTransport("pcm");
+    const sessions = new VoiceSessions(lease);
+    const graph = player.createLivePcmSink();
+    const close = vi.fn(graph.close);
+    const sink = {
+      ...graph,
+      activate: () => {
+        const acquired = graph.activate();
+        sessions.closeCurrent();
+        expect(lease.isHeld).toBe(true);
+        return acquired;
+      },
+      close,
+    };
+    expect(await sessions.open(scope, wire.transport, sink, () => true)).toBeNull();
+    expect(wire.transport.open).not.toHaveBeenCalled();
+    expect(close).toHaveBeenCalledOnce();
+    expect(graph.isCurrent()).toBe(false);
+    expect(lease.isHeld).toBe(false);
+  });
+
+  it("fails closed when the graph owner query throws", async () => {
+    const wire = fakeTransport("pcm");
+    const graph = player.createLivePcmSink();
+    const sink = { ...graph, isCurrent: vi.fn(graph.isCurrent) };
+    const session = await new VoiceSessions(lease).open(scope, wire.transport, sink, () => true);
+    if (!session) throw new Error("offline fixture failed to open");
+    sink.isCurrent.mockImplementation(() => { throw new Error("owner probe failed"); });
+    expect(await wire.pcm(session.outputGeneration, 0)).toBe(false);
+    expect(session.isClosed).toBe(true);
+    expect(audio.sources).toHaveLength(0);
+    expect(lease.isHeld).toBe(false);
+  });
+
+  it("does not acquire over even a drained classic stream until its owner retires it", async () => {
+    await player.queueAudio(pcm50ms(), { codec: "pcm_s16_le", sample_rate: 24000, channels: 1 });
+    player.finishStream();
+    audio.sources[0].onended?.();
+    expect(player.isPlaying).toBe(false);
+    const denied = player.createLivePcmSink();
+    expect(denied.activate()).toBe(false);
+    // Actual host must perform this only after exact classic ownership cleanup,
+    // not as an unconditional cross-owner clear.
+    player.stop();
+    const fresh = player.createLivePcmSink();
+    expect(fresh.activate()).toBe(true);
+    fresh.close();
   });
 
   it("control: advancing the graph allows continuous, ordered playback without a wall timer", async () => {

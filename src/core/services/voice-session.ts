@@ -85,6 +85,10 @@ interface ReservedPcm {
     release(): void;
 }
 export interface VoiceOutputSink {
+    /** Optional paired one-use graph ownership hooks; only bind after the lease. */
+    activate?(): boolean;
+    isCurrent?(): boolean;
+    close?(): void;
     /** Graph-backed sinks must reserve before a frame is copied. */
     reservePcm?(frames: number): ReservedPcm | null;
     /** Only for offline sinks without a playout clock. */
@@ -189,6 +193,7 @@ export class VoiceSessions {
         if (![scope.session, scope.window, scope.character, scope.conversation].every(isId) ||
             !isIndex(scope.selection) || transport.simulation !== true ||
             (media !== "pcm" && media !== "track") ||
+            (!!sink.activate !== !!sink.close) || (!!sink.activate !== !!sink.isCurrent) ||
             (media === "pcm" && !sink.reservePcm && !sink.queue) ||
             (media === "track" && !sink.attachOpaqueTrack)) return null;
         const frozen = Object.freeze({ session: scope.session, window: scope.window, character: scope.character,
@@ -213,6 +218,10 @@ export class VoiceSessions {
 
 class VoiceSession {
     private started = false;
+    // A synchronously reentrant cancellation must not release the local lease
+    // until the one-use graph activation hook has actually settled.
+    private activatingGraph = false;
+    private graphAcquired = false;
     private ready = false;
     private closed = false;
     private capturing = false;
@@ -245,6 +254,26 @@ class VoiceSession {
     async connect(): Promise<boolean> {
         if (this.started || this.closed) return false;
         this.started = true;
+        if (this.sink.activate) {
+            this.activatingGraph = true;
+            let accepted = false;
+            try {
+                const result: unknown = this.sink.activate();
+                if (result !== true && result !== false) {
+                    void Promise.resolve(result).catch(() => {});
+                    throw new Error("Voice graph activation must be synchronous");
+                }
+                this.graphAcquired = accepted = result;
+            } catch {
+                // Hook failure may have acquired resources before throwing.
+                this.graphAcquired = true;
+                this.lease.quarantine();
+            } finally {
+                this.activatingGraph = false;
+            }
+            if (this.closed) { this.finishClose(); return false; }
+            if (!accepted) { this.close(); return false; }
+        }
         try {
             await bounded(async () => {
                 try {
@@ -262,8 +291,11 @@ class VoiceSession {
     }
 
     private current(): boolean {
-        return !this.closed && this.lease.owns(this.stamp) && !this.lease.isDegraded &&
-            selected(this.selection, this.scope) && !this.closed;
+        try {
+            return !this.closed && this.lease.owns(this.stamp) && !this.lease.isDegraded &&
+                selected(this.selection, this.scope) && (!this.sink.isCurrent || this.sink.isCurrent() === true) &&
+                !this.closed;
+        } catch { return false; }
     }
     private active(): boolean {
         if (!this.current()) { this.close(); return false; }
@@ -342,9 +374,13 @@ class VoiceSession {
         for (const entry of this.delegates.values()) this.cancelDelegate(entry);
         this.delegates.clear();
         this.seenTracks.clear();
+        if (!this.activatingGraph) this.finishClose();
+    }
+
+    private finishClose(): void {
         let clean = true;
-        if (this.lease.owns(this.stamp)) {
-            try { this.synchronous(() => this.sink.stop()); } catch { clean = false; }
+        if (this.lease.owns(this.stamp) && (!this.sink.activate || this.graphAcquired)) {
+            try { this.synchronous(() => this.sink.close ? this.sink.close() : this.sink.stop()); } catch { clean = false; }
         }
         if (!this.closeTransport()) clean = false;
         this.lease.release(this.stamp, clean);
