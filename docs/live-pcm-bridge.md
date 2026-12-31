@@ -61,9 +61,21 @@ scheduling plus scheduled lead, including initial lead once, and preserve
 pending allocations across cancellation until disposed. Debit actual samples
 and prevent duplicate reservations, stale grants/replays and unbounded in-flight
 copies. Keep the single raw parser/message allocation separate from admitted
-playout budget, and test source-side backpressure/overflow. The downstream
-host/playout budget, queue/sink fencing, IPC trust, clock, real device and
-natively released resources are **not** implemented in this checkpoint.
+playout budget, and test source-side backpressure/overflow.
+
+In the offline TypeScript session, the existing player's Live-only PCM sink
+reserves **before copying**. Its 6,000-frame window covers outstanding
+reservations and scheduled graph lead (including the 480-frame startup lead),
+at 24 kHz mono S16LE. Over-capacity push input closes the session with
+`pcm-capacity`; it is not silently dropped. Unsettled work remains charged
+across owner changes. Graph time is not a hardware clock or a played ACK.
+Ordinary TTS retains its 8-second scheduling limit.
+
+The native parser is not connected to this sink. Production needs one trusted,
+serialized owner to bind a generation-scoped reservation to each Rust drain
+**before** handing out samples; a capacity snapshot is not authorization.
+Source-side backpressure, authenticated IPC, device cleanup and actual
+end-to-ear latency are unverified.
 
 ## Verification
 

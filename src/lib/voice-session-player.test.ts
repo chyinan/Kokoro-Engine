@@ -1,5 +1,6 @@
 // pattern: Imperative Shell
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import fixture from "../core/services/fixtures/live-pcm-bridge.json";
 import { AudioStreamManager } from "./audio-player";
 import { VoiceOutputLease, VoiceSessions } from "../core/services/voice-session";
 
@@ -60,9 +61,10 @@ function setupAudio() {
     onended: (() => void) | null;
   }> = [];
   const contextCreated = vi.fn();
+  const clock = { seconds: 0 };
   class FakeAudioContext {
     state = "running";
-    currentTime = 0;
+    get currentTime() { return clock.seconds; }
     sampleRate = 48000;
     destination = {};
     constructor() { contextCreated(); }
@@ -94,7 +96,7 @@ function setupAudio() {
   vi.stubGlobal("Audio", FakeAudio);
   vi.stubGlobal("requestAnimationFrame", vi.fn(() => 1));
   vi.stubGlobal("cancelAnimationFrame", vi.fn());
-  return { analyser, sources, contextCreated };
+  return { analyser, sources, contextCreated, clock };
 }
 
 describe("fake voice session with the existing audio player", () => {
@@ -130,6 +132,124 @@ describe("fake voice session with the existing audio player", () => {
     });
     return { entered: entered.promise, release: blocked.resolve, resume };
   }
+
+  const pcm50ms = () => new Uint8Array(2_400); // 1,200 mono S16 samples @24kHz
+  async function openPcmFixture() {
+    const wire = fakeTransport("pcm");
+    const live = await new VoiceSessions(lease).open(scope, wire.transport, player.createLivePcmSink(), () => true);
+    if (!live) throw new Error("offline fixture failed to open");
+    return { live, wire };
+  }
+  function scheduledUntil() {
+    return Math.max(0, ...audio.sources.map(source =>
+      Number(source.start.mock.calls[0][0]) + source.buffer!.duration));
+  }
+
+  it("uses graph time rather than wall time for the shared 250ms window", async () => {
+    vi.useFakeTimers();
+    const { live, wire } = await openPcmFixture();
+    try {
+      for (let seq = 0; seq < 4; seq++)
+        expect(await wire.pcm(live.outputGeneration, seq, pcm50ms())).toBe(true);
+      expect(scheduledUntil()).toBeCloseTo(0.220, 6);
+      await vi.advanceTimersByTimeAsync(600);
+      expect(await wire.pcm(live.outputGeneration, 4, pcm50ms())).toBe(false);
+      expect(live.outputFailure).toBe("pcm-capacity");
+      expect(live.isClosed).toBe(true);
+      expect(audio.sources).toHaveLength(4);
+    } finally { live.close(); vi.useRealTimers(); }
+  });
+
+  it("reserves before copying and keeps unsettled work charged across owners", async () => {
+    const { live, wire } = await openPcmFixture();
+    const { entered, release } = holdResume();
+    const chunks = Array.from({ length: 6 }, pcm50ms);
+    const copies = chunks.map(chunk => vi.spyOn(chunk, "slice"));
+    const calls = [wire.pcm(live.outputGeneration, 0, chunks[0])];
+    try {
+      await entered;
+      for (let i = 1; i < 6; i++) calls.push(wire.pcm(live.outputGeneration, i, chunks[i]));
+      expect(copies.map(copy => copy.mock.calls.length)).toEqual([1, 1, 1, 1, 0, 0]);
+      expect(live.outputFailure).toBe("pcm-capacity");
+      expect(await Promise.all(calls)).toEqual([false, false, false, false, false, false]);
+      const next = await openPcmFixture();
+      expect(player.livePcmFrameCredit).toBe(720); // 6000 - 480 - 4 * 1200
+      expect(await next.wire.pcm(next.live.outputGeneration, 0, pcm50ms())).toBe(false);
+      expect(next.live.outputFailure).toBe("pcm-capacity");
+      expect(audio.sources).toHaveLength(0);
+      release();
+      await vi.waitFor(() => expect(player.livePcmFrameCredit).toBe(5520));
+      expect(audio.sources).toHaveLength(0);
+    } finally { live.close(); release(); await Promise.all(calls); }
+  });
+
+  it("plays the two Rust bridge slices in order and preserves every sample", async () => {
+    const { live, wire } = await openPcmFixture();
+    for (const frame of fixture.frames.slice(0, 2)) {
+      if (frame.seq === 1) audio.clock.seconds = 0.18;
+      const input = Uint8Array.from(atob(frame.base64), c => c.charCodeAt(0));
+      expect(await wire.pcm(live.outputGeneration, frame.seq, input)).toBe(true);
+      const source = audio.sources[frame.seq];
+      const output = source.buffer!.getChannelData(0);
+      expect(output.length * 2).toBe(input.length);
+      const recovered = new Uint8Array(input.length);
+      const view = new DataView(recovered.buffer);
+      output.forEach((v, i) => view.setInt16(i * 2, v * 32768, true));
+      expect(recovered).toEqual(input);
+      expect(scheduledUntil() - audio.clock.seconds).toBeLessThanOrEqual(0.250 + 1 / 24000);
+    }
+    expect(audio.sources.map(a => a.buffer!.length)).toEqual([5520, 4080]);
+    live.close();
+  });
+
+  it("rejects reused, mismatched and stale tickets without leaking or double-refunding credit", async () => {
+    const sink = player.createLivePcmSink();
+    for (const n of [0, -1, 1.5, NaN, Infinity, 5521]) expect(sink.reservePcm(n)).toBeNull();
+    const released = sink.reservePcm(2)!;
+    released.release(); released.release();
+    await expect(released.queue(new Uint8Array(4))).rejects.toThrow("already used");
+    const mismatch = sink.reservePcm(2)!;
+    await expect(mismatch.queue(new Uint8Array(2))).rejects.toThrow("mismatched");
+    const stale = sink.reservePcm(2)!;
+    sink.stop();
+    await expect(stale.queue(new Uint8Array(4))).rejects.toThrow("Stale");
+    expect(player.livePcmFrameCredit).toBe(5520);
+    const pending = Array.from({ length: 64 }, () => sink.reservePcm(1)!);
+    expect(sink.reservePcm(1)).toBeNull();
+    for (const ticket of pending) ticket.release();
+    expect(player.livePcmFrameCredit).toBe(5520);
+  });
+
+  it("prevents a new media owner from using a graph with unconfirmed cleanup", async () => {
+    const { live, wire } = await openPcmFixture();
+    expect(await wire.pcm(live.outputGeneration, 0, pcm50ms())).toBe(true);
+    audio.sources[0].stop.mockImplementation(() => { throw new Error("device lost"); });
+    live.close();
+    expect(player.livePcmFrameCredit).toBe(0);
+    const rival = fakeTransport("pcm");
+    expect(await new VoiceSessions(lease).open(scope, rival.transport, player.createLivePcmSink(), () => true))
+      .toBeNull();
+  });
+
+  it("control: advancing the graph allows continuous, ordered playback without a wall timer", async () => {
+    const { live, wire } = await openPcmFixture();
+    for (let seq = 0; seq < 4; seq++)
+      expect(await wire.pcm(live.outputGeneration, seq, pcm50ms())).toBe(true);
+    audio.clock.seconds = 0.100;
+    expect(await wire.pcm(live.outputGeneration, 4, pcm50ms())).toBe(true);
+    expect(audio.sources).toHaveLength(5);
+    expect(scheduledUntil() - audio.clock.seconds).toBeCloseTo(0.170, 6);
+    expect(audio.sources.map(source => source.start.mock.calls[0][0]))
+      .toEqual(expect.arrayContaining([0.02, 0.07]));
+    live.close();
+  });
+
+  it("control: ordinary TTS is not limited to the proposed Live window", async () => {
+    for (let i = 0; i < 6; i++) await player.queueAudio(pcm50ms(),
+      { codec: "pcm_s16_le", channels: 1, sample_rate: 24000 });
+    expect(audio.sources).toHaveLength(6);
+    expect(scheduledUntil()).toBeCloseTo(0.320, 6);
+  });
 
   it("schedules PCM on one leased player while explicitly started fake input remains independent", async () => {
     const a = fakeTransport("pcm");
