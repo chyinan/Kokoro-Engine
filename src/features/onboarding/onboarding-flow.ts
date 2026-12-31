@@ -90,7 +90,9 @@ export function continueOnboarding(draft: Readonly<OnboardingDraft>): Onboarding
   if (draft.characterId === null) {
     return withStep(draft, "character");
   }
-  if (draft.providerId === null) {
+  // Returning to the editor after a previous save is an explicit step.
+  // Its uncommitted fields stay in the form until the user saves again.
+  if (draft.step === "provider" || draft.providerId === null) {
     return withStep(draft, "provider");
   }
   if (draft.connectionTest.status !== "success") {
