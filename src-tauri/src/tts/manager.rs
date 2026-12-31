@@ -123,6 +123,12 @@ pub struct TtsService {
     cache_enabled: bool,
 }
 
+struct PreparedTtsConfig {
+    providers: HashMap<String, Arc<dyn TtsProvider>>,
+    default_provider: Option<String>,
+    voice_registry: VoiceRegistry,
+}
+
 #[derive(Clone)]
 pub(crate) struct TtsExecutionSnapshot {
     provider_id: String,
@@ -899,15 +905,29 @@ impl TtsService {
         path: &Path,
         config: &TtsSystemConfig,
     ) -> Result<(), KokoroError> {
+        let prepared = self.prepare_config(config).await.map_err(|error| {
+            KokoroError::Tts(format!("failed to reload TTS providers: {error}"))
+        })?;
+        let _snapshot = self.snapshot_gate.write().await;
+        // The file writer is atomic. Do not interrupt existing speech or
+        // replace the runtime if preparation or persistence failed.
         super::config::save_config(path, config)?;
-        self.reload_from_config(config)
-            .await
-            .map_err(|error| KokoroError::Tts(format!("failed to reload TTS providers: {error}")))
+        self.install_config(config, prepared).await;
+        Ok(())
     }
 
     /// Hot-reload: rebuild providers first, then atomically swap runtime state.
     pub async fn reload_from_config(&self, config: &TtsSystemConfig) -> Result<(), TtsError> {
-        self.cancel_request(None).await;
+        let prepared = self.prepare_config(config).await?;
+        let _snapshot = self.snapshot_gate.write().await;
+        self.install_config(config, prepared).await;
+        Ok(())
+    }
+
+    async fn prepare_config(
+        &self,
+        config: &TtsSystemConfig,
+    ) -> Result<PreparedTtsConfig, TtsError> {
         let mut new_providers: HashMap<String, Arc<dyn TtsProvider>> = HashMap::new();
         let mut new_registry = VoiceRegistry::new();
         let mut first_provider_id: Option<String> = None;
@@ -938,7 +958,9 @@ impl TtsService {
             }
         }
 
-        if new_providers.is_empty() {
+        // Disabling all providers is a legitimate user setting. Only an
+        // enabled configuration that failed to construct every provider fails.
+        if new_providers.is_empty() && config.providers.iter().any(|provider| provider.enabled) {
             tracing::error!(
                 target: "tts",
                 "Reload skipped: no valid providers built; keeping existing runtime providers"
@@ -962,30 +984,28 @@ impl TtsService {
             new_default = first_provider_id.clone();
         }
 
-        let _snapshot = self.snapshot_gate.write().await;
-        *self.committed_config.write().await = config.clone();
-        {
-            let mut providers = self.providers.write().await;
-            *providers = new_providers;
-        }
-        {
-            let mut registry = self.voice_registry.write().await;
-            *registry = new_registry;
-        }
-        {
-            let mut default = self.default_provider.write().await;
-            *default = new_default;
-        }
+        Ok(PreparedTtsConfig {
+            providers: new_providers,
+            default_provider: new_default,
+            voice_registry: new_registry,
+        })
+    }
 
-        // Clear cache since providers changed
+    /// Caller holds the snapshot write gate across persistence and installation.
+    async fn install_config(&self, config: &TtsSystemConfig, prepared: PreparedTtsConfig) {
+        self.cancel_request(None).await;
+        *self.committed_config.write().await = config.clone();
+        *self.providers.write().await = prepared.providers;
+        *self.voice_registry.write().await = prepared.voice_registry;
+        *self.default_provider.write().await = prepared.default_provider;
+
+        // Clear cache since providers changed.
         self.clear_cache().await;
         tracing::info!(
             target: "tts",
             "Reloaded {} providers from config",
             self.providers.read().await.len()
         );
-
-        Ok(())
     }
 
     /// Synthesize text to audio bytes for file-oriented consumers.
@@ -1152,6 +1172,57 @@ mod tests {
     use crate::chat::runtime::ChatRuntimeState;
     use std::sync::Mutex as SyncMutex;
     use tokio::sync::Notify;
+
+    #[tokio::test]
+    async fn disabling_all_tts_providers_persists_and_reloads_the_empty_runtime() {
+        let original = TtsSystemConfig::default();
+        let service = TtsService::init_from_config(&original).await;
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("tts.json");
+        super::super::config::save_config(&path, &original).unwrap();
+        let cancel = service.register_request("old-playback").await.unwrap();
+
+        let mut disabled = original;
+        for provider in &mut disabled.providers {
+            provider.enabled = false;
+        }
+        service
+            .save_and_reload_config(&path, &disabled)
+            .await
+            .unwrap();
+        assert!(service.providers.read().await.is_empty());
+        assert!(service.default_provider.read().await.is_none());
+        assert!(*cancel.borrow());
+        let saved = super::super::config::load_config(&path);
+        assert!(saved.providers.iter().all(|provider| !provider.enabled));
+        let restarted = TtsService::init_from_config(&saved).await;
+        assert!(restarted.providers.read().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn invalid_tts_reload_preserves_saved_config_runtime_and_active_playback() {
+        let original = TtsSystemConfig::default();
+        let service = TtsService::init_from_config(&original).await;
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("tts.json");
+        super::super::config::save_config(&path, &original).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let cancel = service.register_request("old-playback").await.unwrap();
+
+        let mut invalid = original;
+        invalid.providers[0].provider_type = "unknown-provider".into();
+        assert!(service
+            .save_and_reload_config(&path, &invalid)
+            .await
+            .is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert!(service.providers.read().await.contains_key("browser"));
+        assert_eq!(
+            service.committed_config.read().await.providers[0].provider_type,
+            "browser"
+        );
+        assert!(!*cancel.borrow());
+    }
 
     #[derive(Default)]
     struct RecordingPlayback {

@@ -132,6 +132,8 @@ export class TtsService {
     private removePlaybackErrorListener: (() => void) | null = null;
     private removeStopEventListener: (() => void) | null = null;
     private removeReplacementEventListener: (() => void) | null = null;
+    private removeInterruptSettingsListener: (() => void) | null = null;
+    private interruptGeneration = 0;
 
     async init(): Promise<void> {
         // Tear down any previous listeners before re-registering
@@ -140,6 +142,7 @@ export class TtsService {
         this.removePlaybackErrorListener?.();
         this.removeStopEventListener?.();
         this.removeReplacementEventListener?.();
+        this.removeInterruptSettingsListener?.();
         const gen = ++this.generation; // unique id for THIS init() call
         // A default Any listener receives targeted events in every WebView.
         // Scope all playback listeners to the selected physical output window.
@@ -177,6 +180,20 @@ export class TtsService {
             };
             window.addEventListener("kokoro-tts-replacing", replacePlayback);
             this.removeReplacementEventListener = () => window.removeEventListener("kokoro-tts-replacing", replacePlayback);
+
+            const syncInterrupt = () => {
+                if (localStorage.getItem("kokoro_voice_interrupt") !== "true") {
+                    if (this.interruptCleanup) this.stopVoiceInterrupt();
+                } else if (this.isStreamActive && (audioPlayer.isPlaying || this.browserTTS.isSpeaking)) {
+                    this.startVoiceInterrupt();
+                }
+            };
+            window.addEventListener("kokoro-stt-settings-changed", syncInterrupt);
+            window.addEventListener("storage", syncInterrupt);
+            this.removeInterruptSettingsListener = () => {
+                window.removeEventListener("kokoro-stt-settings-changed", syncInterrupt);
+                window.removeEventListener("storage", syncInterrupt);
+            };
         }
 
         // Listen for Start
@@ -360,6 +377,8 @@ export class TtsService {
         this.removeStopEventListener = null;
         this.removeReplacementEventListener?.();
         this.removeReplacementEventListener = null;
+        this.removeInterruptSettingsListener?.();
+        this.removeInterruptSettingsListener = null;
         void this.stopPlayback();
     }
 
@@ -434,7 +453,10 @@ export class TtsService {
 
         if (this.interruptCleanup) return;
         const requestId = this.activeRequestId;
+        const generation = ++this.interruptGeneration;
         this.interruptCleanup = this.voiceInterrupt.onInterrupt(() => {
+            if (generation !== this.interruptGeneration || !requestId || !this.isCurrentRequest(requestId)
+                || localStorage.getItem("kokoro_voice_interrupt") !== "true") return;
             console.log("[TTS] Voice interrupt triggered — stopping playback");
             void this.stopPlayback(requestId);
 
@@ -451,6 +473,7 @@ export class TtsService {
     }
 
     private stopVoiceInterrupt(): void {
+        ++this.interruptGeneration;
         this.voiceInterrupt.stop();
         this.interruptCleanup?.();
         this.interruptCleanup = null;

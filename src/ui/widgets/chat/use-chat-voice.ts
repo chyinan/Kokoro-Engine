@@ -114,7 +114,7 @@ export function useChatVoice({
   const onFinalTranscription = useCallback((text: string, incomplete?: true) => {
     handleTranscription(text, false, incomplete);
   }, [handleTranscription]);
-  const { state: voiceState, volume: micVolume, partialText: sttPartialText, start: startVoice, stop: stopVoice } = useVoiceInput(onFinalTranscription);
+  const { state: voiceState, volume: micVolume, partialText: sttPartialText, start: startVoice, stop: stopVoice } = useVoiceInput(onFinalTranscription, undefined, sttEnabled);
 
   // Keep the voice input callback current for the Tauri listener.
   const startVoiceRef = useRef(startVoice);
@@ -154,7 +154,7 @@ export function useChatVoice({
     void startVoice({ autoStopOnSilence: true });
   }, [startVoice]);
 
-  useWakeWord({
+  const wakeWordCapture = useWakeWord({
     sessionGeneration: generation,
     enabled: sttEnabled && !view.busy && !recoveringDraft && voiceState === VoiceState.Idle
       && (continuousListening || (wakeWordEnabled && !!wakeWord)),
@@ -201,5 +201,9 @@ export function useChatVoice({
     else void stopVoice();
   }, [voiceState, startRecording, stopVoice]);
 
-  return { sttEnabled, voiceState, micVolume, handleMicToggle };
+  return {
+    sttEnabled, voiceState, micVolume, handleMicToggle,
+    wakeWordError: wakeWordCapture?.error ?? null,
+    retryWakeWord: wakeWordCapture?.retry,
+  };
 }
