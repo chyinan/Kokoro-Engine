@@ -564,6 +564,22 @@
                 "pitch": "音調",
                 "test": "試聽語音"
             },
+            "templates": {
+                "json": "貼上語音範本 JSON",
+                "import": "匯入範本",
+                "invalid": "語音範本無效或不受支援",
+                "import_hint": "匯入會建立預設停用的本機連線。請設定後明確儲存。範本不會安裝軟體或指定連線目標。",
+                "inspect": "查看請求欄位對應",
+                "origin_hint": "儲存前請輸入 HTTP 回送 IP 位址，不含路徑、憑證或查詢參數。",
+                "default_voice": "預設上游音色",
+                "voice_override": "角色音色覆寫（留空使用連線預設值）",
+                "language": "語言",
+                "server_asset": "伺服器上的參考音訊資源",
+                "server_asset_revision": "資源版本（選填，避免使用過期語音快取）",
+                "reference_text": "參考文字",
+                "reference_language": "參考語言",
+                "save_before_preview": "請先儲存並啟用此連線，再試聽。"
+            },
             "manage_providers": {
                 "title": "管理服務供應商",
                 "refresh": "重新整理狀態",

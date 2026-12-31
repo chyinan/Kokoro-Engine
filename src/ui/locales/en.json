@@ -567,6 +567,22 @@
                 "stop_test": "Stop",
                 "ai_generated": "AI-generated speech via OpenAI Realtime. Wording may vary because the model generates audio."
             },
+            "templates": {
+                "json": "Paste voice template JSON",
+                "import": "Import template",
+                "invalid": "Invalid or unsupported voice template",
+                "import_hint": "Import creates a disabled local connection. Configure it and save explicitly. Templates never install software or choose a destination.",
+                "inspect": "Inspect request mapping",
+                "origin_hint": "Enter an HTTP literal loopback origin, without a path, credentials or query, before saving.",
+                "default_voice": "Default upstream voice",
+                "voice_override": "Character voice override (blank uses connection default)",
+                "language": "Language",
+                "server_asset": "Reference asset on the server",
+                "server_asset_revision": "Asset revision (optional; avoids stale cached speech)",
+                "reference_text": "Reference text",
+                "reference_language": "Reference language",
+                "save_before_preview": "Save and enable this connection before testing its voice."
+            },
             "manage_providers": {
                 "title": "MANAGE PROVIDERS",
                 "refresh": "Refresh Status",

@@ -563,6 +563,22 @@
                 "pitch": "피치",
                 "test": "▶ 음성 테스트"
             },
+            "templates": {
+                "json": "음성 템플릿 JSON 붙여넣기",
+                "import": "템플릿 가져오기",
+                "invalid": "유효하지 않거나 지원하지 않는 음성 템플릿",
+                "import_hint": "가져오면 비활성화된 로컬 연결이 생성됩니다. 설정을 직접 저장하세요. 템플릿은 소프트웨어 설치나 연결 대상을 지정하지 않습니다.",
+                "inspect": "요청 필드 매핑 확인",
+                "origin_hint": "저장하기 전에 경로, 인증 정보, 쿼리 없는 HTTP 루프백 IP 주소를 입력하세요.",
+                "default_voice": "기본 제공자 음성",
+                "voice_override": "캐릭터 음성 지정 (비우면 연결 기본값)",
+                "language": "언어",
+                "server_asset": "서버의 참조 음성 자산",
+                "server_asset_revision": "자산 리비전 (선택, 오래된 캐시 방지)",
+                "reference_text": "참조 텍스트",
+                "reference_language": "참조 언어",
+                "save_before_preview": "음성을 테스트하기 전에 이 연결을 저장하고 활성화하세요."
+            },
             "manage_providers": {
                 "title": "제공자 관리",
                 "refresh": "상태 새로고침",

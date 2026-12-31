@@ -1,0 +1,91 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Kokoro local speech template",
+  "description": "Share this data only. Do not put addresses, credentials, reference audio or private connection settings in a template.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "id",
+    "revision",
+    "driver",
+    "path",
+    "bindings"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "id": {
+      "$ref": "#/$defs/id"
+    },
+    "revision": {
+      "$ref": "#/$defs/id"
+    },
+    "driver": {
+      "const": "http-json-wav@1"
+    },
+    "path": {
+      "type": "string",
+      "maxLength": 256,
+      "pattern": "^(?:/|/(?!\\.{1,2}(?:/|$))[a-zA-Z0-9._-]+(?:/(?!\\.{1,2}(?:/|$))[a-zA-Z0-9._-]+)*)$"
+    },
+    "bindings": {
+      "type": "object",
+      "minProperties": 1,
+      "maxProperties": 32,
+      "propertyNames": {
+        "$ref": "#/$defs/key"
+      },
+      "additionalProperties": {
+        "enum": [
+          "utterance.text",
+          "connection.model",
+          "voice.id",
+          "voice.language",
+          "voice.server_asset",
+          "voice.reference_text",
+          "voice.reference_language"
+        ]
+      }
+    },
+    "fixed": {
+      "type": "object",
+      "maxProperties": 31,
+      "propertyNames": {
+        "$ref": "#/$defs/key"
+      },
+      "additionalProperties": {
+        "oneOf": [
+          {
+            "type": "string",
+            "maxLength": 2048
+          },
+          {
+            "type": "number",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          {
+            "type": "boolean"
+          }
+        ]
+      }
+    }
+  },
+  "$defs": {
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[A-Za-z0-9_.-]+$"
+    },
+    "key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[A-Za-z0-9_-]+$"
+    }
+  },
+  "$comment": "Runtime/import additionally checks numeric safety, UTF-8 byte bounds, field name collisions, names reserved by backup secret redaction, total number of fields across maps, and exactly one utterance.text binding. Template imports limited to 16 KiB."
+}
