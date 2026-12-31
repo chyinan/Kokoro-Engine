@@ -243,7 +243,7 @@ describe("CharacterManager lifecycle and draft management", () => {
       input.dispatchEvent(new Event("input", { bubbles: true }));
     });
     const select = (index: number) => act(async () => {
-      container.querySelectorAll<HTMLButtonElement>(".group.relative > button")[index].click();
+      container.querySelectorAll<HTMLButtonElement>(".group.relative > button:first-child")[index].click();
     });
     const save = () => ref.current!.saveDraft();
     const refresh = (first: CharacterRecord) => act(async () => replaceCatalog([first, char2, ...extraCharacters]));
@@ -729,6 +729,54 @@ describe("CharacterManager lifecycle and draft management", () => {
       'input[placeholder="settings.persona.edit.name_placeholder"]',
     );
     expect(updatedInput?.value).toBe("Char 1 Local In-Progress Typing");
+  });
+
+  it("admits only one deletion and one replacement when the final character is confirmed twice", async () => {
+    vi.mocked(listCharacters).mockResolvedValueOnce([char1]);
+    const deleteResult = deferred<undefined>();
+    const createResult = deferred<void>();
+    mockDeleteCharacter.mockReturnValue(deleteResult.promise);
+    mockCreateCharacter.mockReturnValue(createResult.promise);
+    const activate = vi.fn(async () => undefined);
+    const publish = vi.fn();
+    await act(async () => root.render(createElement(CharacterManager as any, {
+      characters: [char1], activeCharacterId: char1.id,
+      onActivateCharacter: activate, onCharactersChanged: publish,
+    })));
+    const row = container.querySelector(".group.relative")!;
+    const trigger = row.querySelector<HTMLElement>(".cursor-pointer")!;
+    await act(async () => trigger.click());
+    const confirm = [...row.querySelectorAll("button")].find(
+      button => button.textContent === "settings.persona.list.delete",
+    )!;
+    expect(confirm).toBeDefined();
+    await act(async () => { confirm.click(); confirm.click(); });
+    // A second click in the same tick must be ignored before React paints disabled.
+    expect(mockDeleteCharacter).toHaveBeenCalledTimes(1);
+    expect(confirm.disabled).toBe(true);
+    await act(async () => deleteResult.resolve(undefined));
+    expect(mockCreateCharacter).toHaveBeenCalledTimes(1);
+    await act(async () => createResult.resolve());
+    expect(activate).toHaveBeenCalledTimes(1);
+    expect(publish.mock.calls[publish.mock.calls.length - 1]?.[0]).toHaveLength(1);
+  });
+
+  it("exposes character deletion as a separate labelled native button", async () => {
+    vi.mocked(listCharacters).mockResolvedValueOnce([char1]);
+    const activate = vi.fn(async () => undefined);
+    await act(async () => root.render(createElement(CharacterManager as any, {
+      characters: [char1], activeCharacterId: char1.id, onActivateCharacter: activate,
+    })));
+    const row = container.querySelector(".group.relative")!;
+    const trigger = row.querySelector<HTMLElement>(".cursor-pointer")!;
+    expect(trigger.tagName).toBe("BUTTON");
+    expect(trigger.getAttribute("aria-label")).toBeTruthy();
+    expect(trigger.parentElement?.closest("button")).toBeNull();
+    trigger.focus();
+    await act(async () => trigger.click());
+    expect(activate).not.toHaveBeenCalled();
+    expect(row.textContent).toContain("settings.persona.list.delete_confirm");
+    expect(document.activeElement?.getAttribute("title")).toBe("common.actions.cancel");
   });
 
   it("editing current character, deleting it, then global save does NOT re-add deleted draft or call updateCharacter", async () => {
