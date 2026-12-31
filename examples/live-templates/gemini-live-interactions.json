@@ -1,0 +1,137 @@
+{
+  "schema_version": 1,
+  "id": "gemini-live-interactions-json-pcm",
+  "revision": "2026-12-31",
+  "driver": "ws-json-pcm@1",
+  "path": "/v1beta/interactions/live",
+  "requested_tools": "structured-calls",
+  "media": {
+    "input": {
+      "codec": "s16le",
+      "sample_rate_hz": 16000,
+      "channels": 1
+    },
+    "output": {
+      "codec": "s16le",
+      "sample_rate_hz": 24000,
+      "channels": 1
+    }
+  },
+  "startup": {
+    "mode": "send-init",
+    "init": {
+      "fixed": {
+        "event_type": "interaction.create",
+        "store": false,
+        "generation_config": {
+          "thinking_level": "medium",
+          "speech_config": [
+            {
+              "language": "en-US"
+            }
+          ],
+          "audio_config": {}
+        }
+      },
+      "bindings": [
+        {
+          "path": [
+            "model"
+          ],
+          "source": "connection.model"
+        },
+        {
+          "path": [
+            "system_instruction"
+          ],
+          "source": "role.speech_instruction"
+        },
+        {
+          "path": [
+            "generation_config",
+            "speech_config",
+            0,
+            "voice"
+          ],
+          "source": "voice.id"
+        },
+        {
+          "path": [
+            "generation_config",
+            "audio_config",
+            "input_stream"
+          ],
+          "source": "media.input_pcm_mime"
+        }
+      ]
+    },
+    "ready": {
+      "event": [
+        {
+          "path": [
+            "event_type"
+          ],
+          "equals": "interaction.created"
+        }
+      ],
+      "session_id": [
+        "interaction_id"
+      ]
+    }
+  },
+  "append": {
+    "fixed": {
+      "event_type": "input.audio.append"
+    },
+    "bindings": [
+      {
+        "path": [
+          "data"
+        ],
+        "source": "media.base64"
+      }
+    ]
+  },
+  "output": {
+    "audio": {
+      "event": [
+        {
+          "path": [
+            "event_type"
+          ],
+          "equals": "output.audio.append"
+        }
+      ],
+      "payload": [
+        "data"
+      ],
+      "stream_id": [
+        "stream_id"
+      ]
+    },
+    "error": [
+      {
+        "path": [
+          "event_type"
+        ],
+        "equals": "error"
+      }
+    ]
+  },
+  "close": {
+    "mode": "request-ack",
+    "request": {
+      "fixed": {
+        "event_type": "interaction.complete"
+      }
+    },
+    "ack": [
+      {
+        "path": [
+          "event_type"
+        ],
+        "equals": "interaction.completed"
+      }
+    ]
+  }
+}
