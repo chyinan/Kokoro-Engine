@@ -565,3 +565,73 @@ fn shipped_companions_install_side_by_side_and_remove_independently() {
         assert!(!root.path().join(id).exists());
     }
 }
+
+#[test]
+fn malformed_presentation_updates_keep_the_previous_working_package() {
+    let root = TempDir::new().unwrap();
+    let manifest = |version: &str| {
+        serde_json::json!({
+            "id": "normal-theme", "name": "Theme", "version": version, "description": "Fixture",
+            "theme": "theme.json", "layout": "layout.json"
+        })
+        .to_string()
+    };
+    let valid = br##"{"variables":{"--color-accent":"#abcdef"}}"##;
+    let layout = br#"{"root":{"type":"container"}}"#;
+    let broken_theme = br#"{"variables":{"--color-accent":123}}"#;
+    let broken_layout = b"{";
+    let package = |version, theme: &[u8], layout: &[u8]| {
+        archive_with_entries(
+            &manifest(version),
+            &[("theme.json", theme), ("layout.json", layout)],
+        )
+    };
+    assert!(serde_json::from_slice::<crate::mods::ModThemeJson>(valid).is_ok());
+    assert!(serde_json::from_slice::<crate::mods::ModThemeJson>(broken_theme).is_err());
+    install_mod_archive(
+        &package("1.0.0", valid, layout),
+        root.path(),
+        &engine(),
+        true,
+        ModInstallSource::Local,
+    )
+    .unwrap();
+    for (theme, layout_bytes) in [
+        (&broken_theme[..], &layout[..]),
+        (&valid[..], &broken_layout[..]),
+    ] {
+        let result = install_mod_archive(
+            &package("1.1.0", theme, layout_bytes),
+            root.path(),
+            &engine(),
+            true,
+            ModInstallSource::Local,
+        );
+        assert!(
+            result.is_err(),
+            "invalid presentation must be rejected before promotion"
+        );
+        assert_eq!(
+            fs::read(root.path().join("normal-theme/theme.json")).unwrap(),
+            valid
+        );
+        assert_eq!(
+            fs::read(root.path().join("normal-theme/layout.json")).unwrap(),
+            layout
+        );
+        let installed: ModManifest =
+            serde_json::from_slice(&fs::read(root.path().join("normal-theme/mod.json")).unwrap())
+                .unwrap();
+        assert_eq!(installed.version, "1.0.0");
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+    }
+    let updated = install_mod_archive(
+        &package("1.1.0", valid, layout),
+        root.path(),
+        &engine(),
+        true,
+        ModInstallSource::Local,
+    )
+    .unwrap();
+    assert_eq!(updated.manifest.version, "1.1.0");
+}
