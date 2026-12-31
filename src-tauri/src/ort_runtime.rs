@@ -14,7 +14,16 @@ fn bundled_library(
     executable_dir: Option<&Path>,
     working_dir: Option<&Path>,
 ) -> Option<PathBuf> {
+    #[cfg(target_os = "macos")]
+    let framework = executable_dir
+        .filter(|dir| dir.ends_with("Contents/MacOS"))
+        .and_then(Path::parent)
+        .map(|contents| contents.join("Frameworks").join(LIBRARY_NAME));
+    #[cfg(not(target_os = "macos"))]
+    let framework: Option<PathBuf> = None;
+
     [
+        framework,
         resources.map(|root| root.join("runtime").join(LIBRARY_NAME)),
         resources.map(|root| root.join(LIBRARY_NAME)),
         executable_dir.map(|root| root.join(LIBRARY_NAME)),
@@ -123,6 +132,31 @@ mod tests {
         assert_eq!(
             bundled_library(Some(&resources), Some(&app), Some(&cwd)),
             Some(resources.join("runtime").join(LIBRARY_NAME)),
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn installed_framework_precedes_development_fallbacks() {
+        let root = tempfile::tempdir().unwrap();
+        let contents = root.path().join("Kokoro Engine.app/Contents");
+        let framework = contents.join("Frameworks");
+        let executable = contents.join("MacOS");
+        let resources = contents.join("Resources");
+        let cwd = root.path().join("working-directory");
+
+        for directory in [&framework, &executable, &resources, &cwd] {
+            std::fs::create_dir_all(directory).unwrap();
+            std::fs::write(directory.join(LIBRARY_NAME), "fixture").unwrap();
+        }
+        assert_eq!(
+            bundled_library(Some(&resources), Some(&executable), Some(&cwd)),
+            Some(framework.join(LIBRARY_NAME)),
+        );
+        std::fs::remove_file(framework.join(LIBRARY_NAME)).unwrap();
+        assert_eq!(
+            bundled_library(Some(&resources), Some(&executable), Some(&cwd)),
+            Some(resources.join(LIBRARY_NAME)),
         );
     }
 
