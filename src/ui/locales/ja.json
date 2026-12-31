@@ -1497,6 +1497,8 @@
             "continue_from": "ここから続ける",
             "edit": "編集",
             "regenerate": "再生成",
+            "regenerate_confirm_title": "この返信と以降のメッセージを置き換えますか？",
+            "regenerate_confirm_description": "新しい返信が正常に保存されると、この返信と以降の会話が置き換わります。生成に失敗したり取り消したりした場合、元の履歴は残ります。",
             "save": "保存 (Ctrl+Enter)",
             "retry_refresh": "再読み込み",
             "cancel": "キャンセル (Esc)",

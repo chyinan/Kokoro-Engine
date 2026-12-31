@@ -2581,8 +2581,6 @@ async fn setup_test_chat_db() -> sqlx::SqlitePool {
             id TEXT PRIMARY KEY,
             character_id TEXT NOT NULL,
             title TEXT NOT NULL,
-            topic TEXT NOT NULL DEFAULT '',
-            pinned_state TEXT NOT NULL DEFAULT '',
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
         );",
@@ -2601,6 +2599,14 @@ async fn setup_test_chat_db() -> sqlx::SqlitePool {
             created_at TEXT NOT NULL
         );",
     )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // Keep the summary schema in sync with the production migration.
+    sqlx::raw_sql(include_str!(
+        "../../../migrations/0005_add_conversation_state_and_summaries.sql"
+    ))
     .execute(&pool)
     .await
     .unwrap();

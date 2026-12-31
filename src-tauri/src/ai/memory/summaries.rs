@@ -104,14 +104,25 @@ impl MemoryManager {
         &self,
         conversation_id: &str,
     ) -> Result<Option<ConversationSummaryRecord>> {
+        self.get_latest_conversation_summary_through(conversation_id, None)
+            .await
+    }
+
+    pub(crate) async fn get_latest_conversation_summary_through(
+        &self,
+        conversation_id: &str,
+        through_message_id: Option<i64>,
+    ) -> Result<Option<ConversationSummaryRecord>> {
         let row = sqlx::query(
             "SELECT conversation_id, version, start_message_id, end_message_id, summary, status, failure_count, updated_at
              FROM conversation_summaries
              WHERE conversation_id = ? AND status = 'ready'
+               AND end_message_id <= ?
              ORDER BY version DESC
              LIMIT 1",
         )
         .bind(conversation_id)
+        .bind(through_message_id.unwrap_or(i64::MAX))
         .fetch_optional(&self.db)
         .await?;
 
@@ -135,6 +146,9 @@ impl MemoryManager {
         character_id: &str,
     ) -> Result<Option<ConversationSummaryTask>> {
         let now = chrono::Utc::now().timestamp();
+        // Snapshot rows and register their summary task atomically. An edit or
+        // branch replacement can then invalidate even a not-yet-started task.
+        let mut tx = self.db.begin_with("BEGIN IMMEDIATE").await?;
 
         if let Some(circuit_row) = sqlx::query(
             "SELECT updated_at, failure_count FROM conversation_summaries
@@ -143,12 +157,13 @@ impl MemoryManager {
              LIMIT 1",
         )
         .bind(conversation_id)
-        .fetch_optional(&self.db)
+        .fetch_optional(&mut *tx)
         .await?
         {
             let updated_at: i64 = circuit_row.get("updated_at");
             let failure_count: i64 = circuit_row.get("failure_count");
             if now - updated_at < CONVERSATION_SUMMARY_COOLDOWN_SECS {
+                tx.commit().await?;
                 return Ok(None);
             }
 
@@ -159,7 +174,7 @@ impl MemoryManager {
             )
             .bind(now)
             .bind(conversation_id)
-            .execute(&self.db)
+            .execute(&mut *tx)
             .await?;
 
             tracing::info!(
@@ -175,10 +190,11 @@ impl MemoryManager {
              LIMIT 1",
         )
         .bind(conversation_id)
-        .fetch_optional(&self.db)
+        .fetch_optional(&mut *tx)
         .await?
         .is_some()
         {
+            tx.commit().await?;
             return Ok(None);
         }
 
@@ -187,7 +203,7 @@ impl MemoryManager {
              WHERE conversation_id = ? ORDER BY version DESC LIMIT 1",
         )
         .bind(conversation_id)
-        .fetch_optional(&self.db)
+        .fetch_optional(&mut *tx)
         .await?
         .filter(|row| {
             matches!(
@@ -204,7 +220,7 @@ impl MemoryManager {
              WHERE conversation_id = ? AND status = 'ready'",
         )
         .bind(conversation_id)
-        .fetch_one(&self.db)
+        .fetch_one(&mut *tx)
         .await?;
 
         let message_rows = sqlx::query(
@@ -215,7 +231,7 @@ impl MemoryManager {
         )
         .bind(conversation_id)
         .bind(latest_ready_end)
-        .fetch_all(&self.db)
+        .fetch_all(&mut *tx)
         .await?;
 
         let mut visible = Vec::with_capacity(CONVERSATION_SUMMARY_MAX_MESSAGES);
@@ -261,12 +277,14 @@ impl MemoryManager {
         }
 
         if visible.len() < CONVERSATION_SUMMARY_MIN_MESSAGES {
+            tx.commit().await?;
             return Ok(None);
         }
 
         let start_message_id = visible.first().map(|(id, _, _)| *id).unwrap_or(0);
         let end_message_id = visible.last().map(|(id, _, _)| *id).unwrap_or(0);
         if start_message_id == 0 || end_message_id == 0 {
+            tx.commit().await?;
             return Ok(None);
         }
 
@@ -274,7 +292,7 @@ impl MemoryManager {
             "SELECT COALESCE(MAX(version), 0) + 1 FROM conversation_summaries WHERE conversation_id = ?",
         )
         .bind(conversation_id)
-        .fetch_one(&self.db)
+        .fetch_one(&mut *tx)
         .await?;
 
         let record_id = sqlx::query(
@@ -290,7 +308,7 @@ impl MemoryManager {
         .bind(inherited_failure_count)
         .bind(now)
         .bind(now)
-        .execute(&self.db)
+        .execute(&mut *tx)
         .await?
         .last_insert_rowid();
 
@@ -300,6 +318,7 @@ impl MemoryManager {
             .collect::<Vec<_>>()
             .join("\n");
 
+        tx.commit().await?;
         Ok(Some(ConversationSummaryTask {
             record_id,
             conversation_id: conversation_id.to_string(),
@@ -311,17 +330,17 @@ impl MemoryManager {
         }))
     }
 
-    pub async fn mark_conversation_summary_running(&self, record_id: i64) -> Result<()> {
-        sqlx::query(
+    pub async fn mark_conversation_summary_running(&self, record_id: i64) -> Result<bool> {
+        let updated = sqlx::query(
             "UPDATE conversation_summaries
              SET status = 'running', updated_at = ?
-             WHERE id = ?",
+             WHERE id = ? AND status = 'pending'",
         )
         .bind(chrono::Utc::now().timestamp())
         .bind(record_id)
         .execute(&self.db)
         .await?;
-        Ok(())
+        Ok(updated.rows_affected() == 1)
     }
 
     pub async fn complete_conversation_summary(&self, record_id: i64, summary: &str) -> Result<()> {
@@ -361,7 +380,7 @@ impl MemoryManager {
         sqlx::query(
             "UPDATE conversation_summaries
              SET summary = ?, status = 'ready', failure_count = 0, updated_at = ?
-             WHERE id = ?",
+             WHERE id = ? AND status IN ('pending', 'running')",
         )
         .bind(summary)
         .bind(now)
@@ -372,12 +391,15 @@ impl MemoryManager {
     }
 
     pub async fn fail_conversation_summary(&self, record_id: i64, error: &str) -> Result<()> {
-        let row = sqlx::query(
-            "SELECT conversation_id, failure_count FROM conversation_summaries WHERE id = ?",
+        let Some(row) = sqlx::query(
+            "SELECT conversation_id, failure_count FROM conversation_summaries WHERE id = ? AND status IN ('pending', 'running')",
         )
         .bind(record_id)
-        .fetch_one(&self.db)
-        .await?;
+        .fetch_optional(&self.db)
+        .await? else {
+            // A history rewrite intentionally retired the task.
+            return Ok(());
+        };
 
         let conversation_id: String = row.get("conversation_id");
         let previous_failure_count: i64 = row.get("failure_count");
@@ -392,7 +414,7 @@ impl MemoryManager {
         sqlx::query(
             "UPDATE conversation_summaries
              SET status = ?, failure_count = ?, updated_at = ?
-             WHERE id = ?",
+             WHERE id = ? AND status IN ('pending', 'running')",
         )
         .bind(status.as_str())
         .bind(failure_count)

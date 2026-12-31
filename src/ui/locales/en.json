@@ -1507,6 +1507,8 @@
             "continue_from": "Continue from here",
             "edit": "Edit",
             "regenerate": "Regenerate",
+            "regenerate_confirm_title": "Replace this reply and later messages?",
+            "regenerate_confirm_description": "If the new reply succeeds, this reply and later messages in the conversation will be replaced. If generation fails or is cancelled, the existing history stays.",
             "save": "Save (Ctrl+Enter)",
             "retry_refresh": "Retry refreshing",
             "cancel": "Cancel (Esc)",

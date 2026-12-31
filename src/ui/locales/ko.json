@@ -1497,6 +1497,8 @@
             "continue_from": "여기서부터 계속",
             "edit": "편집",
             "regenerate": "재생성",
+            "regenerate_confirm_title": "이 답변과 이후 메시지를 교체할까요?",
+            "regenerate_confirm_description": "새 답변이 저장되면 이 답변과 이후 대화가 교체됩니다. 생성이 실패하거나 취소되면 기존 기록은 유지됩니다.",
             "save": "저장 (Ctrl+Enter)",
             "retry_refresh": "새로고침 다시 시도",
             "cancel": "취소 (Esc)",

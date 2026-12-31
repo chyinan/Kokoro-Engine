@@ -1498,6 +1498,8 @@
             "continue_from": "從這裡繼續",
             "edit": "編輯",
             "regenerate": "重新生成",
+            "regenerate_confirm_title": "重新生成並替換後續訊息？",
+            "regenerate_confirm_description": "新回覆成功儲存後，此回覆及其後的對話記錄將被替換。生成失敗或取消時，原有記錄會保留。",
             "save": "儲存 (Ctrl+Enter)",
             "retry_refresh": "重試重新整理",
             "cancel": "取消 (Esc)",

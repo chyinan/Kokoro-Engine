@@ -694,6 +694,89 @@ async fn conversation_summary_failures_reach_circuit_breaker_threshold() {
 }
 
 #[tokio::test]
+async fn changed_history_retires_pending_and_running_conversation_summary_tasks() {
+    let pool = setup_test_pool().await;
+    let manager = MemoryManager::new(pool.clone());
+    for conversation in ["rewrite", "independent"] {
+        sqlx::query("INSERT INTO conversations(id,character_id,created_at,updated_at) VALUES(?, 'character-a','now','now')")
+            .bind(conversation).execute(&pool).await.unwrap();
+        for index in 0..8 {
+            sqlx::query("INSERT INTO conversation_messages(conversation_id,role,content,created_at) VALUES(?, 'user', ?, 'now')")
+                .bind(conversation).bind(format!("message-{index}")).execute(&pool).await.unwrap();
+        }
+    }
+    let first = manager
+        .get_conversation_summary_task("rewrite", "character-a")
+        .await
+        .unwrap()
+        .unwrap();
+    let independent = manager
+        .get_conversation_summary_task("independent", "character-a")
+        .await
+        .unwrap()
+        .unwrap();
+    let invalidate = async |id| {
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("UPDATE conversation_messages SET content='changed' WHERE id=?")
+            .bind(id)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        crate::chat::persistence::invalidate_conversation_summaries_from(&mut tx, "rewrite", id)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    };
+    invalidate(first.start_message_id).await;
+    assert!(!manager
+        .mark_conversation_summary_running(first.record_id)
+        .await
+        .unwrap());
+    let second = manager
+        .get_conversation_summary_task("rewrite", "character-a")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(manager
+        .mark_conversation_summary_running(second.record_id)
+        .await
+        .unwrap());
+    invalidate(second.start_message_id).await;
+    manager
+        .complete_conversation_summary(second.record_id, "obsolete output")
+        .await
+        .unwrap();
+    manager
+        .fail_conversation_summary(second.record_id, "late error")
+        .await
+        .unwrap();
+    assert!(manager
+        .get_latest_conversation_summary("rewrite")
+        .await
+        .unwrap()
+        .is_none());
+    assert!(manager
+        .mark_conversation_summary_running(independent.record_id)
+        .await
+        .unwrap());
+    manager
+        .complete_conversation_summary(independent.record_id, "independent output")
+        .await
+        .unwrap();
+    assert!(manager
+        .get_latest_conversation_summary("independent")
+        .await
+        .unwrap()
+        .is_some());
+    let fresh = manager
+        .get_conversation_summary_task("rewrite", "character-a")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(fresh.transcript.contains("changed"));
+}
+
+#[tokio::test]
 async fn interrupted_conversation_summary_tasks_become_retryable() {
     let pool = setup_test_pool().await;
     let manager = MemoryManager::new(pool.clone());

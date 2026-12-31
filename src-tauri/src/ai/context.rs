@@ -791,9 +791,13 @@ impl AIOrchestrator {
                 }
             };
 
-            if let Err(error) = memory_manager.mark_conversation_summary_running(task.record_id).await {
-                tracing::error!(target: "context", "Failed to start summary for '{conversation_id}': {error}");
-                return;
+            match memory_manager.mark_conversation_summary_running(task.record_id).await {
+                Ok(true) => {}
+                Ok(false) => return, // A history rewrite retired this task.
+                Err(error) => {
+                    tracing::error!(target: "context", "Failed to start summary for '{conversation_id}': {error}");
+                    return;
+                }
             }
             drop(commit_guard);
             let prompt = build_conversation_summary_prompt(&task.transcript, &summary_language);
