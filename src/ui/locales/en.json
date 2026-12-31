@@ -1570,6 +1570,8 @@
             "expand": "Expand input",
             "mic": {
                 "device_lost": "Microphone disconnected. Review any captured text, then try recording again.",
+                "wake_stop_unconfirmed": "The wake microphone has not confirmed it stopped. Retry voice input. If this persists, restart Kokoro.",
+                "capture_stop_unconfirmed": "The microphone has not confirmed it stopped. Restart Kokoro before recording again.",
                 "start": "Start voice input",
                 "listening": "Listening... (click to stop)",
                 "speaking": "Speaking detected...",

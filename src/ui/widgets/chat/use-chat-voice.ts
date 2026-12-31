@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
+import { useTranslation } from "react-i18next";
 import { APP_SETTING_KEYS, readBooleanSetting, readStringSetting } from "@/lib/app-settings";
 import { chatApplication } from "@/lib/chat/application";
 import { createEventSubscriptions } from "@/lib/event-subscriptions";
@@ -30,6 +31,9 @@ interface VoiceOptions {
 export function useChatVoice({
   view, draft: { input, setInput, pendingImages }, interactionDisabled, recoveringDraft, submittingRef, sendDraft, reportError,
 }: VoiceOptions) {
+  const { t } = useTranslation();
+  const captureAllowed = useRef(false);
+  captureAllowed.current = !interactionDisabled && !recoveringDraft;
   const { character_id, conversation_id, generation } = view;
   const current = useRef({ input, pendingImages, character_id, conversation_id, generation });
   current.current = { input, pendingImages, character_id, conversation_id, generation };
@@ -116,9 +120,104 @@ export function useChatVoice({
   }, [handleTranscription]);
   const { state: voiceState, volume: micVolume, partialText: sttPartialText, deviceLost, start: startVoice, stop: stopVoice } = useVoiceInput(onFinalTranscription, undefined, sttEnabled);
 
-  // Keep the voice input callback current for the Tauri listener.
-  const startVoiceRef = useRef(startVoice);
-  useEffect(() => { startVoiceRef.current = startVoice; }, [startVoice]);
+  const wakeCaptureRef = useRef<ReturnType<typeof useWakeWord> | null>(null);
+  const foregroundCapture = useRef<"idle" | "active" | "unknown">("idle");
+  const foregroundAttempt = useRef<object | null>(null);
+  const mountedRef = useRef(false);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+
+  // Undo only the provisional text this recording wrote, never the user's newer draft.
+  const restoreRecordingPreview = useCallback(() => {
+    const session = recording.current;
+    recording.current = null;
+    if (session?.preview !== undefined) {
+      if (current.current.character_id === session.character_id) {
+        setInput(previous => previous === session.preview ? session.input : previous);
+      } else if (loadSavedCharacterDraft(session.character_id) === session.preview) {
+        saveCharacterDraft(session.character_id, session.input);
+      }
+    }
+  }, [setInput]);
+
+  // Manual input and classic barge-in both take over the same microphone.
+  const beginCapture = useCallback(async (session: ChatSession, interruptAllowed?: () => boolean) => {
+    const canStart = () => {
+      const selected = chatApplication.getSnapshot();
+      return mountedRef.current && captureAllowed.current && sameSession(current.current, session) && sameSession(selected, session)
+        && !selected.busy && !submittingRef.current
+        && readBooleanSetting(APP_SETTING_KEYS.sttEnabled, false)
+        && (!interruptAllowed || interruptAllowed());
+    };
+    if (foregroundCapture.current === "unknown") {
+      reportError(t("chat.input.mic.capture_stop_unconfirmed"));
+      return;
+    }
+    if (foregroundCapture.current !== "idle" || !canStart()) return;
+    foregroundCapture.current = "active";
+    const attempt = {};
+    foregroundAttempt.current = attempt;
+    const wake = wakeCaptureRef.current;
+    let started = false;
+    let wakeStopped = false;
+    let captured: RecordingDraft | null = null;
+    const onStarted = () => {
+      captured = { ...session, input: current.current.input };
+      recording.current = captured;
+    };
+    const onStopped = (released: boolean) => {
+      if (foregroundAttempt.current !== attempt || foregroundCapture.current !== "active") return;
+      foregroundAttempt.current = null;
+      foregroundCapture.current = released ? "idle" : "unknown";
+      if (!mountedRef.current) return;
+      restoreRecordingPreview();
+      if (released) wakeCaptureRef.current?.resume();
+      else reportError(t("chat.input.mic.capture_stop_unconfirmed"));
+    };
+    try {
+      const stopped = wake?.suspend() ?? true;
+      wakeStopped = stopped === true || await stopped;
+      if (!wakeStopped) {
+        reportError(t("chat.input.mic.wake_stop_unconfirmed"));
+        return;
+      }
+      if (!canStart()) return;
+      if (interruptAllowed) {
+        started = await startVoice({
+          autoStopOnSilence: true,
+          onStopped,
+          voiceInterrupt: { isAllowed: canStart, onStarted },
+        });
+      } else {
+        onStarted();
+        started = await startVoice({ autoStopOnSilence: true, canStart, onStopped });
+      }
+    } catch (error) {
+      if (foregroundAttempt.current !== attempt) return;
+      if (wakeStopped) {
+        // A rejected manual cleanup is not a permit to restart wake capture
+        // or issue another ownerless native stop from this attempt.
+        foregroundCapture.current = "unknown";
+        foregroundAttempt.current = null;
+        console.warn("[STT] Unconfirmed microphone cleanup:", error);
+        reportError(t("chat.input.mic.capture_stop_unconfirmed"));
+      } else {
+        reportError(error);
+      }
+    } finally {
+      if (!started && foregroundAttempt.current === attempt && foregroundCapture.current !== "unknown") {
+        foregroundAttempt.current = null;
+        foregroundCapture.current = "idle";
+        if (captured && recording.current === captured) recording.current = null;
+        if (wakeStopped) wake?.resume();
+      }
+    }
+  }, [startVoice, submittingRef, reportError, restoreRecordingPreview, t]);
+
+  const beginCaptureRef = useRef(beginCapture);
+  useEffect(() => { beginCaptureRef.current = beginCapture; }, [beginCapture]);
 
   useEffect(() => {
     const subscriptions = createEventSubscriptions();
@@ -132,16 +231,7 @@ export function useChatVoice({
           && readBooleanSetting(APP_SETTING_KEYS.sttEnabled, false)
           && readBooleanSetting(APP_SETTING_KEYS.sttAutoSend, false);
       };
-      if (!isAllowed()) return;
-      void startVoiceRef.current({
-        autoStopOnSilence: true,
-        voiceInterrupt: {
-          isAllowed,
-          onStarted: () => {
-            recording.current = { ...session, input: current.current.input };
-          },
-        },
-      });
+      if (isAllowed()) void beginCaptureRef.current(session, isAllowed);
     });
     return () => {
       mounted = false;
@@ -150,11 +240,10 @@ export function useChatVoice({
   }, [submittingRef]);
 
   const startRecording = useCallback(() => {
-    recording.current = { ...current.current };
-    void startVoice({ autoStopOnSilence: true });
-  }, [startVoice]);
+    void beginCapture(current.current);
+  }, [beginCapture]);
 
-  const wakeWordCapture = useWakeWord({
+  const wakeCapture = useWakeWord({
     sessionGeneration: generation,
     enabled: sttEnabled && !view.busy && !recoveringDraft && voiceState === VoiceState.Idle
       && (continuousListening || (wakeWordEnabled && !!wakeWord)),
@@ -168,6 +257,7 @@ export function useChatVoice({
       }
     }, [continuousListening, handleTranscription, startRecording]),
   });
+  wakeCaptureRef.current = wakeCapture;
 
   useEffect(() => {
     if (voiceState !== VoiceState.Listening || !sttPartialText) return;
@@ -180,21 +270,12 @@ export function useChatVoice({
     }
   }, [sttPartialText, voiceState, setInput]);
 
-  // Undo only the provisional text this recording wrote, never the user's newer draft.
   useEffect(() => {
     if ((prevVoiceStateRef.current === VoiceState.Listening || prevVoiceStateRef.current === VoiceState.Processing) && voiceState === VoiceState.Idle) {
-      const session = recording.current;
-      recording.current = null;
-      if (session?.preview !== undefined) {
-        if (current.current.character_id === session.character_id) {
-          setInput(previous => previous === session.preview ? session.input : previous);
-        } else if (loadSavedCharacterDraft(session.character_id) === session.preview) {
-          saveCharacterDraft(session.character_id, session.input);
-        }
-      }
+      restoreRecordingPreview();
     }
     prevVoiceStateRef.current = voiceState;
-  }, [voiceState, setInput]);
+  }, [voiceState, restoreRecordingPreview]);
 
   const handleMicToggle = useCallback(() => {
     if (voiceState === VoiceState.Idle) startRecording();
@@ -203,7 +284,7 @@ export function useChatVoice({
 
   return {
     sttEnabled, voiceState, micVolume, deviceLost, handleMicToggle,
-    wakeWordError: wakeWordCapture?.error ?? null,
-    retryWakeWord: wakeWordCapture?.retry,
+    wakeWordError: wakeCapture?.error ?? null,
+    retryWakeWord: wakeCapture?.retry,
   };
 }

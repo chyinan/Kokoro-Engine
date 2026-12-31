@@ -49,11 +49,16 @@ export function useWakeWord({ wakeWord = "", enabled, mode = "wake_word", sessio
     const captureGenerationRef = useRef(0);
     const startOwnerRef = useRef(0);
     const enabledRef = useRef(enabled);
+    const suspendedRef = useRef(false);
+    const startingRef = useRef(new Set<Promise<void>>());
+    const stoppingRef = useRef(new Map<number, Promise<boolean>>());
+    const unconfirmedNativeStops = useRef(new Set<number>());
+    const webStopFailed = useRef(false);
     const startRef = useRef<(() => Promise<void>) | null>(null);
-    const stopRef = useRef<(() => Promise<void>) | null>(null);
+    const stopRef = useRef<(() => Promise<boolean>) | null>(null);
     const [error, setError] = useState<string | null>(null);
     const failureRef = useRef<string | null>(null);
-    const failureCleanupRef = useRef<Promise<void> | null>(null);
+    const failureCleanupRef = useRef<Promise<boolean> | null>(null);
 
     const speechFramesRef = useRef(0);
     const silenceFramesRef = useRef(0);
@@ -73,7 +78,7 @@ export function useWakeWord({ wakeWord = "", enabled, mode = "wake_word", sessio
         onWakeWordDetectedRef.current = onWakeWordDetected;
     }, [onWakeWordDetected]);
 
-    const cleanupWebCapture = useCallback(async () => {
+    const cleanupWebCapture = useCallback(() => {
         mediaStreamRef.current?.getTracks().forEach((track) => track.stop());
         sourceRef.current?.disconnect();
         processorRef.current?.disconnect();
@@ -83,8 +88,11 @@ export function useWakeWord({ wakeWord = "", enabled, mode = "wake_word", sessio
         sourceRef.current = null;
         processorRef.current = null;
         audioContextRef.current = null;
-        // A new session can start before the old context finishes closing.
-        if (context) await context.close();
+        // The microphone tracks are stopped synchronously. The detached context
+        // may close asynchronously without blocking a fresh capture.
+        if (context) void context.close().catch(error => {
+            console.warn("[WakeWord] Audio context close failed:", error);
+        });
     }, []);
 
     const cleanupNativeCapture = useCallback(() => {
@@ -104,16 +112,22 @@ export function useWakeWord({ wakeWord = "", enabled, mode = "wake_word", sessio
     const forceStopNativeCapture = useCallback(async (owner: number) => {
         try {
             await commands.stopNativeWakeWord(owner);
+            unconfirmedNativeStops.current.delete(owner);
+            return true;
         } catch (error) {
+            unconfirmedNativeStops.current.add(owner);
             console.warn("[WakeWord] Failed to force-stop native wake word:", error);
+            return false;
         }
     }, []);
 
     const stop = useCallback(async () => {
-        if (!isRunningRef.current && !transportRef.current) {
-            return;
-        }
         const owner = startOwnerRef.current;
+        const pendingStop = stoppingRef.current.get(owner);
+        if (pendingStop) return pendingStop;
+        if (!isRunningRef.current && !transportRef.current) {
+            return !unconfirmedNativeStops.current.has(owner) && !webStopFailed.current;
+        }
 
         // Invalidate any getUserMedia/AudioContext setup that is still awaiting.
         captureGenerationRef.current += 1;
@@ -126,44 +140,85 @@ export function useWakeWord({ wakeWord = "", enabled, mode = "wake_word", sessio
         // Release this session's listeners before a new start can replace them.
         const transport = transportRef.current;
         transportRef.current = null;
-        if (transport === "native") {
-            cleanupNativeCapture();
-            await forceStopNativeCapture(owner);
-        } else {
-            await cleanupWebCapture();
+        const work = (async () => {
+            if (transport === "native") {
+                cleanupNativeCapture();
+                return forceStopNativeCapture(owner);
+            }
+            try {
+                cleanupWebCapture();
+                return true;
+            } catch (error) {
+                webStopFailed.current = true;
+                console.warn("[WakeWord] Failed to stop web capture:", error);
+                return false;
+            }
+        })();
+        stoppingRef.current.set(owner, work);
+        try {
+            return await work;
+        } finally {
+            if (stoppingRef.current.get(owner) === work) stoppingRef.current.delete(owner);
         }
     }, [cleanupNativeCapture, cleanupWebCapture, forceStopNativeCapture]);
 
     const handleCaptureFailure = useCallback((message: string, owner: number) => {
-        if (!enabledRef.current || owner !== startOwnerRef.current) return;
+        if (!enabledRef.current || suspendedRef.current || owner !== startOwnerRef.current) return;
         failureRef.current = message;
         setError(message);
         // Release the failed stream first. Retry cannot race the old owner's stop.
-        const cleanup = stopRef.current?.().catch(error =>
-            console.warn("[WakeWord] Failed to close capture:", error)) ?? Promise.resolve();
+        const cleanup = stopRef.current?.().catch(error => {
+            console.warn("[WakeWord] Failed to close capture:", error);
+            return false;
+        }) ?? Promise.resolve(false);
         failureCleanupRef.current = cleanup;
     }, []);
 
     const retry = useCallback(async () => {
         const owner = startOwnerRef.current;
+        const retryCurrent = () => enabledRef.current && !suspendedRef.current
+            && owner === startOwnerRef.current && !!failureRef.current;
         await failureCleanupRef.current;
-        if (!enabledRef.current || owner !== startOwnerRef.current || !failureRef.current) return;
+        if (!retryCurrent()) return;
+        await Promise.all([...startingRef.current, ...stoppingRef.current.values()]);
+        if (!retryCurrent() || webStopFailed.current) return;
+        // A failed stop is not release; retry only its owner-specific command.
+        await Promise.all([...unconfirmedNativeStops.current].map(forceStopNativeCapture));
+        if (!retryCurrent() || unconfirmedNativeStops.current.size > 0) return;
         await startRef.current?.();
-    }, []);
+    }, [forceStopNativeCapture]);
+    const suspend = useCallback((): true | Promise<boolean> => {
+        // Suppress detection/restart immediately, before React's next effect.
+        suspendedRef.current = true;
+        if (!isRunningRef.current && !transportRef.current && startingRef.current.size === 0
+            && stoppingRef.current.size === 0 && unconfirmedNativeStops.current.size === 0 && !webStopFailed.current) {
+            return true;
+        }
+        const retry = [...unconfirmedNativeStops.current].filter(owner => !stoppingRef.current.has(owner));
+        // Unlike ordinary wake-selection changes, a foreground handoff waits
+        // for every pending wake start/stop, including stale start compensation.
+        return Promise.all([
+            stop(),
+            ...stoppingRef.current.values(),
+            ...startingRef.current,
+            ...retry.map(forceStopNativeCapture),
+        ]).then(() => unconfirmedNativeStops.current.size === 0 && !webStopFailed.current);
+    }, [stop, forceStopNativeCapture]);
 
     const triggerWakeWordDetected = useCallback(async (text: string | undefined, owner: number) => {
         // Stopping capture doesn't replace the owner when listening is disabled
         // or unmounted. Recheck both the lifecycle and the owner after each wait.
-        const current = () => enabledRef.current && owner === startOwnerRef.current;
+        const current = () => enabledRef.current && !suspendedRef.current && owner === startOwnerRef.current;
         if (!current() || detectionOwnerRef.current === owner) return;
 
         detectionOwnerRef.current = owner;
+        let stopped = false;
         try {
-            await stopRef.current?.();
-            if (current()) onWakeWordDetectedRef.current(text);
+            stopped = await stopRef.current?.() ?? false;
+            if (stopped && current()) onWakeWordDetectedRef.current(text);
         } finally {
             if (detectionOwnerRef.current === owner) detectionOwnerRef.current = null;
-            if (current() && modeRef.current === "speech") {
+            if (stopped && current() && modeRef.current === "speech") {
                 setTimeout(() => {
                     if (current()) void startRef.current?.();
                 }, 0);
@@ -279,7 +334,12 @@ export function useWakeWord({ wakeWord = "", enabled, mode = "wake_word", sessio
             captureGeneration !== captureGenerationRef.current
             || transportRef.current !== "web"
         ) {
-            stream.getTracks().forEach((track) => track.stop());
+            try {
+                stream.getTracks().forEach((track) => track.stop());
+            } catch (error) {
+                webStopFailed.current = true;
+                throw error;
+            }
             return;
         }
         mediaStreamRef.current = stream;
@@ -318,8 +378,13 @@ export function useWakeWord({ wakeWord = "", enabled, mode = "wake_word", sessio
             processor.connect(context.destination);
             processorRef.current = processor;
         } catch (error) {
-            stream.getTracks().forEach((track) => track.stop());
-            await cleanupWebCapture();
+            try {
+                stream.getTracks().forEach((track) => track.stop());
+                cleanupWebCapture();
+            } catch (cleanupError) {
+                webStopFailed.current = true;
+                throw cleanupError;
+            }
             throw error;
         }
     }, [cleanupWebCapture, handleCaptureFailure, processFrame]);
@@ -327,6 +392,7 @@ export function useWakeWord({ wakeWord = "", enabled, mode = "wake_word", sessio
     const startNativeCapture = useCallback(async (owner: number, current: () => boolean) => {
         transportRef.current = "native";
         const active = () => current() && transportRef.current === "native";
+        let dispatched = false;
         try {
             const detectedUnlisten = await events.sttWakeWordDetected.listen((event) => {
                 if (!active()) return;
@@ -347,14 +413,17 @@ export function useWakeWord({ wakeWord = "", enabled, mode = "wake_word", sessio
                 return;
             }
             nativeErrorUnlisten.current = errorUnlisten;
+            dispatched = true;
             await commands.startNativeWakeWord(wakeWordRef.current, modeRef.current === "speech", owner);
             // The stop request may have won the race while the native start
             // command was in flight.  Compensate after the command returns so
             // a late Rust worker cannot keep recording after this start dies.
-            if (!active() && startOwnerRef.current === owner) {
+            if (!active()) {
                 await forceStopNativeCapture(owner);
             }
         } catch (error) {
+            // A rejected in-flight start is not a stop acknowledgment.
+            if (dispatched && !active()) await forceStopNativeCapture(owner);
             if (startOwnerRef.current === owner) {
                 cleanupNativeCapture();
                 transportRef.current = null;
@@ -369,37 +438,51 @@ export function useWakeWord({ wakeWord = "", enabled, mode = "wake_word", sessio
             await recovery;
             if (failureCleanupRef.current === recovery) failureCleanupRef.current = null;
         }
-        if (!enabledRef.current || isRunningRef.current || transportRef.current) return;
+        if (!enabledRef.current || suspendedRef.current || isRunningRef.current || transportRef.current
+            || unconfirmedNativeStops.current.size > 0 || webStopFailed.current) return;
 
         const captureGeneration = captureGenerationRef.current;
         const owner = startOwnerRef.current + 1;
         startOwnerRef.current = owner;
         // Stop invalidates the generation even if there is no replacement owner.
-        const current = () => enabledRef.current && startOwnerRef.current === owner
+        const current = () => enabledRef.current && !suspendedRef.current && startOwnerRef.current === owner
             && captureGenerationRef.current === captureGeneration;
-        try {
-            if (isTauriEnvironment()) {
-                try {
-                    await startNativeCapture(owner, current);
-                } catch (error) {
-                    if (!current()) return;
-                    console.warn("[WakeWord] Native wake word start failed, falling back to WebRTC:", error);
+        const work = (async () => {
+            try {
+                if (isTauriEnvironment()) {
+                    try {
+                        await startNativeCapture(owner, current);
+                    } catch (error) {
+                        if (!current()) return;
+                        console.warn("[WakeWord] Native wake word start failed, falling back to WebRTC:", error);
+                        await startWebCapture();
+                    }
+                } else {
                     await startWebCapture();
                 }
-            } else {
-                await startWebCapture();
-            }
 
-            if (current()) {
-                isRunningRef.current = true;
-                failureRef.current = null;
-                setError(null);
+                if (current()) {
+                    isRunningRef.current = true;
+                    failureRef.current = null;
+                    setError(null);
+                }
+            } catch (error) {
+                console.error("[WakeWord] Failed to start microphone:", error);
+                if (current()) handleCaptureFailure(error instanceof Error ? error.message : String(error), owner);
             }
-        } catch (error) {
-            console.error("[WakeWord] Failed to start microphone:", error);
-            if (current()) handleCaptureFailure(error instanceof Error ? error.message : String(error), owner);
+        })();
+        startingRef.current.add(work);
+        try {
+            await work;
+        } finally {
+            startingRef.current.delete(work);
         }
     }, [handleCaptureFailure, startNativeCapture, startWebCapture]);
+
+    const resume = useCallback(() => {
+        suspendedRef.current = false;
+        void start();
+    }, [start]);
 
     useEffect(() => {
         startRef.current = start;
@@ -432,5 +515,5 @@ export function useWakeWord({ wakeWord = "", enabled, mode = "wake_word", sessio
         };
     }, [enabled, mode, sessionGeneration, start, stop, wakeWord]);
 
-    return { stop, error, retry };
+    return { stop, suspend, resume, error, retry };
 }

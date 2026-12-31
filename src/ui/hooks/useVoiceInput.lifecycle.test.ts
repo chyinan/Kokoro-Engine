@@ -142,7 +142,7 @@ describe("useVoiceInput recovery", () => {
             if (command === "complete_audio_stream") return recognition.promise;
         });
         await act(async () => root.render(createElement(TestHarness)));
-        let starting: Promise<void> | undefined;
+        let starting: Promise<boolean> | undefined;
         await act(async () => { starting = hookState?.start(); });
         expect(invoke).toHaveBeenCalledWith("start_native_mic", expect.anything(), undefined);
         await act(async () => listeners.get("stt:mic-device-lost")?.({ event: "stt:mic-device-lost", id: 0, payload: null }));
@@ -232,7 +232,7 @@ describe("useVoiceInput recovery", () => {
         vi.mocked(invoke).mockReturnValueOnce(nativeStart.promise);
         const onStarted = vi.fn();
         let autoSend = true;
-        let starting: Promise<void> | undefined;
+        let starting: Promise<boolean> | undefined;
         await act(async () => {
             starting = hookState?.start({ voiceInterrupt: { isAllowed: () => autoSend, onStarted } });
         });

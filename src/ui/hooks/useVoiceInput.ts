@@ -83,6 +83,7 @@ export function useVoiceInput(
     const speechDetected = useRef(false);
     const silenceSinceMsRef = useRef<number | null>(null);
     const stopRef = useRef<((discard?: boolean) => Promise<void>) | null>(null);
+    const onStoppedRef = useRef<((released: boolean) => void) | undefined>(undefined);
 
     const handleDeviceLost = useCallback(() => {
         if (!mounted.current || captureLost.current || (!starting.current && !isRunning.current)) return;
@@ -316,31 +317,36 @@ export function useVoiceInput(
 
     const start = useCallback(async (opts?: {
         autoStopOnSilence?: boolean;
+        canStart?: () => boolean;
+        onStopped?: (released: boolean) => void;
         voiceInterrupt?: { isAllowed: () => boolean; onStarted: () => void };
     }) => {
-        if (!enabledRef.current || state !== VoiceState.Idle || starting.current || isRunning.current) return;
         const generation = cancelledGeneration.current;
-        const canStart = () => mounted.current && enabledRef.current && generation === cancelledGeneration.current;
         const interrupt = opts?.voiceInterrupt;
+        const captureCurrent = () => mounted.current && enabledRef.current
+            && generation === cancelledGeneration.current;
+        const canStart = () => captureCurrent() && (opts?.canStart?.() ?? true)
+            && (!interrupt || interrupt.isAllowed());
+        if (state !== VoiceState.Idle || starting.current || isRunning.current || !canStart()) return false;
         starting.current = true;
         captureLost.current = false;
         setDeviceLost(false);
         autoStopRef.current = opts?.autoStopOnSilence ?? false;
+        let releasing = false;
 
         try {
             if (interrupt) {
                 // Desktop interrupt capture needs the backend admission check at
                 // stream start. WebRTC cannot share that lock.
-                if (!isTauriEnvironment() || !interrupt.isAllowed()
-                    || !await startNativeCapture(true, () => canStart() && interrupt.isAllowed())) return;
+                if (!isTauriEnvironment() || !await startNativeCapture(true, canStart)) return false;
             } else {
                 await commands.discardAudioStream();
-                if (!canStart()) return;
+                if (!canStart()) return false;
                 if (isTauriEnvironment()) {
                     try {
-                        if (!await startNativeCapture(false, canStart)) return;
+                        if (!await startNativeCapture(false, canStart)) return false;
                     } catch (nativeError) {
-                        if (!canStart()) return;
+                        if (!canStart()) return false;
                         console.warn("[STT] Native mic start failed, falling back to WebRTC:", nativeError);
                         captureLost.current = false;
                         setDeviceLost(false);
@@ -350,15 +356,21 @@ export function useVoiceInput(
                     await startWebCapture();
                 }
             }
-            if (!canStart() || (interrupt && !interrupt.isAllowed())) {
+            if (!canStart()) {
+                releasing = true;
                 await stopCapture();
-                if (!canStart()) await commands.discardAudioStream();
+                releasing = false;
                 captureTransport.current = null;
-                return;
+                // #136 cancellation discards stale capture; #155 also discards
+                // abandoned manual starts. An interrupt admission failure alone
+                // keeps its original no-extra-discard contract.
+                if (!captureCurrent() || opts?.canStart) await commands.discardAudioStream();
+                return false;
             }
 
             // Reset State
             interrupt?.onStarted();
+            onStoppedRef.current = opts?.onStopped;
             isRunning.current = true;
             lastFlushTime.current = Date.now();
             speechDetected.current = false;
@@ -372,15 +384,20 @@ export function useVoiceInput(
             // Start Snapshot Loop
             snapshotTimer.current = window.setInterval(performSnapshot, SNAPSHOT_INTERVAL);
             if (captureLost.current) void stopRef.current?.();
+            return true;
 
         } catch (err) {
             console.error("Failed to start mic:", err);
-            await stopCapture().catch(() => undefined);
+            // Never retry an unconfirmed, ownerless native stop. A delayed stop
+            // could affect another recording. The coordinator keeps wake paused.
+            if (releasing) throw err;
+            await stopCapture();
             captureTransport.current = null;
             // Startup failure must leave the control retryable.  The old Error
             // state was not handled by stop(), so a denied permission or a
             // missing device permanently locked the microphone button.
             setState(VoiceState.Idle);
+            return false;
         } finally {
             starting.current = false;
         }
@@ -391,6 +408,8 @@ export function useVoiceInput(
         const generation = cancelledGeneration.current;
         const mayFinalize = () => !discard && enabledRef.current && generation === cancelledGeneration.current;
         const interrupted = captureLost.current;
+        const onStopped = onStoppedRef.current;
+        onStoppedRef.current = undefined;
         isRunning.current = false;
         if (interrupted) {
             setState(VoiceState.Processing);
@@ -403,11 +422,14 @@ export function useVoiceInput(
             snapshotTimer.current = null;
         }
 
+        let released = false;
         try {
             await stopCapture();
+            released = true;
         } catch (e) {
             console.error("Failed to stop capture transport:", e);
         }
+        const incomplete = interrupted || !released;
 
         // The commit may already have removed its prefix on the backend.
         // Wait for its text before draining remaining audio unless disabled.
@@ -422,16 +444,16 @@ export function useVoiceInput(
                 const result = await commands.completeAudioStream();
                 const tail = recognizedText(result) || segmentPreview.current;
                 const fullText = joinWindows(committedText.current, tail);
-                const retained = interrupted && !tail ? lastPreview.current || fullText : fullText;
+                const retained = incomplete && !tail ? lastPreview.current || fullText : fullText;
                 if (retained && mayFinalize()) {
-                    if (interrupted) onFinalTranscription(retained, true);
+                    if (incomplete) onFinalTranscription(retained, true);
                     else onFinalTranscription(retained);
                 }
             }
         } catch (error) {
             console.error("Final transcription failed:", error);
             // Keep confirmed prefixes, but never send stale or incomplete audio.
-            const retained = interrupted ? lastPreview.current || committedText.current : committedText.current;
+            const retained = incomplete ? lastPreview.current || committedText.current : committedText.current;
             if (retained && mayFinalize()) onFinalTranscription(retained, true);
         }
 
@@ -446,6 +468,10 @@ export function useVoiceInput(
         segmentPreview.current = "";
         lastPreview.current = "";
 
+        // A device lost during startup may finish in the same React batch as
+        // the Listening update. Report the real terminal release once, not a
+        // transient UI state transition.
+        onStopped?.(released);
     }, [onFinalTranscription, stopCapture]);
 
     // Keep stopRef in sync so VAD auto-stop can call the latest stop()

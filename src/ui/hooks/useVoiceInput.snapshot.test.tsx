@@ -220,11 +220,12 @@ it.each([
     expect(final).toHaveBeenCalledExactlyOnceWith(expected);
 });
 
-it("retains a text-only preview after a device fault and failed final recognition", async () => {
+it.each(["empty", "failed"] as const)("retains a text-only preview after a device fault and %s final recognition", async (finish) => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const payload = { text: "text-only preview", segments: [] };
     vi.mocked(commands.snapshotAudioStream).mockResolvedValue(payload);
-    vi.mocked(commands.completeAudioStream).mockRejectedValue(new Error("offline"));
+    if (finish === "failed") vi.mocked(commands.completeAudioStream).mockRejectedValue(new Error("offline"));
+    else vi.mocked(commands.completeAudioStream).mockResolvedValue({ text: "", segments: [] });
     await act(async () => root.render(<Harness />));
     await start(); await advance(2000);
     expect(voice.partialText).toBe(payload.text);
