@@ -17,6 +17,7 @@ use crate::characters::instance_resource::{
     validate_instance_id, MAX_INSTANCE_AVATAR_BYTES,
 };
 use crate::characters::{validate_package_content, PackageContentEntry};
+use crate::config::is_backup_secret_key;
 use crate::error::KokoroError;
 use crate::ipc::wire::Response;
 use crate::lifecycle::WorkLease;
@@ -3085,27 +3086,6 @@ async fn gather_stats(pool: &SqlitePool) -> BackupStats {
     }
 }
 
-fn is_backup_secret_key(key: &str) -> bool {
-    let normalized = key.trim().to_ascii_lowercase().replace('-', "_");
-    if normalized.ends_with("_env") {
-        return false;
-    }
-    let compact = normalized.replace('_', "");
-    normalized == "token"
-        || normalized.ends_with("_token")
-        || normalized == "secret"
-        || normalized.ends_with("_secret")
-        || normalized.contains("api_key")
-        || compact.contains("apikey")
-        || compact.ends_with("token")
-        || compact.ends_with("secret")
-        || normalized.contains("access_token")
-        || compact.contains("accesstoken")
-        || normalized.contains("authorization")
-        || normalized.contains("password")
-        || normalized.contains("credential")
-}
-
 /// Remove secret values from arbitrary provider configuration JSON while
 /// preserving the surrounding shape so data-only backups remain importable.
 fn sanitize_backup_json(value: &mut serde_json::Value) {
@@ -5185,6 +5165,71 @@ mod tests {
 
         assert!(restored.contains("keep-this-secret"));
         assert!(restored.contains("keep-this-token"));
+    }
+
+    #[test]
+    fn saved_tts_template_mappings_survive_backup_redaction() {
+        let temp = tempfile::tempdir().unwrap();
+        let target = temp.path().join("tts_config.json");
+        let template = serde_json::json!({
+            "schema_version": 1, "id": "example", "revision": "1",
+            "driver": "http-json-wav@1", "path": "/tts",
+            "bindings": {"text": "utterance.text"},
+            "fixed": {"max_tokens": 128, "token_count": 0, "speaker_id": "stock"}
+        });
+        let config: crate::tts::TtsSystemConfig = serde_json::from_value(serde_json::json!({
+            "providers": [{
+                "id": "template:example", "provider_type": "template_wav",
+                "base_url": "http://127.0.0.1:5000", "extra": {"template": template}
+            }, {
+                "id": "legacy", "provider_type": "openai", "api_key": "fixture-never-export",
+                "extra": {"token": "fixture-never-export"}
+            }]
+        }))
+        .unwrap();
+        crate::tts::config::save_config(&target, &config).unwrap();
+        let original = fs::read_to_string(&target).unwrap();
+
+        // Exercise the same typed save admission and backup redaction paths
+        // as the app, rather than letting a saved mapping disappear on export.
+        for key in [
+            "token",
+            "speaker_token",
+            "t-o-k-e-n_",
+            "API-KEY",
+            "a_cc_ess_token",
+            "secret",
+            "speakerSecret",
+            "x-Authorization",
+            "PASSWORD_hint",
+            "credential-id",
+        ] {
+            for map in ["bindings", "fixed"] {
+                let mut bad = config.clone();
+                let template = bad.providers[0].extra.get_mut("template").unwrap();
+                if map == "bindings" {
+                    template["bindings"] = serde_json::json!({});
+                    template["bindings"][key] = serde_json::json!("utterance.text");
+                } else {
+                    template["fixed"][key] = serde_json::json!("fixture");
+                }
+                assert!(
+                    crate::tts::config::save_config(&target, &bad).is_err(),
+                    "{map}.{key}"
+                );
+                assert_eq!(fs::read_to_string(&target).unwrap(), original);
+            }
+        }
+        let exported = sanitize_backup_config(&original, "tts_config.json").unwrap();
+        assert!(!exported.contains("fixture-never-export"));
+        let fresh = tempfile::tempdir().unwrap();
+        let restored =
+            prepare_backup_config_for_install(fresh.path(), "tts_config.json", &exported).unwrap();
+        let restored: crate::tts::TtsSystemConfig = serde_json::from_str(&restored).unwrap();
+        assert_eq!(restored.providers[0].extra, config.providers[0].extra);
+        assert!(restored.providers[1].api_key.is_none());
+        assert!(!restored.providers[1].extra.contains_key("token"));
+        crate::tts::config::save_config(&fresh.path().join("tts_config.json"), &restored).unwrap();
     }
 
     async fn bot_import_fixture(app_data: &Path) -> BotRuntimeService {

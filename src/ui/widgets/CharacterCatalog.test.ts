@@ -431,13 +431,30 @@ describe("main character catalog actions", () => {
     });
 
     expect(container.querySelector('[role="listbox"]')).not.toBeNull();
+    const section = container.querySelector<HTMLElement>('section')!;
+    try {
+      // Exercise an established (not merely mounted) opening state.
+      await vi.waitFor(async () => {
+        await act(async () => {});
+        expect(section.style.opacity).toBe("1");
+      }, { timeout: 1500 });
 
-    await act(async () => {
-      document.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
-    });
+      await act(async () => {
+        document.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+      });
 
-    expect(container.querySelector('[role="listbox"]')).toBeNull();
-    root.unmount();
+      const toggle = container.querySelector('[aria-haspopup="listbox"]')!;
+      expect(toggle.getAttribute("aria-expanded")).toBe("false");
+
+      // AnimatePresence deliberately keeps the exiting DOM until its exit animation finishes.
+      await vi.waitFor(async () => {
+        await act(async () => {});
+        expect(container.querySelector('[role="listbox"]')).toBeNull();
+      }, { timeout: 1500 });
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+    }
   });
 
   it("does not close the catalog dropdown when clicking inside the dropdown container", async () => {

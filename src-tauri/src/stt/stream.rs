@@ -18,6 +18,8 @@ pub struct AudioStreamState {
     /// How many seconds of audio have been pruned from the start.
     /// Used to adjust timestamps so they remain consistent relative to the start of the recording.
     pub time_offset_seconds: f32,
+    // Changes whenever samples are removed or a recording is reset.
+    revision: u64,
 }
 
 impl AudioStreamState {
@@ -25,7 +27,33 @@ impl AudioStreamState {
         Self {
             samples: Vec::with_capacity(SAMPLE_RATE as usize * 10),
             time_offset_seconds: 0.0,
+            revision: 0,
         }
+    }
+
+    fn clear(&mut self) {
+        self.samples.clear();
+        self.time_offset_seconds = 0.0;
+        self.revision = self.revision.wrapping_add(1);
+    }
+
+    fn prefix_to_commit(&self, keep_samples: usize) -> (Vec<f32>, f32, u64) {
+        let count = self.samples.len().saturating_sub(keep_samples);
+        (
+            self.samples[..count].to_vec(),
+            self.time_offset_seconds,
+            self.revision,
+        )
+    }
+
+    fn commit_prefix(&mut self, revision: u64, sample_count: usize) -> Result<(), String> {
+        if revision != self.revision || sample_count > self.samples.len() {
+            return Err("Recording changed during transcription".to_string());
+        }
+        self.samples.drain(..sample_count);
+        self.time_offset_seconds += sample_count as f32 / SAMPLE_RATE as f32;
+        self.revision = self.revision.wrapping_add(1);
+        Ok(())
     }
 }
 
@@ -47,9 +75,11 @@ impl AudioBuffer {
     }
 
     pub(crate) fn discard(&self) -> Result<(), String> {
-        let mut stream = self.state.lock().map_err(|_| "Failed to lock audio buffer")?;
-        stream.samples.clear();
-        stream.time_offset_seconds = 0.0;
+        let mut stream = self
+            .state
+            .lock()
+            .map_err(|_| "Failed to lock audio buffer")?;
+        stream.clear();
         Ok(())
     }
 
@@ -109,8 +139,7 @@ pub async fn complete_audio_stream(
             .map_err(|_| "Failed to lock audio buffer")?;
         let data = stream.samples.clone();
         let offset = stream.time_offset_seconds;
-        stream.samples.clear(); // Reset for next turn
-        stream.time_offset_seconds = 0.0; // Reset offset too
+        stream.clear(); // Reset for next turn and invalidate stale commits.
         (data, offset)
     };
 
@@ -136,31 +165,34 @@ pub async fn snapshot_audio_stream(
     transcribe_helper(&app_handle, raw_data, offset).await
 }
 
-/// Prune the audio buffer, keeping only the last `keep_seconds`.
-/// Useful for sliding window streaming (infinite stream).
+/// Transcribe a fixed prefix and prune it only after successful recognition.
+/// Audio captured during recognition and the `keep_seconds` tail stay buffered.
 #[tauri::command]
 #[specta::specta]
 pub async fn prune_audio_buffer(
+    app_handle: AppHandle,
     state: State<'_, AudioBuffer>,
     keep_seconds: f32,
-) -> Result<(), String> {
+) -> Result<TranscriptionResult, String> {
+    if !keep_seconds.is_finite() || keep_seconds < 0.0 {
+        return Err("Invalid retained audio duration".to_string());
+    }
+    let keep_samples = (keep_seconds * SAMPLE_RATE as f32) as usize;
+    let (raw_data, offset, revision) = {
+        let stream = state
+            .state
+            .lock()
+            .map_err(|_| "Failed to lock audio buffer")?;
+        stream.prefix_to_commit(keep_samples)
+    };
+    let sample_count = raw_data.len();
+    let result = transcribe_helper(&app_handle, raw_data, offset).await?;
     let mut stream = state
         .state
         .lock()
         .map_err(|_| "Failed to lock audio buffer")?;
-
-    let keep_samples = (keep_seconds * SAMPLE_RATE as f32) as usize;
-    if stream.samples.len() > keep_samples {
-        let split_idx = stream.samples.len() - keep_samples;
-
-        // Calculate how many seconds we are pruning to update the offset
-        let pruned_seconds = split_idx as f32 / SAMPLE_RATE as f32;
-        stream.time_offset_seconds += pruned_seconds;
-
-        stream.samples.drain(0..split_idx);
-    }
-
-    Ok(())
+    stream.commit_prefix(revision, sample_count)?;
+    Ok(result)
 }
 
 /// Discard current buffer without transcribing.
@@ -208,4 +240,37 @@ async fn transcribe_helper(
     }
 
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn completed_window_preserves_its_retained_tail_and_late_samples() {
+        let mut stream = AudioStreamState::new();
+        stream.samples.extend([1.0, 2.0, 3.0, 4.0]);
+        let (captured, offset, revision) = stream.prefix_to_commit(1);
+        assert_eq!(captured, [1.0, 2.0, 3.0]);
+        assert_eq!(offset, 0.0);
+        // More audio arrives while the STT provider processes the fixed prefix.
+        stream.samples.extend([5.0, 6.0]);
+        stream.commit_prefix(revision, captured.len()).unwrap();
+        assert_eq!(stream.samples, [4.0, 5.0, 6.0]);
+        assert_eq!(stream.time_offset_seconds, 3.0 / SAMPLE_RATE as f32);
+        assert!(stream.commit_prefix(revision, captured.len()).is_err());
+        assert_eq!(stream.samples, [4.0, 5.0, 6.0]);
+    }
+
+    #[test]
+    fn stale_window_cannot_prune_a_new_recording() {
+        let mut stream = AudioStreamState::new();
+        stream.samples.extend([1.0, 2.0]);
+        let (captured, _, revision) = stream.prefix_to_commit(0);
+        stream.clear();
+        stream.samples.extend([3.0, 4.0]);
+        assert!(stream.commit_prefix(revision, captured.len()).is_err());
+        assert_eq!(stream.samples, [3.0, 4.0]);
+        assert_eq!(stream.time_offset_seconds, 0.0);
+    }
 }

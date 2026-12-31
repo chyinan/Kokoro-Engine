@@ -72,6 +72,15 @@ for (const [reason, patch] of [
   ["root-relative only", { path: "https://example.test/tts" }], ["double slash", { path: "//x" }],
   ["parent segment", { path: "/a/../tts" }], ["query", { path: "/tts?x=y" }],
 ]) test(reason, () => assert.throws(() => parse(patch)));
+test("reserve field names the backup would strip, while allowing nonsecret fields", () => {
+  for (const key of ["token", "speaker_token", "t-o-k-e-n_", "API-KEY", "a_cc_ess_token",
+    "secret", "speakerSecret", "x-Authorization", "PASSWORD_hint", "credential-id"]) {
+    assert.throws(() => parse({ bindings: { [key]: "utterance.text" } }), /reserved/);
+    assert.throws(() => parse({ fixed: { [key]: "fixture" } }), /reserved/);
+  }
+  const fixed = { max_tokens: 128, token_count: 0, voice_hint: "demo", speaker_id: "stock" };
+  assert.deepEqual(parse({ fixed }).fixed, fixed);
+});
 test("validate before parsing oversize input", () => assert.throws(
   () => parseVoiceTemplate(" ".repeat(16 * 1024 + 1)), /16 KiB/));
 test("flat literals retain JSON types, root path and versioned paths pass", () => {

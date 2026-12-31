@@ -15,6 +15,20 @@ const validScalarText = (v) => {
   // WebView JSON can contain lone UTF-16 surrogates that Rust JSON cannot decode.
   return encoded.length <= 2048 && decode.decode(encoded) === v;
 };
+// Keep this rule in sync with Rust config::is_backup_secret_key. Such field
+// names cannot be persisted unchanged through the data-only backup format.
+const isBackupSecretKey = (key) => {
+  const normalized = key.trim().toLowerCase().replaceAll("-", "_");
+  if (normalized.endsWith("_env")) return false;
+  const compact = normalized.replaceAll("_", "");
+  return normalized === "token" || normalized.endsWith("_token") ||
+    normalized === "secret" || normalized.endsWith("_secret") ||
+    normalized.includes("api_key") || compact.includes("apikey") ||
+    compact.endsWith("token") || compact.endsWith("secret") ||
+    normalized.includes("access_token") || compact.includes("accesstoken") ||
+    normalized.includes("authorization") || normalized.includes("password") ||
+    normalized.includes("credential");
+};
 export function parseVoiceTemplate(text) {
   if (typeof text !== "string" || text.length > MAX_TEMPLATE_BYTES || bytes.encode(text).length > MAX_TEMPLATE_BYTES) fail("JSON", "maximum 16 KiB");
   let t;
@@ -45,6 +59,7 @@ export function parseVoiceTemplate(text) {
   if (bound.filter(([, s]) => s === "utterance.text").length !== 1) fail("bindings", "expected exactly one utterance.text");
   for (const key of [...Object.keys(t.bindings), ...Object.keys(fixed)]) {
     if (!validWord(key, /^[A-Za-z0-9_-]+$/)) fail("field", "expected 1–64 ASCII letters, digits, dashes or underscores");
+    if (isBackupSecretKey(key)) fail("field", "name reserved by backup secret redaction");
   }
   for (const [key, value] of bound) {
     if (!sources.has(value)) fail("bindings." + key, "unknown source");
