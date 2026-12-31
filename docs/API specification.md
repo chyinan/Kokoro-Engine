@@ -1092,7 +1092,7 @@ The tables below list the current IPC commands. The `Bridge` column shows whethe
 |---|---|---|---|---|
 | `export_data` | `exportData` | `exportPath: string`, `charactersJson?: string` | `ExportResult` | Exports database and configs into a `.kokoro` archive. |
 | `preview_import` | `previewImport` | `filePath: string` | `ImportPreview` | Reads archive metadata without importing. |
-| `import_data` | `importData` | `filePath: string`, `options: ImportOptions` | `ImportResult` | Imports data from a `.kokoro` archive. |
+| `import_data` | `importData` | `filePath: string`, `options: ImportOptions` | `ImportResult` | Imports data from a `.kokoro` archive. When any configuration files are actually installed, Kokoro requests a graceful native exit after committing the restore. The caller must warn the user beforehand and reopen the application rather than reload the WebView. A data-only restore does not require a process exit. |
 | `get_auto_backup_config` | `getAutoBackupConfig` | none | `AutoBackupConfig` | Returns auto backup config. |
 | `save_auto_backup_config` | `saveAutoBackupConfig` | `config: AutoBackupConfig` | `void` | Saves auto backup config. |
 | `run_auto_backup_now` | `runAutoBackupNow` | none | `string` | Runs a backup immediately. |

@@ -1041,6 +1041,9 @@ fn replace_configs_atomically(
         );
     ensure_non_redirected_parent_chain(app_data, app_data)?;
     create_non_redirected_directory_chain(app_data)?;
+    let write_freeze = crate::config::ConfigWriteFreeze::begin(
+        configs.clone().map(|(filename, _)| app_data.join(filename)),
+    )?;
     for (filename, _) in configs.clone() {
         let target = app_data.join(filename);
         if let Ok(metadata) = fs::symlink_metadata(&target) {
@@ -1120,6 +1123,7 @@ fn replace_configs_atomically(
         plans,
         bot_commit,
         is_armed: true,
+        write_freeze: Some(write_freeze),
     })
 }
 
@@ -1127,6 +1131,7 @@ struct ConfigReplacementGuard {
     plans: Vec<(PathBuf, PathBuf, PathBuf, bool, bool)>,
     bot_commit: Option<PreparedBotConfigCommit>,
     is_armed: bool,
+    write_freeze: Option<crate::config::ConfigWriteFreeze>,
 }
 
 impl ConfigReplacementGuard {
@@ -1144,8 +1149,30 @@ impl ConfigReplacementGuard {
             }
         }
         self.is_armed = false;
+        // Release a rollback/test freeze before unlocking the bot owner.
+        // A production exit freeze remains active until the process ends.
+        drop(self.write_freeze.take());
         if let Some(commit) = self.bot_commit.take() {
             commit.publish();
+        }
+    }
+
+    /// Settings restore changes disk configuration for multiple process-owned
+    /// services. A WebView reload does not reload those services. Keep stale
+    /// writers frozen and use the existing graceful native exit path.
+    fn commit_and_request_exit(&mut self, app: Option<&AppHandle>) {
+        if !self.is_armed {
+            return;
+        }
+        let exit = app.filter(|_| self.imported_count() > 0);
+        if exit.is_some() {
+            if let Some(freeze) = self.write_freeze.as_mut() {
+                freeze.keep_until_exit();
+            }
+        }
+        self.disarm();
+        if let Some(app) = exit {
+            app.exit(0);
         }
     }
 }
@@ -1165,6 +1192,9 @@ impl Drop for ConfigReplacementGuard {
                 let _ = fs::rename(backup, target);
             }
         }
+        // Rollback is complete; a queued Bot writer may safely proceed after
+        // its owner lock is subsequently released.
+        drop(self.write_freeze.take());
     }
 }
 
@@ -3688,7 +3718,7 @@ async fn import_backup(
         // The committed rows now reference the imported files. Publish the bot
         // configuration before any further awaits can interrupt the import.
         promoted_resources.disarm();
-        config_replacement.disarm();
+        config_replacement.commit_and_request_exit(app);
 
         // Still under the exclusive database gate: no chat worker or view read
         // can associate the replacement rows with the old process journal.
@@ -3722,7 +3752,7 @@ async fn import_backup(
 
     // Imports without a database have no committed rows to coordinate with.
     promoted_resources.disarm();
-    config_replacement.disarm();
+    config_replacement.commit_and_request_exit(app);
 
     // tmp_dir 由 _tmp_guard 自动清理
 
@@ -5228,6 +5258,12 @@ mod tests {
         let configs = vec![("llm_config.json".to_string(), r#"{"new":true}"#.to_string())];
 
         let guard = replace_configs_atomically(temp.path(), &configs, None).unwrap();
+        assert!(crate::config::save_json_config(
+            &temp.path().join(&configs[0].0),
+            &serde_json::json!({"value":"stale"}),
+            "TEST",
+        )
+        .is_err());
         assert_eq!(fs::read_to_string(&target).unwrap(), r#"{"new":true}"#);
         drop(guard);
         assert_eq!(fs::read_to_string(&target).unwrap(), r#"{"old":true}"#);
