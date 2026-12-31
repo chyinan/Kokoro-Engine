@@ -1518,6 +1518,8 @@
             "new_messages": "新着メッセージ ↓"
         },
         "errors": {
+            "regeneration_prompt_unavailable": "この返信の元のプロンプトを復元できないか、別のターンに属しています。新しいメッセージを送信してください。",
+            "regeneration_attachments_unavailable": "元の添付画像を復元できません。画像を添付してメッセージを再送信してください。",
             "history_turns_interleaved": "複数のターンのメッセージが混在しています。ここから続けると、返信の一部が削除される可能性があります。",
             "content_blocked": "端末のコンテンツチェックでブロックされました。表現を変えるか、別の画像を選んでください。",
             "image_moderation_unavailable": "現在、画像をチェックできません。テキストのみで送信するか、後でもう一度お試しください。",

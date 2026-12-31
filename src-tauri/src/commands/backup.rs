@@ -2191,7 +2191,7 @@ async fn prepare_import_message_metadata(
             if !matches!(
                 (role.as_str(), kind),
                 ("system", Some("failure_event" | "invalid_failure_event"))
-                    | ("assistant", Some("assistant_tool_calls"))
+                    | ("assistant", Some("assistant_tool_calls" | "assistant_reply"))
                     | ("tool", Some("tool_result"))
             ) {
                 continue;
@@ -2635,7 +2635,7 @@ async fn insert_skip_conversation_messages(
                 CASE WHEN EXISTS (SELECT 1 FROM temp.backup_import_json_messages parsed WHERE parsed.id = message.id) THEN \
                     CASE WHEN json_type(message.metadata, '$.user_message_id') = 'integer' \
                               AND ((message.role = 'system' AND json_extract(message.metadata, '$.type') IN ('failure_event', 'invalid_failure_event')) \
-                                OR (message.role = 'assistant' AND json_extract(message.metadata, '$.type') = 'assistant_tool_calls') \
+                                OR (message.role = 'assistant' AND json_extract(message.metadata, '$.type') IN ('assistant_tool_calls', 'assistant_reply')) \
                                 OR (message.role = 'tool' AND json_extract(message.metadata, '$.type') = 'tool_result')) THEN \
                         json_set(message.metadata, '$.user_message_id', ( \
                             SELECT prompt.id + ids.offset FROM import_db.conversation_messages prompt \
@@ -4139,6 +4139,7 @@ mod tests {
             (2, "system", "failure_event"),
             (3, "assistant", "assistant_tool_calls"),
             (4, "tool", "tool_result"),
+            (5, "assistant", "assistant_reply"),
         ] {
             let raw = format!("{{\"type\":\"other\",\"type\":\"{kind}\",\"user_message_id\":999,\"user_message_id\":1,\"keep_through_message_id\":999,\"keep_through_message_id\":1}}");
             sqlx::query("INSERT INTO import_db.conversation_messages VALUES (?, 'imported', ?, 'technical row', ?, '1')")
@@ -4147,7 +4148,7 @@ mod tests {
         let untouched = ["invalid json", "null", "{}"];
         for (index, raw) in untouched.iter().enumerate() {
             sqlx::query("INSERT INTO import_db.conversation_messages VALUES (?, 'imported', 'system', 'legacy', ?, '1')")
-                .bind(index as i64 + 5).bind(raw).execute(&mut *connection).await.unwrap();
+                .bind(index as i64 + 6).bind(raw).execute(&mut *connection).await.unwrap();
         }
         let invalid_references = ["999", "18446744073709551615", "-9223372036854775809", "1.0"];
         for (index, reference) in invalid_references.iter().enumerate() {
@@ -4165,7 +4166,7 @@ mod tests {
             .unwrap();
         insert_skip_conversation_messages(&mut tx).await.unwrap();
         tx.commit().await.unwrap();
-        for id in 102..=104 {
+        for id in 102..=105 {
             let raw: String =
                 sqlx::query_scalar("SELECT metadata FROM conversation_messages WHERE id = ?")
                     .bind(id)
@@ -4185,7 +4186,7 @@ mod tests {
         for (index, expected) in untouched.iter().enumerate() {
             let raw: String =
                 sqlx::query_scalar("SELECT metadata FROM conversation_messages WHERE id = ?")
-                    .bind(index as i64 + 105)
+                    .bind(index as i64 + 106)
                     .fetch_one(&mut *connection)
                     .await
                     .unwrap();

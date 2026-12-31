@@ -103,7 +103,11 @@ const ChatMessageRow = memo(function ChatMessageRow({
         allow_image_gen: readJsonSetting<{ mode?: string }>(APP_SETTING_KEYS.bgConfig, {}).mode === "generated",
       });
     } catch (error) {
-      reportRequestError(error, requestId, retryTarget);
+      const message = getAsyncErrorMessage(error);
+      reportRequestError(message === "regeneration_prompt_unavailable"
+        ? t("chat.errors.regeneration_prompt_unavailable")
+        : message === "regeneration_attachments_unavailable"
+          ? t("chat.errors.regeneration_attachments_unavailable") : error, requestId, retryTarget);
     }
   };
 

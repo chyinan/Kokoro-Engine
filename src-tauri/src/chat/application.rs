@@ -1919,7 +1919,7 @@ async fn execute_chat_with_pending(
                 if !create_conversation {
                     validate_conversation_character_id(&state.db, cid, &char_id).await?;
                 }
-                let mut metadata = serde_json::json!({"source":policy.source(), "client_request_id":client_request_id, "external_request_fingerprint":fingerprint});
+                let mut metadata = serde_json::json!({"source":policy.source(), "client_request_id":client_request_id, "external_request_fingerprint":fingerprint, "attachment_count":request.images.as_ref().map_or(0, Vec::len)});
                 if let Some(original) = original_input {
                     metadata["external_input_text"] = original.into();
                 }
@@ -2004,6 +2004,7 @@ async fn execute_chat_with_pending(
                     &request.message,
                 )
                 .await?;
+                plan.validate_attachments(request.images.as_ref().map_or(0, Vec::len))?;
                 let history = plan.prompt_history(&request.message);
                 break 'bind (
                     current_conv_id,
@@ -2091,7 +2092,8 @@ async fn execute_chat_with_pending(
                                 "user",
                                 request.message.clone(),
                                 Some(
-                                    serde_json::json!({ "client_request_id": client_request_id })
+                                    serde_json::json!({ "client_request_id": client_request_id,
+                                        "attachment_count": request.images.as_ref().map_or(0, Vec::len) })
                                         .to_string(),
                                 ),
                             )
@@ -3537,7 +3539,9 @@ async fn execute_chat_with_pending(
             }
         }
         external_media.output_warnings = output_warnings.clone();
-        let mut metadata = serde_json::json!({"turn_id": assistant_turn_id});
+        let mut metadata = serde_json::json!({
+            "type": "assistant_reply", "turn_id": assistant_turn_id, "user_message_id": user_message_id,
+        });
         if !all_reasoning_content.trim().is_empty() { metadata["reasoning_content"] = all_reasoning_content.into(); }
         if !final_provider_data.is_empty() { metadata["provider_data"] = final_provider_data.into(); }
         pending_tool_messages.push(MessageWrite::new("assistant", &canonical_response, Some(metadata.to_string()))
@@ -3633,7 +3637,11 @@ async fn execute_chat_with_pending(
             }
         }
         if !full_response.is_empty() {
-            let mut metadata = serde_json::json!({ "turn_id": assistant_turn_id });
+            let mut metadata = serde_json::json!({
+                "type": "assistant_reply",
+                "turn_id": assistant_turn_id,
+                "user_message_id": user_message_id,
+            });
             if !all_translations.is_empty() {
                 metadata["translation"] = serde_json::Value::String(all_translations.join(" "));
             }
