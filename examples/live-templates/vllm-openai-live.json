@@ -1,0 +1,150 @@
+{
+  "schema_version": 1,
+  "id": "vllm-openai-live-json-pcm",
+  "revision": "0.36.0rc1",
+  "driver": "ws-json-pcm@1",
+  "path": "/v1/live/sessions",
+  "requested_tools": "none",
+  "media": {
+    "input": {
+      "codec": "s16le",
+      "sample_rate_hz": 24000,
+      "channels": 1
+    },
+    "output": {
+      "codec": "s16le",
+      "sample_rate_hz": 24000,
+      "channels": 1
+    }
+  },
+  "startup": {
+    "mode": "send-init",
+    "init": {
+      "fixed": {
+        "type": "session.start",
+        "session": {
+          "audio": {
+            "format": {
+              "type": "audio/pcm"
+            },
+            "output": {}
+          }
+        }
+      },
+      "bindings": [
+        {
+          "path": [
+            "session",
+            "model"
+          ],
+          "source": "connection.model"
+        },
+        {
+          "path": [
+            "session",
+            "instructions"
+          ],
+          "source": "role.speech_instruction"
+        },
+        {
+          "path": [
+            "session",
+            "audio",
+            "output",
+            "voice"
+          ],
+          "source": "voice.id"
+        },
+        {
+          "path": [
+            "session",
+            "audio",
+            "format",
+            "rate"
+          ],
+          "source": "media.shared_s16_rate_hz"
+        }
+      ]
+    },
+    "ready": {
+      "event": [
+        {
+          "path": [
+            "type"
+          ],
+          "equals": "session.started"
+        }
+      ],
+      "session_id": [
+        "session",
+        "id"
+      ]
+    },
+    "confirmation": [
+      {
+        "path": [
+          "type"
+        ],
+        "equals": "info"
+      },
+      {
+        "path": [
+          "code"
+        ],
+        "equals": "capabilities"
+      }
+    ]
+  },
+  "append": {
+    "fixed": {
+      "type": "session.input_audio.append"
+    },
+    "bindings": [
+      {
+        "path": [
+          "audio"
+        ],
+        "source": "media.base64"
+      }
+    ]
+  },
+  "output": {
+    "audio": {
+      "event": [
+        {
+          "path": [
+            "type"
+          ],
+          "equals": "session.output_audio.delta"
+        }
+      ],
+      "payload": [
+        "delta"
+      ]
+    },
+    "error": [
+      {
+        "path": [
+          "type"
+        ],
+        "equals": "error"
+      }
+    ]
+  },
+  "close": {
+    "mode": "request-ack",
+    "request": {
+      "fixed": {
+        "type": "session.close"
+      }
+    },
+    "ack": [
+      {
+        "path": [
+          "type"
+        ],
+        "equals": "session.closed"
+      }
+    ]
+  }
+}

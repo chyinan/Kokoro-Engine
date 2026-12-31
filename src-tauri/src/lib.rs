@@ -22,6 +22,7 @@ pub mod ipc;
 mod license_acceptance;
 mod lifecycle;
 pub mod live2d;
+pub mod live_template;
 pub mod llm;
 pub mod mcp;
 mod moderation;

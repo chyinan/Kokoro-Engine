@@ -1,0 +1,168 @@
+{
+  "schema_version": 1,
+  "id": "minicpm-native-f32",
+  "revision": "47709a9",
+  "driver": "ws-json-pcm@1",
+  "path": "/v1/realtime",
+  "query": {
+    "mode": "audio"
+  },
+  "requested_tools": "none",
+  "media": {
+    "input": {
+      "codec": "f32le",
+      "sample_rate_hz": 16000,
+      "channels": 1
+    },
+    "output": {
+      "codec": "f32le",
+      "sample_rate_hz": 24000,
+      "channels": 1
+    }
+  },
+  "startup": {
+    "mode": "wait-queue",
+    "greeting": [
+      {
+        "path": [
+          "type"
+        ],
+        "equals": "session.queue_done"
+      }
+    ],
+    "init": {
+      "fixed": {
+        "type": "session.init",
+        "payload": {
+          "config": {
+            "length_penalty": 1.1
+          }
+        }
+      },
+      "bindings": [
+        {
+          "path": [
+            "payload",
+            "system_prompt"
+          ],
+          "source": "role.speech_instruction"
+        }
+      ]
+    },
+    "ready": {
+      "event": [
+        {
+          "path": [
+            "type"
+          ],
+          "equals": "session.created"
+        }
+      ],
+      "session_id": [
+        "session_id"
+      ]
+    }
+  },
+  "append": {
+    "fixed": {
+      "type": "input.append",
+      "input": {
+        "force_listen": false
+      }
+    },
+    "bindings": [
+      {
+        "path": [
+          "input",
+          "audio"
+        ],
+        "source": "media.base64"
+      }
+    ]
+  },
+  "output": {
+    "audio": {
+      "event": [
+        {
+          "path": [
+            "type"
+          ],
+          "equals": "response.output.delta"
+        },
+        {
+          "path": [
+            "kind"
+          ],
+          "equals": "audio"
+        }
+      ],
+      "payload": [
+        "audio"
+      ],
+      "stream_id": [
+        "response_id"
+      ]
+    },
+    "text": {
+      "event": [
+        {
+          "path": [
+            "type"
+          ],
+          "equals": "response.output.delta"
+        },
+        {
+          "path": [
+            "kind"
+          ],
+          "equals": "text"
+        }
+      ],
+      "payload": [
+        "text"
+      ],
+      "stream_id": [
+        "response_id"
+      ]
+    },
+    "listen": [
+      {
+        "path": [
+          "type"
+        ],
+        "equals": "response.output.delta"
+      },
+      {
+        "path": [
+          "kind"
+        ],
+        "equals": "listen"
+      }
+    ],
+    "error": [
+      {
+        "path": [
+          "type"
+        ],
+        "equals": "error"
+      }
+    ]
+  },
+  "close": {
+    "mode": "request-ack",
+    "request": {
+      "fixed": {
+        "type": "session.close",
+        "reason": "user_stop"
+      }
+    },
+    "ack": [
+      {
+        "path": [
+          "type"
+        ],
+        "equals": "session.closed"
+      }
+    ]
+  }
+}

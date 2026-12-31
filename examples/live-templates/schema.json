@@ -1,0 +1,404 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Kokoro offline Live JSON PCM template v1",
+  "description": "Authoring aid only. Rust raw-byte parser is authoritative. A template does not grant provider capability, authorization or transport access.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "id": {
+      "$ref": "#/$defs/key"
+    },
+    "revision": {
+      "$ref": "#/$defs/key"
+    },
+    "driver": {
+      "const": "ws-json-pcm@1"
+    },
+    "path": {
+      "type": "string",
+      "maxLength": 256,
+      "pattern": "^(?:/|/(?!\\.{1,2}(?:/|$))[A-Za-z0-9._-]+(?:/(?!\\.{1,2}(?:/|$))[A-Za-z0-9._-]+)*)$"
+    },
+    "query": {
+      "type": "object",
+      "propertyNames": {
+        "$ref": "#/$defs/key"
+      },
+      "maxProperties": 8,
+      "additionalProperties": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128,
+        "pattern": "^[A-Za-z0-9._:/-]+$"
+      }
+    },
+    "requested_tools": {
+      "enum": [
+        "none",
+        "structured-calls",
+        "delegate-to-host"
+      ],
+      "default": "none",
+      "description": "Advisory request ceiling only, never an authorization."
+    },
+    "media": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "input": {
+          "$ref": "#/$defs/pcm"
+        },
+        "output": {
+          "$ref": "#/$defs/pcm"
+        }
+      },
+      "required": [
+        "input",
+        "output"
+      ]
+    },
+    "startup": {
+      "$ref": "#/$defs/startup"
+    },
+    "append": {
+      "$ref": "#/$defs/outbound"
+    },
+    "output": {
+      "$ref": "#/$defs/output"
+    },
+    "close": {
+      "$ref": "#/$defs/close"
+    }
+  },
+  "required": [
+    "schema_version",
+    "id",
+    "revision",
+    "driver",
+    "path",
+    "media",
+    "startup",
+    "append",
+    "output",
+    "close"
+  ],
+  "$defs": {
+    "key": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_.-]{1,64}$",
+      "maxLength": 64,
+      "minLength": 1
+    },
+    "path": {
+      "type": "array",
+      "items": {
+        "oneOf": [
+          {
+            "$ref": "#/$defs/key"
+          },
+          {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 15
+          }
+        ]
+      },
+      "maxItems": 8,
+      "minItems": 1
+    },
+    "scalar": {
+      "oneOf": [
+        {
+          "type": "string",
+          "maxLength": 2048
+        },
+        {
+          "type": "number",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "literal_object": {
+      "type": "object",
+      "propertyNames": {
+        "$ref": "#/$defs/key"
+      },
+      "maxProperties": 32,
+      "additionalProperties": {
+        "$ref": "#/$defs/value"
+      }
+    },
+    "value": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/scalar"
+        },
+        {
+          "$ref": "#/$defs/literal_object"
+        },
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/value"
+          },
+          "maxItems": 16,
+          "minItems": 0
+        }
+      ]
+    },
+    "binding": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "$ref": "#/$defs/path"
+        },
+        "source": {
+          "enum": [
+            "connection.model",
+            "voice.id",
+            "role.speech_instruction",
+            "media.base64",
+            "media.input_rate_hz",
+            "media.output_rate_hz",
+            "media.shared_s16_rate_hz",
+            "media.input_pcm_mime",
+            "media.output_pcm_mime"
+          ]
+        }
+      },
+      "required": [
+        "path",
+        "source"
+      ]
+    },
+    "outbound": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "fixed": {
+          "$ref": "#/$defs/literal_object"
+        },
+        "bindings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/binding"
+          },
+          "maxItems": 8,
+          "minItems": 0
+        }
+      },
+      "required": [
+        "fixed"
+      ]
+    },
+    "clause": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "$ref": "#/$defs/path"
+        },
+        "equals": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        }
+      },
+      "required": [
+        "path",
+        "equals"
+      ]
+    },
+    "selector": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/clause"
+      },
+      "maxItems": 3,
+      "minItems": 1
+    },
+    "pcm": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "codec": {
+          "enum": [
+            "s16le",
+            "f32le"
+          ]
+        },
+        "sample_rate_hz": {
+          "type": "integer",
+          "minimum": 8000,
+          "maximum": 96000
+        },
+        "channels": {
+          "const": 1
+        }
+      },
+      "required": [
+        "codec",
+        "sample_rate_hz",
+        "channels"
+      ]
+    },
+    "ready": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "event": {
+          "$ref": "#/$defs/selector"
+        },
+        "session_id": {
+          "$ref": "#/$defs/path"
+        }
+      },
+      "required": [
+        "event",
+        "session_id"
+      ]
+    },
+    "startup": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "enum": [
+            "send-init",
+            "wait-greeting",
+            "wait-queue"
+          ]
+        },
+        "greeting": {
+          "$ref": "#/$defs/selector"
+        },
+        "init": {
+          "$ref": "#/$defs/outbound"
+        },
+        "ready": {
+          "$ref": "#/$defs/ready"
+        },
+        "confirmation": {
+          "$ref": "#/$defs/selector"
+        }
+      },
+      "required": [
+        "mode",
+        "init",
+        "ready"
+      ],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "mode": {
+                "const": "send-init"
+              }
+            }
+          },
+          "then": {
+            "not": {
+              "required": [
+                "greeting"
+              ]
+            }
+          },
+          "else": {
+            "required": [
+              "greeting"
+            ]
+          }
+        }
+      ]
+    },
+    "payload": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "event": {
+          "$ref": "#/$defs/selector"
+        },
+        "payload": {
+          "$ref": "#/$defs/path"
+        },
+        "stream_id": {
+          "$ref": "#/$defs/path"
+        }
+      },
+      "required": [
+        "event",
+        "payload"
+      ]
+    },
+    "output": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "audio": {
+          "$ref": "#/$defs/payload"
+        },
+        "text": {
+          "$ref": "#/$defs/payload"
+        },
+        "listen": {
+          "$ref": "#/$defs/selector"
+        },
+        "error": {
+          "$ref": "#/$defs/selector"
+        }
+      },
+      "required": [
+        "audio",
+        "error"
+      ]
+    },
+    "close": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "mode": {
+              "const": "socket-only"
+            }
+          },
+          "required": [
+            "mode"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "mode": {
+              "const": "request-ack"
+            },
+            "request": {
+              "$ref": "#/$defs/outbound"
+            },
+            "ack": {
+              "$ref": "#/$defs/selector"
+            }
+          },
+          "required": [
+            "mode",
+            "request",
+            "ack"
+          ]
+        }
+      ]
+    }
+  },
+  "$comment": "Rust additionally checks raw byte/depth/node bounds, duplicates, UTF-8 bytes, reserved keys, relative route, binding scope/leaf collisions, operation discriminator, protected fields, derived PCM format consistency, nonoverlapping selectors and startup rules. JSON Schema alone cannot guarantee these. In particular, the role source must address a supported role-named leaf; known host identity, role, voice and model fields cannot become fixed values or query overrides. Provider-specific fixed wire fields do not constitute a safe remote-feature allowlist."
+}
