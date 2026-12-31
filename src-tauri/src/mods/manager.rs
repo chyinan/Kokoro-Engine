@@ -454,6 +454,8 @@ pub struct ModManager {
     /// Identity of the MOD whose scripts currently own the QuickJS listeners.
     active_mod_id: Option<String>,
     timer_mod_id: Option<String>,
+    /// Retained for the main WebView's presentation recovery; no scripts are replayed.
+    timer_layout: Option<JsonValue>,
     companions: std::collections::BTreeSet<String>,
 }
 
@@ -480,6 +482,7 @@ impl ModManager {
             active_layout: None,
             active_mod_id: None,
             timer_mod_id: None,
+            timer_layout: None,
             companions: Default::default(),
         }
     }
@@ -722,9 +725,10 @@ impl ModManager {
                     return Err("mod_conflict".into());
                 }
                 layout["timerModId"] = JsonValue::String(mod_id.to_owned());
-                emit(app_handle, ModLayoutOverride(JsonPayload(layout)))
+                emit(app_handle, ModLayoutOverride(JsonPayload(layout.clone())))
                     .map_err(|error| error.to_string())?;
                 self.timer_mod_id = Some(mod_id.to_owned());
+                self.timer_layout = Some(layout);
                 return Ok(());
             }
             self.active_layout = Some(layout.clone());
@@ -880,6 +884,7 @@ impl ModManager {
             emit(app, ModLayoutOverride(JsonPayload(JsonValue::Null)))
                 .map_err(|error| error.to_string())?;
             self.timer_mod_id = None;
+            self.timer_layout = None;
         }
         if id.is_none() || self.active_mod_id.as_deref() == id {
             self.unload_mod(app).await?;
@@ -887,8 +892,8 @@ impl ModManager {
         Ok(())
     }
 
-    pub fn get_active_layout(&self) -> Option<&JsonValue> {
-        self.active_layout.as_ref()
+    pub fn get_active_layout(&self) -> Option<JsonValue> {
+        presentation_layout(self.active_layout.as_ref(), self.timer_layout.as_ref())
     }
 
     /// 卸载当前活跃的 Mod（清除主题、布局、组件），恢复原生模式
@@ -928,12 +933,51 @@ impl ModManager {
     }
 }
 
+/// A standalone timer coexists with an ordinary layout. Recover its own
+/// presentation fields without dropping the other layout's fields.
+fn presentation_layout(active: Option<&JsonValue>, timer: Option<&JsonValue>) -> Option<JsonValue> {
+    match (active, timer) {
+        (Some(active), Some(timer)) if active.is_object() => {
+            let mut combined = active.clone();
+            if let Some(fields) = combined.as_object_mut() {
+                for key in ["focusTimer", "timerModId"] {
+                    if let Some(value) = timer.get(key) {
+                        fields.insert(key.to_owned(), value.clone());
+                    }
+                }
+            }
+            Some(combined)
+        }
+        (_, Some(timer)) => Some(timer.clone()),
+        (active, None) => active.cloned(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::hooks::HookPayload;
     use std::fs;
     use tempfile::TempDir;
+
+    #[test]
+    fn presentation_recovery_retains_the_standalone_timer_and_other_layout() {
+        let mut manager = ModManager::new("ignored");
+        assert!(manager.get_active_layout().is_none());
+        let timer = serde_json::json!({"focusTimer":{"workMinutes":25,"breakMinutes":5},"timerModId":"timer"});
+        manager.timer_layout = Some(timer.clone());
+        manager.timer_mod_id = Some("timer".into());
+        assert_eq!(manager.get_active_layout(), Some(timer.clone()));
+        let active = serde_json::json!({"layout":{"root":"main"}});
+        manager.active_layout = Some(active.clone());
+        let combined = manager.get_active_layout().unwrap();
+        assert_eq!(combined["layout"], active["layout"]);
+        assert_eq!(combined["focusTimer"], timer["focusTimer"]);
+        assert_eq!(combined["timerModId"], timer["timerModId"]);
+        manager.timer_layout = None;
+        manager.timer_mod_id = None;
+        assert_eq!(manager.get_active_layout(), Some(active));
+    }
 
     fn managed_runtime() -> (
         AppLifecycle,
