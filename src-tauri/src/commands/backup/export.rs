@@ -4,17 +4,20 @@ use super::{
     configure_no_follow, copy_database, create_scoped_temp_dir_in, db_path,
     ensure_non_redirected_parent_chain, gather_stats, is_filesystem_redirect,
     load_template_references, open_readonly_pool, open_regular_non_redirected_file,
-    package_directory_entries, read_limited_bytes, sanitize_backup_config, validate_export_target,
-    BackupManifest, BackupStats, CharacterPackageResolver, ExportOptions, ExportResult,
-    LocalCatalogPackageResolver, TempDirGuard, BACKUP_FORMAT_VERSION, CONFIG_FILES,
-    MAX_BACKUP_CONFIG_BYTES,
+    package_directory_entries, read_limited_bytes, sanitize_backup_config,
+    validate_backup_resource_totals, validate_export_target, BackupManifest, BackupStats,
+    CharacterPackageResolver, ExportOptions, ExportResult, LocalCatalogPackageResolver,
+    TempDirGuard, BACKUP_FORMAT_VERSION, CONFIG_FILES, MAX_BACKUP_CONFIG_BYTES,
 };
 use crate::ai::context::acquire_database_operation_read_guard;
-use crate::characters::instance_resource::parse_instance_avatar_reference;
+use crate::characters::instance_resource::{
+    parse_instance_avatar_reference, validate_avatar_bytes, MAX_INSTANCE_AVATAR_BYTES,
+};
+use crate::characters::validate_package_content;
 use crate::error::KokoroError;
 use sqlx::{sqlite::SqliteConnectOptions, SqlitePool};
 use std::fs::{self, File, OpenOptions};
-use std::io::{Seek, Write};
+use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 use zip::write::SimpleFileOptions;
@@ -224,6 +227,12 @@ fn write_character_resources<W: Write + Seek>(
     resources: CharacterResources,
 ) -> Result<(), KokoroError> {
     let resolver = LocalCatalogPackageResolver::new(app_data.join("characters"));
+    // Import counts each distinct package and each managed instance avatar.
+    // Validate against its exact limits before the temporary archive is committed.
+    let package_count = resources.packages.len() + resources.avatars.len();
+    let mut file_count = 0;
+    let mut total_bytes = 0;
+    validate_backup_resource_totals(package_count, file_count, total_bytes)?;
     for (template_id, template_version) in resources.packages {
         let package = resolver
             .resolve_exact(&template_id, &template_version)
@@ -235,8 +244,13 @@ fn write_character_resources<W: Write + Seek>(
             })?;
         let mut entries =
             package_directory_entries(&package.package_dir).map_err(KokoroError::Validation)?;
+        validate_package_content(&entries)
+            .map_err(|error| KokoroError::Validation(error.to_string()))?;
         entries.sort_by(|left, right| left.path.cmp(&right.path));
         for entry in entries.into_iter().filter(|entry| !entry.is_directory) {
+            file_count += 1;
+            total_bytes += entry.uncompressed_size;
+            validate_backup_resource_totals(package_count, file_count, total_bytes)?;
             let source = package.package_dir.join(&entry.path);
             let archive_path = format!(
                 "character-resources/{}/{}/{}",
@@ -250,14 +264,22 @@ fn write_character_resources<W: Write + Seek>(
                 &package.package_dir,
                 source.parent().unwrap_or(&package.package_dir),
             )?;
-            let mut input = open_regular_non_redirected_file(&source, "character resource")?
+            let input = open_regular_non_redirected_file(&source, "character resource")?
                 .ok_or_else(|| {
                     KokoroError::Validation(format!(
                         "character resource disappeared during export: {}",
                         source.display()
                     ))
                 })?;
-            std::io::copy(&mut input, zip).map_err(KokoroError::from)?;
+            // Check the actual bytes, not just the directory snapshot. If a file
+            // changes size during the copy, do not publish an unrestorable archive.
+            let copied = std::io::copy(&mut input.take(entry.uncompressed_size + 1), zip)?;
+            if copied != entry.uncompressed_size {
+                return Err(KokoroError::Validation(format!(
+                    "character resource changed size during export: {}",
+                    source.display()
+                )));
+            }
         }
     }
     for (instance_id, reference) in resources.avatars {
@@ -266,14 +288,6 @@ fn write_character_resources<W: Write + Seek>(
                 "invalid managed avatar reference for character {instance_id}"
             )));
         }
-        resolver
-            .resolve_instance_avatar(&instance_id)
-            .map_err(KokoroError::Validation)?
-            .ok_or_else(|| {
-                KokoroError::Validation(format!(
-                    "managed avatar resource for character {instance_id} is missing"
-                ))
-            })?;
         let source = app_data
             .join("character-instance-resources")
             .join(&instance_id)
@@ -289,14 +303,20 @@ fn write_character_resources<W: Write + Seek>(
                 KokoroError::Validation("managed avatar source has no parent".to_string())
             })?,
         )?;
-        let mut input = open_regular_non_redirected_file(&source, "managed avatar resource")?
+        let input = open_regular_non_redirected_file(&source, "managed avatar resource")?
             .ok_or_else(|| {
                 KokoroError::Validation(format!(
                     "managed avatar resource disappeared during export: {}",
                     source.display()
                 ))
             })?;
-        std::io::copy(&mut input, zip).map_err(KokoroError::from)?;
+        let bytes = read_limited_bytes(input, MAX_INSTANCE_AVATAR_BYTES as u64, "managed avatar")?;
+        validate_avatar_bytes(&bytes)
+            .map_err(|error| KokoroError::Validation(error.to_string()))?;
+        file_count += 1;
+        total_bytes += bytes.len() as u64;
+        validate_backup_resource_totals(package_count, file_count, total_bytes)?;
+        zip.write_all(&bytes)?;
     }
     Ok(())
 }
@@ -430,6 +450,63 @@ mod tests {
                 "character-instance-resource://alice/avatar.png".to_string()
             )]
         );
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn resource_export_respects_restore_limit_and_preserves_previous_archive() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = if cfg!(windows) {
+            temp.path().to_path_buf()
+        } else {
+            temp.path().canonicalize().unwrap()
+        };
+        let app_data = root.join("app-data");
+        fs::create_dir(&app_data).unwrap();
+        let database = db_path(&app_data);
+        let pool = SqlitePool::connect_with(
+            SqliteConnectOptions::new()
+                .filename(&database)
+                .create_if_missing(true),
+        )
+        .await
+        .unwrap();
+        sqlx::query("CREATE TABLE characters (id TEXT PRIMARY KEY, template_id TEXT, template_version TEXT, avatar_path TEXT)")
+            .execute(&pool).await.unwrap();
+
+        // A complete 1×1 RGBA PNG, so the test does not depend on an asset download.
+        const PNG: &[u8] = &[
+            137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1,
+            8, 6, 0, 0, 0, 31, 21, 196, 137, 0, 0, 0, 13, 73, 68, 65, 84, 120, 156, 99, 96, 96, 96,
+            248, 15, 0, 1, 4, 1, 0, 95, 229, 195, 75, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+        ];
+        let target = root.join("backup.kokoro");
+        let mode = ExportMode::Manual(ExportOptions {
+            include_character_resources: true,
+        });
+        for i in 0..=super::super::MAX_BACKUP_RESOURCE_PACKAGES {
+            let id = format!("character-{i}");
+            let avatar_dir = app_data.join("character-instance-resources").join(&id);
+            fs::create_dir_all(&avatar_dir).unwrap();
+            fs::write(avatar_dir.join("avatar.png"), PNG).unwrap();
+            sqlx::query("INSERT INTO characters(id, avatar_path) VALUES (?, ?)")
+                .bind(&id)
+                .bind(format!("character-instance-resource://{id}/avatar.png"))
+                .execute(&pool)
+                .await
+                .unwrap();
+            if i + 1 == super::super::MAX_BACKUP_RESOURCE_PACKAGES {
+                write_archive(&app_data, &target, mode).await.unwrap();
+                let restored =
+                    super::super::stage_character_resources(&target, &root.join("restored"))
+                        .unwrap();
+                assert_eq!(restored.instance_ids.len(), i + 1);
+            }
+        }
+        let previous_archive = fs::read(&target).unwrap();
+        let error = write_archive(&app_data, &target, mode).await.unwrap_err();
+        assert!(error.to_string().contains("package count"), "{error}");
+        assert_eq!(fs::read(&target).unwrap(), previous_archive);
         pool.close().await;
     }
 }
