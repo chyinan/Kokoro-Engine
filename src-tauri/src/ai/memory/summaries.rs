@@ -13,27 +13,47 @@ const CONVERSATION_SUMMARY_MAX_MESSAGES: usize = 12;
 const CONVERSATION_SUMMARY_FAILURE_THRESHOLD: i64 = 3;
 const CONVERSATION_SUMMARY_COOLDOWN_SECS: i64 = 15 * 60;
 
+fn interrupted_summary_sql(table: &str) -> String {
+    format!(
+        "UPDATE {table}
+         SET status = CASE
+                WHEN failure_count + 1 >= ? THEN 'circuit_open'
+                ELSE 'failed'
+             END,
+             failure_count = failure_count + 1,
+             updated_at = ?
+         WHERE status IN ('pending', 'running')"
+    )
+}
+
 impl MemoryManager {
     /// Recover summary work left behind by a previous process. A pending or
     /// running task cannot still be owned once the application has restarted.
     pub async fn mark_interrupted_conversation_summary_tasks(&self) -> Result<u64> {
         let now = now_ts();
-        let result = sqlx::query(
-            "UPDATE conversation_summaries
-             SET status = CASE
-                    WHEN failure_count + 1 >= ? THEN 'circuit_open'
-                    ELSE 'failed'
-                 END,
-                 failure_count = failure_count + 1,
-                 updated_at = ?
-             WHERE status IN ('pending', 'running')",
-        )
+        let sql = interrupted_summary_sql("main.conversation_summaries");
+        let result = sqlx::query(&sql)
         .bind(CONVERSATION_SUMMARY_FAILURE_THRESHOLD)
         .bind(now)
         .execute(&self.db)
         .await?;
         Ok(result.rows_affected())
     }
+
+    /// The source database is a disposable copy. Its active summary rows
+    /// have no worker in this process, regardless of the restore strategy.
+    pub(crate) async fn recover_imported_summary_tasks(
+        connection: &mut sqlx::SqliteConnection,
+    ) -> Result<u64, sqlx::Error> {
+        let sql = interrupted_summary_sql("import_db.conversation_summaries");
+        let result = sqlx::query(&sql)
+            .bind(CONVERSATION_SUMMARY_FAILURE_THRESHOLD)
+            .bind(now_ts())
+            .execute(connection)
+            .await?;
+        Ok(result.rows_affected())
+    }
+
     /// Save a session summary for a character.
     pub async fn save_session_summary(&self, character_id: &str, summary: &str) -> Result<()> {
         self.save_session_summary_with_scope(character_id, summary, None)
