@@ -1554,6 +1554,7 @@
             "drop_image_hint": "支持 PNG, JPG, WebP 格式 (单张最大 5MB)"
         },
         "image": {
+            "preview": "查看图片",
             "zoom_in": "放大",
             "zoom_out": "缩小",
             "rotate": "旋转",
@@ -1566,6 +1567,9 @@
             "rename": "重命名",
             "rename_failed": "无法重命名此会话，请重试保存。",
             "pin_failed": "无法更改此对话的置顶状态，请重试。",
+            "create_failed": "无法开始新对话，请重试。",
+            "select_failed": "无法切换至该对话，请重试。",
+            "delete_failed": "无法删除此对话，请重试。",
             "loading": "正在加载对话记录…",
             "loadFailed": "加载对话记录失败。",
             "empty": "暂无对话记录",

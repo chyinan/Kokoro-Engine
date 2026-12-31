@@ -49,21 +49,30 @@ describe("ImageLightbox Component", () => {
         return { onClose };
     };
 
+    it("opens a window-level modal outside the clipped chat panel", async () => {
+        await renderLightbox();
+        const dialog = document.querySelector<HTMLDialogElement>('[data-testid="image-lightbox-backdrop"]');
+        expect(dialog?.tagName).toBe("DIALOG");
+        expect(dialog?.parentElement).toBe(document.body);
+        expect(dialog?.open).toBe(true);
+        expect(container.contains(dialog)).toBe(false);
+    });
+
     it("renders nothing when imageUrl is null", async () => {
         await renderLightbox(null);
-        expect(container.querySelector('[data-testid="image-lightbox-img"]')).toBeNull();
+        expect(document.querySelector('[data-testid="image-lightbox-img"]')).toBeNull();
     });
 
     it("renders image with preview URL when imageUrl is provided", async () => {
         await renderLightbox("https://example.com/photo.png");
-        const img = container.querySelector('[data-testid="image-lightbox-img"]') as HTMLImageElement;
+        const img = document.querySelector('[data-testid="image-lightbox-img"]') as HTMLImageElement;
         expect(img).not.toBeNull();
         expect(img.src).toBe("https://example.com/photo.png");
     });
 
     it("calls onClose when clicking close button", async () => {
         const { onClose } = await renderLightbox();
-        const closeBtn = Array.from(container.querySelectorAll("button")).find(
+        const closeBtn = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-testid=image-lightbox-backdrop] button")).find(
             b => b.title === "关闭" || b.title === "chat.actions.cancel"
         );
         expect(closeBtn).toBeDefined();
@@ -79,7 +88,7 @@ describe("ImageLightbox Component", () => {
         const { onClose } = await renderLightbox();
 
         await act(async () => {
-            window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+            document.querySelector('[data-testid="image-lightbox-backdrop"]')?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
         });
 
         expect(onClose).toHaveBeenCalledTimes(1);
@@ -87,7 +96,7 @@ describe("ImageLightbox Component", () => {
 
     it("calls onClose when clicking backdrop overlay", async () => {
         const { onClose } = await renderLightbox();
-        const backdrop = container.querySelector('[data-testid="image-lightbox-backdrop"]') as HTMLDivElement;
+        const backdrop = document.querySelector('[data-testid="image-lightbox-backdrop"]') as HTMLDivElement;
         expect(backdrop).not.toBeNull();
 
         await act(async () => {
@@ -99,7 +108,7 @@ describe("ImageLightbox Component", () => {
 
     it("does NOT call onClose when clicking on image itself", async () => {
         const { onClose } = await renderLightbox();
-        const img = container.querySelector('[data-testid="image-lightbox-img"]') as HTMLImageElement;
+        const img = document.querySelector('[data-testid="image-lightbox-img"]') as HTMLImageElement;
 
         await act(async () => {
             img.click();
@@ -110,44 +119,59 @@ describe("ImageLightbox Component", () => {
 
     it("supports zoom in, zoom out, rotate, and reset buttons", async () => {
         await renderLightbox("https://example.com/diagram.png");
-        const img = container.querySelector('[data-testid="image-lightbox-img"]') as HTMLImageElement;
+        const img = document.querySelector('[data-testid="image-lightbox-img"]') as HTMLImageElement;
 
-        const zoomInBtn = Array.from(container.querySelectorAll("button")).find(b => b.title === "放大");
-        const zoomOutBtn = Array.from(container.querySelectorAll("button")).find(b => b.title === "缩小");
-        const rotateBtn = Array.from(container.querySelectorAll("button")).find(b => b.title === "旋转");
-        const resetBtn = Array.from(container.querySelectorAll("button")).find(b => b.title === "重置");
+        const zoomInBtn = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-testid=image-lightbox-backdrop] button")).find(b => b.title === "放大");
+        const zoomOutBtn = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-testid=image-lightbox-backdrop] button")).find(b => b.title === "缩小");
+        const rotateBtn = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-testid=image-lightbox-backdrop] button")).find(b => b.title === "旋转");
+        const resetBtn = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-testid=image-lightbox-backdrop] button")).find(b => b.title === "重置");
 
         expect(zoomInBtn).toBeDefined();
         expect(zoomOutBtn).toBeDefined();
         expect(rotateBtn).toBeDefined();
         expect(resetBtn).toBeDefined();
 
-        // Initial style
-        expect(img.style.transform).toBe("scale(1) rotate(0deg)");
-
-        // Click zoom in
+        // jsdom has no layout engine: provide viewport and image dimensions
+        // to exercise fit, rotation and scrollable frame geometry.
+        const viewport = document.querySelector<HTMLElement>('[data-testid="image-lightbox-viewport"]')!;
+        const frame = document.querySelector<HTMLElement>('[data-testid="image-lightbox-frame"]')!;
+        Object.defineProperties(viewport, { clientWidth: { value: 600 }, clientHeight: { value: 400 } });
+        Object.defineProperties(img, { naturalWidth: { value: 800 }, naturalHeight: { value: 400 } });
         await act(async () => {
-            zoomInBtn?.click();
+            window.dispatchEvent(new Event("resize"));
+            img.dispatchEvent(new Event("load"));
         });
-        expect(img.style.transform).toBe("scale(1.25) rotate(0deg)");
+        const bounds = () => [frame.style.width, frame.style.height];
+        expect(bounds()).toEqual(["600px", "300px"]);
 
-        // Click rotate
-        await act(async () => {
-            rotateBtn?.click();
-        });
-        expect(img.style.transform).toBe("scale(1.25) rotate(90deg)");
+        await act(async () => zoomInBtn?.click());
+        expect(bounds()).toEqual(["750px", "375px"]);
 
-        // Click zoom out
-        await act(async () => {
-            zoomOutBtn?.click();
-        });
-        expect(img.style.transform).toBe("scale(1) rotate(90deg)");
+        await act(async () => rotateBtn?.click());
+        expect(bounds()).toEqual(["250px", "500px"]);
+        expect(img.style.transform).toContain("rotate(90deg)");
 
-        // Click reset
-        await act(async () => {
-            resetBtn?.click();
-        });
-        expect(img.style.transform).toBe("scale(1) rotate(0deg)");
+        await act(async () => zoomOutBtn?.click());
+        expect(bounds()).toEqual(["200px", "400px"]);
+
+        await act(async () => resetBtn?.click());
+        expect(bounds()).toEqual(["600px", "300px"]);
+        expect(img.style.transform).toContain("rotate(0deg)");
+    });
+
+    it("moves focus into the preview and restores it to the opener on dismissal", async () => {
+        const opener = document.createElement("button");
+        document.body.appendChild(opener);
+        try {
+            opener.focus();
+            await renderLightbox();
+            const dialog = document.querySelector('[data-testid="image-lightbox-backdrop"]')!;
+            expect(dialog.contains(document.activeElement)).toBe(true);
+            await renderLightbox(null);
+            expect(document.activeElement).toBe(opener);
+        } finally {
+            opener.remove();
+        }
     });
 });
 
@@ -196,6 +220,7 @@ describe("ChatMessage Image Preview Trigger", () => {
 
         const thumbnailWrapper = imgThumbnail?.closest(".cursor-zoom-in") as HTMLElement;
         expect(thumbnailWrapper).not.toBeNull();
+        expect(thumbnailWrapper.tagName).toBe("BUTTON");
 
         await act(async () => {
             thumbnailWrapper.click();

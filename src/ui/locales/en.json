@@ -1554,6 +1554,7 @@
             "drop_image_hint": "Supports PNG, JPG, WebP (Max 5MB each)"
         },
         "image": {
+            "preview": "View image",
             "zoom_in": "Zoom in",
             "zoom_out": "Zoom out",
             "rotate": "Rotate",
@@ -1566,6 +1567,9 @@
             "rename": "Rename",
             "rename_failed": "Couldn't rename this conversation. Try saving again.",
             "pin_failed": "Couldn't change this conversation’s pin status. Try again.",
+            "create_failed": "Couldn't start a new chat. Try again.",
+            "select_failed": "Couldn't switch to that conversation. Try again.",
+            "delete_failed": "Couldn't delete this conversation. Try again.",
             "loading": "Loading chat history…",
             "loadFailed": "Could not load chat history.",
             "empty": "No conversations yet",
