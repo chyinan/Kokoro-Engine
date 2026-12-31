@@ -28,6 +28,8 @@ import {
   updateCharacter,
 } from "@/lib/kokoro-bridge";
 import SettingsPanel from "./SettingsPanel";
+import MemoryModelDownloadDialog from "./MemoryModelDownloadDialog";
+import { useMemoryModelDownload } from "../hooks/useMemoryModelDownload";
 import type { SettingsTabId } from "./settings/settings-groups";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -1743,6 +1745,117 @@ describe("SettingsPanel persona lifecycle and isolation", () => {
     expect(container.querySelector("[data-settings-subtab=pet]")?.getAttribute("aria-pressed")).toBe("true");
     expect(search.value).toBe("");
     expect(onClose).not.toHaveBeenCalled();
+  });
+
+  describe("optional memory model download modal", () => {
+    async function openDownload(download: () => Promise<unknown>) {
+      const onClose = vi.fn();
+      const baseline = { enabled: false, backup_dir: "", interval_days: 1, auto_cleanup: false, keep_days: 30 };
+      vi.mocked(getAutoBackupConfig).mockResolvedValueOnce(baseline);
+      vi.mocked(invoke).mockImplementation(async name => {
+        if (name === "list_memories") return { memories: [], total: 0 };
+        if (name === "get_memory_enabled") return true;
+        if (name === "get_memory_embedding_model_status") return {
+          installed: false, repo_id: "local", download_url: "", install_dir: "models", model_path: "model.onnx",
+          required_files: ["model.onnx"], missing_files: ["model.onnx"],
+        };
+        if (name === "download_memory_embedding_model") return download();
+        if (name === "get_live2d_model_profile") return null;
+        return {};
+      });
+      localStorage.setItem(APP_SETTING_KEYS.settingsActiveTab, "backup");
+      function Harness() {
+        const modal = useMemoryModelDownload(true);
+        return <><SettingsPanel isOpen={true} onClose={onClose} onInstallMemoryModel={modal.installOptional}
+          backgroundControls={{ ...dummyBackgroundControls(), config: DEFAULT_BACKGROUND_CONFIG }}
+          displayMode="full" onDisplayModeChange={() => {}} customModelPath={null} onCustomModelChange={() => {}}
+          renderFps={60} onRenderFpsChange={() => {}} onActivateCharacter={vi.fn()} onCharacterRuntimeChange={vi.fn()} />
+          <MemoryModelDownloadDialog {...modal}/></>;
+      }
+      await act(async () => root.render(<Harness/>));
+      const enabled = container.querySelector<HTMLButtonElement>('[role="switch"][aria-label="settings.backup.auto_enable"]')!;
+      await act(async () => enabled.click());
+      expect(enabled.getAttribute("aria-checked")).toBe("true");
+      await act(async () => container.querySelector<HTMLButtonElement>('[data-settings-tab="memory"]')!.click());
+      const launch = Array.from(container.querySelectorAll("button")).find(b => b.textContent === "connectionHelp.memory")!;
+      const open = () => act(async () => { launch.focus(); launch.click(); });
+      const press = (key: string, init: KeyboardEventInit = {}) => act(async () => {
+        document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...init }));
+      });
+      const dialog = () => container.querySelector<HTMLDialogElement>("dialog[open]");
+      const action = (key: string) => Array.from(container.querySelectorAll("button"))
+        .find(b => b.textContent === "onboarding.memory_model.actions." + key);
+      await open();
+      return { onClose, enabled, launch, open, press, dialog, action };
+    }
+
+    it("dismisses the download before cancelling unsaved settings and restores its launcher", async () => {
+      const {onClose, enabled, launch, press, dialog, action} = await openDownload(async () => {
+        throw new Error("Download interrupted");
+      });
+      expect(action("retry")).toBeDefined();
+      await press("Escape");
+      expect(onClose).not.toHaveBeenCalled();
+      expect(enabled.getAttribute("aria-checked")).toBe("true");
+      expect(dialog()).toBeNull();
+      expect(action("retry")).toBeUndefined();
+      expect(document.activeElement).toBe(launch);
+      // Once the download is dismissed, Escape belongs to Settings again.
+      await press("Escape");
+      expect(onClose).toHaveBeenCalledOnce();
+      expect(enabled.getAttribute("aria-checked")).toBe("false");
+    });
+
+    it("returns focus to settings when successful installation removes the launcher", async () => {
+      let finish!: (status: unknown) => void;
+      const {onClose, enabled, launch, dialog, action} = await openDownload(() =>
+        new Promise(resolve => { finish = resolve; }));
+      await act(async () => finish({
+        installed: true, repo_id: "local", download_url: "", install_dir: "models", model_path: "model.onnx",
+        required_files: ["model.onnx"], missing_files: [],
+      }));
+      expect(launch.isConnected).toBe(false);
+      expect(action("continue")?.disabled).toBe(false);
+      await act(async () => action("continue")!.click());
+      expect(dialog()).toBeNull();
+      expect(onClose).not.toHaveBeenCalled();
+      expect(enabled.getAttribute("aria-checked")).toBe("true");
+      expect(document.activeElement).toBe(container.querySelector('.settings-window h2[tabindex="-1"]'));
+    });
+
+    it("contains keyboard focus and allows dismissing and reopening a pending download without starting another", async () => {
+      let reject!: (reason: Error) => void;
+      const download = vi.fn(() => new Promise((_, fail) => { reject = fail; }));
+      const {onClose, enabled, launch, open, press, dialog, action} = await openDownload(download);
+      expect(download).toHaveBeenCalledOnce();
+      const headerClose = dialog()?.querySelector<HTMLButtonElement>('[aria-label="onboarding.memory_model.actions.close"]');
+      const footerClose = action("close")!;
+      expect(document.activeElement).toBe(headerClose);
+      expect(action("downloading")?.disabled).toBe(true);
+      await press("k", { ctrlKey: true });
+      expect(document.activeElement).toBe(headerClose);
+      await press("k", { metaKey: true });
+      expect(document.activeElement).toBe(headerClose);
+      await press("Tab", { shiftKey: true });
+      expect(document.activeElement).toBe(footerClose);
+      await press("Tab");
+      expect(document.activeElement).toBe(headerClose);
+      // Native-dialog cancel events use the same dismiss path as Escape.
+      await act(async () => dialog()!.dispatchEvent(new Event("cancel", { cancelable: true })));
+      expect(dialog()).toBeNull();
+      expect(document.activeElement).toBe(launch);
+      expect(enabled.getAttribute("aria-checked")).toBe("true");
+      expect(onClose).not.toHaveBeenCalled();
+      await open();
+      expect(download).toHaveBeenCalledOnce();
+      expect(action("downloading")?.disabled).toBe(true);
+      await act(async () => reject(new Error("Download interrupted")));
+      expect(action("retry")?.disabled).toBe(false);
+      await act(async () => action("close")!.click());
+      expect(document.activeElement).toBe(launch);
+      expect(enabled.getAttribute("aria-checked")).toBe("true");
+      expect(onClose).not.toHaveBeenCalled();
+    });
   });
 
   it("dismisses the language menu on Escape before cancelling unsaved settings", async () => {
