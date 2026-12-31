@@ -23,7 +23,24 @@
       "$ref": "#/$defs/id"
     },
     "driver": {
-      "const": "http-json-wav@1"
+      "enum": ["http-json-wav@1", "http-json-pcm-s16le@1"]
+    },
+    "pcm": {
+      "type": "object",
+      "description": "Declared interleaved signed PCM16 little-endian response format. Only the raw PCM driver accepts this descriptor.",
+      "additionalProperties": false,
+      "required": ["sample_rate", "channels"],
+      "properties": {
+        "sample_rate": {
+          "type": "integer",
+          "minimum": 8000,
+          "maximum": 192000
+        },
+        "channels": {
+          "type": "integer",
+          "enum": [1, 2]
+        }
+      }
     },
     "path": {
       "type": "string",
@@ -73,6 +90,18 @@
       }
     }
   },
+  "allOf": [
+    {
+      "if": {
+        "required": ["driver"],
+        "properties": {
+          "driver": { "const": "http-json-pcm-s16le@1" }
+        }
+      },
+      "then": { "required": ["pcm"] },
+      "else": { "not": { "required": ["pcm"] } }
+    }
+  ],
   "$defs": {
     "id": {
       "type": "string",

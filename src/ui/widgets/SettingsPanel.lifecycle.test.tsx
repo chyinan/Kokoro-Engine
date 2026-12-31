@@ -29,6 +29,7 @@ import {
   updateCharacter,
 } from "@/lib/kokoro-bridge";
 import SettingsPanel from "./SettingsPanel";
+import pcmTemplateExample from "../../../examples/voice-templates/kokoro-fastapi-pcm.json";
 import MemoryModelDownloadDialog from "./MemoryModelDownloadDialog";
 import { useMemoryModelDownload } from "../hooks/useMemoryModelDownload";
 import type { SettingsTabId } from "./settings/settings-groups";
@@ -1225,10 +1226,10 @@ describe("SettingsPanel persona lifecycle and isolation", () => {
         onCustomModelChange: vi.fn(), renderFps: 60, onRenderFpsChange: vi.fn(),
         onActivateCharacter: vi.fn(), onCharacterRuntimeChange: writeRuntime,
       })));
-      const choose = async (id: string) => {
+      const choose = async (id: string, templateName = "piper@1") => {
         await act(async () => container.querySelector<HTMLButtonElement>("[data-select-trigger]")!.click());
         const configured = stored.providers.find(p => p.id === id);
-        const label = configured?.provider_type === "template_wav" ? `piper@1 · ${id.slice(-6)}` : id.toUpperCase();
+        const label = configured?.provider_type === "template_wav" ? `${templateName} · ${id.slice(-6)}` : id.toUpperCase();
         const item = Array.from(document.querySelectorAll<HTMLSpanElement>("#select-portal-root span"))
           .find(span => span.textContent === label)!;
         expect(item).toBeTruthy();
@@ -1330,6 +1331,50 @@ describe("SettingsPanel persona lifecycle and isolation", () => {
       expect(writeRuntime).toHaveBeenCalledOnce();
       expect(testButton().disabled).toBe(true);
       await act(async () => testButton().click());
+      expect(previewCalls()).toHaveLength(0);
+    });
+
+    it("imports the PCM example into the same disabled connection flow and only previews after explicit save", async () => {
+      const { write, writeRuntime, choose, stored } = await openTemplates();
+      await importTemplate(pcmTemplateExample);
+      const toggle = container.querySelector<HTMLButtonElement>('[role="switch"][aria-label^="template:"]')!;
+      expect(toggle).toBeTruthy();
+      expect(toggle.getAttribute("aria-checked")).toBe("false");
+      const id = toggle.getAttribute("aria-label")!;
+      const card = toggle.closest(".rounded-lg.border")!;
+      expect(card.textContent).toContain("PCM S16LE · 24000 Hz · 1 ch");
+      expect(card.querySelector("pre")?.textContent).toContain('"driver": "http-json-pcm-s16le@1"');
+      expect(card.querySelector("pre")?.textContent).toContain('"sample_rate": 24000');
+      expect(write).not.toHaveBeenCalled();
+      expect(previewCalls()).toHaveLength(0);
+      await input("settings.tts.fields.server_url", "http://127.0.0.1:5000", card);
+      await input("settings.tts.fields.model_id", "kokoro", card);
+      await input("settings.tts.templates.default_voice", "fixture-voice", card);
+      await act(async () => toggle.click());
+      await saveSettings();
+      expect(write).toHaveBeenCalledOnce();
+      expect(stored().providers[1]).toMatchObject({
+        id, provider_type: "template_wav", enabled: true, base_url: "http://127.0.0.1:5000",
+        model: "kokoro", default_voice: "fixture-voice", extra: { template: pcmTemplateExample },
+      });
+      expect(previewCalls()).toHaveLength(0);
+      await choose(id, "kokoro-fastapi-pcm@1.0.0");
+      expect(testButton().disabled).toBe(false);
+      await act(async () => testButton().click());
+      expect(previewCalls()).toHaveLength(1);
+      expect(previewCalls().pop()?.[1]).toMatchObject({ config: { provider_id: id } });
+      await saveSettings();
+      expect(writeRuntime).toHaveBeenCalledExactlyOnceWith({
+        tts: expect.objectContaining({ providerId: id, providerType: "template_wav" }),
+      });
+    });
+
+    it("leaves a malformed PCM descriptor inert", async () => {
+      const { write } = await openTemplates();
+      await importTemplate({ ...pcmTemplateExample, pcm: { sample_rate: 24000, channels: 3 } });
+      expect(container.textContent).toContain("settings.tts.templates.invalid");
+      expect(container.querySelector('[role="switch"][aria-label^="template:"]')).toBeNull();
+      expect(write).not.toHaveBeenCalled();
       expect(previewCalls()).toHaveLength(0);
     });
 

@@ -1,9 +1,10 @@
 //! A configured, local-only HTTP synthesizer. Templates describe data, never code or credentials.
 //!
 //! Before sending an utterance the application must select a local connection (or a role must bind
-//! its exact ID). A template alone cannot name a destination. V1 writes one bounded JSON POST and
-//! yields one complete PCM16 WAV, not one playback event per HTTP chunk. It does not run upstream
-//! Python, open reference files, probe models, or implement token streaming or full-duplex speech.
+//! its exact ID). A template alone cannot name a destination. One bounded JSON POST returns either
+//! a complete PCM16 WAV or explicitly declared interleaved PCM16LE frames. HTTP chunk boundaries
+//! are not audio framing. The transport never runs Python, opens reference files, probes models,
+//! or implements token streaming or full-duplex speech.
 use super::cache::MAX_CACHED_AUDIO_BYTES;
 use super::config::ProviderConfig;
 use super::interface::{
@@ -11,14 +12,21 @@ use super::interface::{
     TtsParams, TtsProvider, VoiceProfile,
 };
 use async_trait::async_trait;
-use reqwest::{Client, Url};
+use bytes::Bytes;
+use futures::StreamExt;
+use reqwest::{header, Client, Response, StatusCode, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::{collections::BTreeMap, io::Cursor, net::IpAddr, time::Duration};
+use std::{collections::BTreeMap, future::Future, io::Cursor, net::IpAddr, time::Duration};
 use tokio::sync::watch;
 
 const TEMPLATE_PREFIX: &str = "template:";
-const DRIVER: &str = "http-json-wav@1";
+const MAX_AUDIO_SECONDS: usize = 30;
+// File-oriented consumers wrap raw audio in the existing canonical 44-byte WAV header.
+const MAX_PCM_BYTES: usize = MAX_CACHED_AUDIO_BYTES - 44;
+const MAX_PCM_EVENT_BYTES: usize = 16_384;
+const WAV_LIMIT: &str = "TTS WAV exceeds the 1,000,000-byte playback limit";
+const PCM_LIMIT: &str = "TTS PCM exceeds the playback byte or duration limit";
 const MAX_TEXT: usize = 8192;
 const MAX_VALUE: usize = 2048;
 const MAX_TEMPLATE: usize = 16 * 1024;
@@ -75,6 +83,38 @@ enum Source {
     ReferenceLanguage,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+enum Driver {
+    #[serde(rename = "http-json-wav@1")]
+    Wav,
+    #[serde(rename = "http-json-pcm-s16le@1")]
+    Pcm,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct PcmFormat {
+    sample_rate: u32,
+    channels: u8,
+}
+
+impl PcmFormat {
+    fn frame_bytes(self) -> usize {
+        usize::from(self.channels) * 2
+    }
+
+    fn byte_limit(self) -> usize {
+        MAX_PCM_BYTES.min(self.sample_rate as usize * MAX_AUDIO_SECONDS * self.frame_bytes())
+    }
+
+    fn audio_format(self) -> AudioFormat {
+        AudioFormat::PcmS16Le {
+            sample_rate: self.sample_rate,
+            channels: self.channels,
+        }
+    }
+}
+
 /// The only fields a shareable template can supply. Connection and voice configuration stay local.
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -82,7 +122,9 @@ pub(crate) struct Template {
     schema_version: u32,
     id: String,
     revision: String,
-    driver: String,
+    driver: Driver,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pcm: Option<PcmFormat>,
     path: String,
     bindings: BTreeMap<String, Source>,
     #[serde(default)]
@@ -96,8 +138,19 @@ impl Template {
         }
         let template: Self = serde_json::from_value(value.clone())
             .map_err(|_| config_error("Invalid TTS template fields or bindings"))?;
-        if template.schema_version != 1 || template.driver != DRIVER {
-            return Err(config_error("Unsupported TTS template schema or driver"));
+        if template.schema_version != 1 {
+            return Err(config_error("Unsupported TTS template schema"));
+        }
+        match (template.driver, template.pcm) {
+            (Driver::Wav, None) if value.get("pcm").is_none() => {}
+            (Driver::Pcm, Some(format))
+                if (8_000..=192_000).contains(&format.sample_rate)
+                    && matches!(format.channels, 1 | 2) => {}
+            _ => {
+                return Err(config_error(
+                    "PCM templates require a fixed sample rate (8–192 kHz) and 1 or 2 channels; WAV templates must not declare PCM",
+                ));
+            }
         }
         if !safe_id(&template.id, b"-_.") || !safe_id(&template.revision, b"-_.") {
             return Err(config_error("Invalid TTS template id or revision"));
@@ -329,7 +382,7 @@ fn validate_wav(bytes: &[u8]) -> Result<(), TtsError> {
         || !matches!(spec.channels, 1 | 2)
         || !(8_000..=192_000).contains(&spec.sample_rate)
         || reader.duration() == 0
-        || reader.duration() > 30 * spec.sample_rate
+        || reader.duration() > MAX_AUDIO_SECONDS as u32 * spec.sample_rate
     {
         return Err(bad());
     }
@@ -369,6 +422,174 @@ pub(super) fn validate_connections(configs: &[ProviderConfig]) -> Result<(), Tts
     Ok(())
 }
 
+fn synthesis_error(message: &str) -> TtsError {
+    TtsError::SynthesisFailed(message.into())
+}
+
+fn failed(error: reqwest::Error) -> TtsError {
+    if error.is_timeout() {
+        TtsError::Timeout("Local TTS request timed out".into())
+    } else {
+        synthesis_error("Local TTS request could not be completed")
+    }
+}
+
+/// The same cancellable request/response read is used by complete WAV and raw PCM.
+async fn request_io<T>(
+    cancel: &mut Option<watch::Receiver<bool>>,
+    operation: impl Future<Output = Result<T, reqwest::Error>>,
+) -> Result<T, TtsError> {
+    if let Some(cancel) = cancel {
+        tokio::select! {
+            biased;
+            _ = cancel.wait_for(|flag| *flag) => Err(TtsError::Cancelled),
+            result = operation => result.map_err(failed),
+        }
+    } else {
+        operation.await.map_err(failed)
+    }
+}
+
+struct BoundedResponse {
+    response: Response,
+    cancel: Option<watch::Receiver<bool>>,
+    limit: usize,
+    limit_message: &'static str,
+    received: usize,
+}
+
+impl BoundedResponse {
+    fn cancelled(&self) -> bool {
+        self.cancel.as_ref().is_some_and(|cancel| *cancel.borrow())
+    }
+
+    async fn chunk(&mut self) -> Result<Option<Bytes>, TtsError> {
+        let chunk = request_io(&mut self.cancel, self.response.chunk()).await?;
+        if let Some(chunk) = &chunk {
+            if chunk.len() > self.limit - self.received {
+                return Err(synthesis_error(self.limit_message));
+            }
+            self.received += chunk.len();
+        }
+        Ok(chunk)
+    }
+}
+
+fn exact_header(
+    headers: &header::HeaderMap,
+    name: header::HeaderName,
+    expected: &[u8],
+    required: bool,
+) -> bool {
+    let mut values = headers.get_all(name).iter();
+    match values.next() {
+        Some(value) => value.as_bytes().eq_ignore_ascii_case(expected) && values.next().is_none(),
+        None => !required,
+    }
+}
+
+fn validate_pcm_headers(response: &Response, format: PcmFormat) -> Result<(), TtsError> {
+    // A raw stream has no internal length/header. Partial-range responses cannot be
+    // identified as a complete sentence by examining the body bytes alone.
+    if response.status() != StatusCode::OK || response.headers().contains_key(header::CONTENT_RANGE)
+    {
+        return Err(synthesis_error("Expected a full HTTP 200 PCM response"));
+    }
+    let headers = response.headers();
+    if !exact_header(headers, header::CONTENT_TYPE, b"audio/pcm", true) {
+        return Err(synthesis_error(
+            "Expected Content-Type: audio/pcm without parameters",
+        ));
+    }
+    if !exact_header(headers, header::CONTENT_ENCODING, b"identity", false) {
+        return Err(synthesis_error(
+            "Encoded PCM response bodies are not supported",
+        ));
+    }
+    // HTTP dechunking does not decode arbitrary preceding transfer codings.
+    // Do not feed such bytes to raw PCM playback, or accept ambiguous framing.
+    if !exact_header(headers, header::TRANSFER_ENCODING, b"chunked", false)
+        || (headers.contains_key(header::TRANSFER_ENCODING)
+            && headers.contains_key(header::CONTENT_LENGTH))
+    {
+        return Err(synthesis_error(
+            "Unsupported or conflicting PCM response framing",
+        ));
+    }
+    if response
+        .content_length()
+        .is_some_and(|bytes| bytes == 0 || bytes % format.frame_bytes() as u64 != 0)
+    {
+        return Err(synthesis_error("Expected non-empty, whole PCM frames"));
+    }
+    Ok(())
+}
+
+/// Keep one bounded network chunk plus at most one incomplete sample frame.
+/// Group tiny HTTP fragments (~20 ms nominal minimum, except at clean EOF) so a
+/// one-byte-fragmenting server cannot create hundreds of thousands of IPC events.
+struct PcmStream {
+    response: BoundedResponse,
+    format: PcmFormat,
+    pending: Bytes,
+    carry: Vec<u8>,
+    eof: bool,
+}
+
+impl PcmStream {
+    async fn next(mut self) -> Result<Option<(TtsAudioChunk, Self)>, TtsError> {
+        if self.response.cancelled() {
+            return Err(TtsError::Cancelled);
+        }
+        if self.eof {
+            return Ok(None);
+        }
+
+        let frame_bytes = self.format.frame_bytes();
+        let min_bytes = (self.format.sample_rate as usize / 50) * frame_bytes;
+        let mut data = std::mem::take(&mut self.carry);
+        loop {
+            if self.response.cancelled() {
+                return Err(TtsError::Cancelled);
+            }
+            if !self.pending.is_empty() {
+                let n = self.pending.len().min(MAX_PCM_EVENT_BYTES - data.len());
+                data.extend_from_slice(&self.pending.split_to(n));
+                if data.len() >= min_bytes {
+                    let aligned = data.len() - data.len() % frame_bytes;
+                    self.carry = data.split_off(aligned);
+                    break;
+                }
+            }
+
+            match self.response.chunk().await? {
+                Some(chunk) => self.pending = chunk,
+                None => {
+                    if self.response.received == 0 || !data.len().is_multiple_of(frame_bytes) {
+                        return Err(synthesis_error(
+                            "Empty PCM response or incomplete frame at EOF",
+                        ));
+                    }
+                    if data.is_empty() {
+                        return Ok(None);
+                    }
+                    self.eof = true;
+                    break;
+                }
+            }
+        }
+
+        Ok(Some((
+            TtsAudioChunk {
+                data,
+                format: Some(self.format.audio_format()),
+                response_id: None,
+            },
+            self,
+        )))
+    }
+}
+
 pub(super) struct TemplateWav {
     connection: Connection,
     client: Client,
@@ -377,13 +598,98 @@ pub(super) struct TemplateWav {
 impl TemplateWav {
     pub(super) fn new(config: &ProviderConfig) -> Result<Self, TtsError> {
         let connection = Connection::parse(config)?;
-        let client = Client::builder()
+        let builder = Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(30))
+            .timeout(Duration::from_secs(30));
+        // Do not let a future reqwest compression feature hide a content encoding
+        // or erase a Content-Length before strict raw-PCM header validation.
+        let builder = if connection.template.pcm.is_some() {
+            builder.no_gzip().no_brotli().no_deflate().no_zstd()
+        } else {
+            builder
+        };
+        let client = builder
             .build()
             .map_err(|_| config_error("Unable to create local TTS client"))?;
         Ok(Self { connection, client })
+    }
+
+    async fn stream(
+        &self,
+        text: &str,
+        params: TtsParams,
+        mut cancel: Option<watch::Receiver<bool>>,
+    ) -> Result<TtsAudioStream, TtsError> {
+        // Retain the original request-level biased cancellation, including when
+        // the cancellation sender is already gone, before validating the body.
+        if cancel
+            .as_ref()
+            .is_some_and(|rx| *rx.borrow() || rx.has_changed().is_err())
+        {
+            return Err(TtsError::Cancelled);
+        }
+        let body = self.connection.body(text, &params)?;
+        let pcm = self.connection.template.pcm;
+        let mut request = self
+            .client
+            .post(self.connection.endpoint.clone())
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(body);
+        if pcm.is_some() {
+            request = request
+                .header(header::ACCEPT, "audio/pcm")
+                .header(header::ACCEPT_ENCODING, "identity");
+        }
+        let response = request_io(&mut cancel, request.send()).await?;
+        if !response.status().is_success() {
+            return Err(TtsError::SynthesisFailed(format!(
+                "Local TTS returned HTTP {}",
+                response.status().as_u16()
+            )));
+        }
+        let (limit, limit_message) = pcm.map_or((MAX_CACHED_AUDIO_BYTES, WAV_LIMIT), |format| {
+            (format.byte_limit(), PCM_LIMIT)
+        });
+        if response.content_length().is_some_and(|n| n > limit as u64) {
+            return Err(synthesis_error(limit_message));
+        }
+        if let Some(format) = pcm {
+            validate_pcm_headers(&response, format)?;
+        }
+        let mut response = BoundedResponse {
+            response,
+            cancel,
+            limit,
+            limit_message,
+            received: 0,
+        };
+        if let Some(format) = pcm {
+            return Ok(Box::pin(futures::stream::try_unfold(
+                PcmStream {
+                    response,
+                    format,
+                    pending: Bytes::new(),
+                    carry: Vec::new(),
+                    eof: false,
+                },
+                PcmStream::next,
+            )));
+        }
+
+        // Preserve the existing WAV contract: publish one complete validated document.
+        let mut data = Vec::new();
+        while let Some(chunk) = response.chunk().await? {
+            data.extend_from_slice(&chunk);
+        }
+        validate_wav(&data)?;
+        Ok(Box::pin(futures::stream::once(async move {
+            Ok(TtsAudioChunk {
+                data,
+                format: Some(AudioFormat::Wav),
+                response_id: None,
+            })
+        })))
     }
 }
 
@@ -396,10 +702,18 @@ impl TtsProvider for TemplateWav {
         true
     }
     fn capabilities(&self) -> ProviderCapabilities {
-        ProviderCapabilities::default()
+        ProviderCapabilities {
+            supports_streaming: self.connection.template.pcm.is_some(),
+            ..ProviderCapabilities::default()
+        }
     }
     fn output_format(&self) -> Option<AudioFormat> {
-        Some(AudioFormat::Wav)
+        Some(
+            self.connection
+                .template
+                .pcm
+                .map_or(AudioFormat::Wav, PcmFormat::audio_format),
+        )
     }
     fn sentence_concurrency(&self) -> usize {
         1
@@ -455,66 +769,34 @@ impl TtsProvider for TemplateWav {
         true
     } // Configured locally; do not probe on listing or routing.
     async fn synthesize(&self, text: &str, params: TtsParams) -> Result<Vec<u8>, TtsError> {
-        let body = self.connection.body(text, &params)?;
-        let failed = |error: reqwest::Error| {
-            if error.is_timeout() {
-                TtsError::Timeout("Local TTS request timed out".into())
-            } else {
-                TtsError::SynthesisFailed("Local TTS request could not be completed".into())
-            }
-        };
-        let mut response = self
-            .client
-            .post(self.connection.endpoint.clone())
-            .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .body(body)
-            .send()
+        let mut stream = self.stream(text, params, None).await?;
+        // Move the first chunk (the complete document for WAV); collect only for
+        // byte-oriented consumers. TtsService wraps raw PCM into WAV for files.
+        let mut audio = stream
+            .next()
             .await
-            .map_err(failed)?;
-        if !response.status().is_success() {
-            return Err(TtsError::SynthesisFailed(format!(
-                "Local TTS returned HTTP {}",
-                response.status().as_u16()
-            )));
+            .transpose()?
+            .map_or_else(Vec::new, |chunk| chunk.data);
+        while let Some(chunk) = stream.next().await {
+            audio.extend_from_slice(&chunk?.data);
         }
-        let too_large = || {
-            TtsError::SynthesisFailed("TTS WAV exceeds the 1,000,000-byte playback limit".into())
-        };
-        if response
-            .content_length()
-            .is_some_and(|n| n > MAX_CACHED_AUDIO_BYTES as u64)
-        {
-            return Err(too_large());
-        }
-        let mut bytes = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(failed)? {
-            if chunk.len() > MAX_CACHED_AUDIO_BYTES - bytes.len() {
-                return Err(too_large());
-            }
-            bytes.extend_from_slice(&chunk);
-        }
-        validate_wav(&bytes)?;
-        Ok(bytes)
+        Ok(audio)
+    }
+    async fn synthesize_stream(
+        &self,
+        text: &str,
+        params: TtsParams,
+    ) -> Result<TtsAudioStream, TtsError> {
+        self.stream(text, params, None).await
     }
     async fn synthesize_stream_for_request(
         &self,
         text: &str,
         params: TtsParams,
         _id: &str,
-        mut cancel: watch::Receiver<bool>,
+        cancel: watch::Receiver<bool>,
     ) -> Result<TtsAudioStream, TtsError> {
-        let bytes = tokio::select! {
-            biased;
-            _ = cancel.wait_for(|flag| *flag) => return Err(TtsError::Cancelled),
-            result = self.synthesize(text, params) => result?,
-        };
-        Ok(Box::pin(futures::stream::once(async move {
-            Ok(TtsAudioChunk {
-                data: bytes,
-                format: Some(AudioFormat::Wav),
-                response_id: None,
-            })
-        })))
+        self.stream(text, params, Some(cancel)).await
     }
 }
 
