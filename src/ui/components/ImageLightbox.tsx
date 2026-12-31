@@ -1,6 +1,6 @@
 // pattern: Imperative Shell
-import { useState, useEffect, useCallback } from "react";
-import { motion, AnimatePresence } from "framer-motion";
+import { useState, useLayoutEffect, useRef } from "react";
+import { createPortal } from "react-dom";
 import { X, ZoomIn, ZoomOut, RotateCw, RotateCcw } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
@@ -11,140 +11,164 @@ export interface ImageLightboxProps {
 
 export function ImageLightbox({ imageUrl, onClose }: ImageLightboxProps) {
     const { t } = useTranslation();
+    const dialog = useRef<HTMLDialogElement>(null);
+    const closeButton = useRef<HTMLButtonElement>(null);
+    const viewport = useRef<HTMLDivElement>(null);
     const [scale, setScale] = useState(1);
     const [rotation, setRotation] = useState(0);
+    const [naturalSize, setNaturalSize] = useState({ width: 0, height: 0 });
+    const [viewportSize, setViewportSize] = useState({ width: 0, height: 0 });
+    const drag = useRef<{ pointer: number; x: number; y: number; left: number; top: number } | null>(null);
 
-    const handleReset = useCallback(() => {
+    const reset = () => {
         setScale(1);
         setRotation(0);
-    }, []);
+    };
 
-    // 每次打开新图时重置缩放和旋转
-    useEffect(() => {
-        if (imageUrl) {
-            handleReset();
-        }
-    }, [imageUrl, handleReset]);
-
-    // 键盘 Esc 关闭
-    useEffect(() => {
+    useLayoutEffect(() => {
         if (!imageUrl) return;
-        const handleKeyDown = (e: KeyboardEvent) => {
-            if (e.key === "Escape") {
-                onClose();
-            }
+        reset();
+        setNaturalSize({ width: 0, height: 0 });
+        drag.current = null;
+        const modal = dialog.current!;
+        const area = viewport.current!;
+        const trigger = document.activeElement;
+        if (typeof modal.showModal === "function") modal.showModal();
+        else modal.setAttribute("open", "");
+        closeButton.current?.focus({ preventScroll: true });
+        const measure = () => setViewportSize({ width: area.clientWidth, height: area.clientHeight });
+        measure();
+        const observer = typeof ResizeObserver === "function" ? new ResizeObserver(measure) : null;
+        observer?.observe(area);
+        const zoomWheel = (event: WheelEvent) => {
+            if (!event.deltaY) return;
+            event.preventDefault();
+            setScale(prev => Math.max(0.5, Math.min(3.5, prev + (event.deltaY < 0 ? 0.15 : -0.15))));
         };
-        window.addEventListener("keydown", handleKeyDown);
-        return () => window.removeEventListener("keydown", handleKeyDown);
-    }, [imageUrl, onClose]);
+        area.addEventListener("wheel", zoomWheel, { passive: false });
+        window.addEventListener("resize", measure);
+        return () => {
+            area.removeEventListener("wheel", zoomWheel);
+            observer?.disconnect();
+            window.removeEventListener("resize", measure);
+            if (modal.open) {
+                if (typeof modal.close === "function") modal.close();
+                else modal.removeAttribute("open");
+            }
+            if (trigger instanceof HTMLElement && trigger.isConnected) trigger.focus({ preventScroll: true });
+        };
+    }, [imageUrl]);
 
-    // 鼠标滚轮缩放
-    const handleWheel = (e: React.WheelEvent) => {
-        e.stopPropagation();
-        if (e.deltaY < 0) {
-            setScale(prev => Math.min(prev + 0.15, 3.5));
-        } else {
-            setScale(prev => Math.max(prev - 0.15, 0.5));
+    // Size the layout box in the rotated coordinate space, not just its
+    // painted transform. Scrollbars then reach every edge at any zoom.
+    const swapped = rotation % 180 !== 0;
+    const orientedWidth = swapped ? naturalSize.height : naturalSize.width;
+    const orientedHeight = swapped ? naturalSize.width : naturalSize.height;
+    const fit = orientedWidth && orientedHeight
+        ? Math.min(1, viewportSize.width / orientedWidth, viewportSize.height / orientedHeight)
+        : 0;
+    const width = Math.floor(naturalSize.width * fit * scale);
+    const height = Math.floor(naturalSize.height * fit * scale);
+    const frameWidth = swapped ? height : width;
+    const frameHeight = swapped ? width : height;
+    const canPan = frameWidth > viewportSize.width || frameHeight > viewportSize.height;
+
+    useLayoutEffect(() => {
+        if (viewport.current) {
+            const area = viewport.current;
+            area.scrollLeft = Math.max(0, (area.scrollWidth - area.clientWidth) / 2);
+            area.scrollTop = Math.max(0, (area.scrollHeight - area.clientHeight) / 2);
         }
-    };
-
-    const handleZoomIn = (e: React.MouseEvent) => {
-        e.stopPropagation();
-        setScale(prev => Math.min(prev + 0.25, 3.5));
-    };
-
-    const handleZoomOut = (e: React.MouseEvent) => {
-        e.stopPropagation();
-        setScale(prev => Math.max(prev - 0.25, 0.5));
-    };
-
-    const handleRotate = (e: React.MouseEvent) => {
-        e.stopPropagation();
-        setRotation(prev => (prev + 90) % 360);
-    };
+    }, [frameWidth, frameHeight]);
 
     if (!imageUrl) return null;
 
-    return (
-        <AnimatePresence>
-            <motion.div
-                key="image-lightbox-backdrop"
-                data-testid="image-lightbox-backdrop"
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1 }}
-                exit={{ opacity: 0 }}
-                onClick={onClose}
-                onWheel={handleWheel}
-                className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4 select-none"
-            >
-                {/* 顶部悬浮工具条 */}
-                <div
-                    onClick={e => e.stopPropagation()}
-                    className="absolute top-4 right-4 flex items-center gap-2 bg-slate-900/80 border border-white/10 rounded-full px-3 py-1.5 shadow-2xl backdrop-blur-md text-white/80 z-10"
-                >
-                    <button
-                        type="button"
-                        onClick={handleZoomIn}
-                        className="p-1 hover:text-white hover:bg-white/10 rounded-full transition-colors"
-                        title={t("chat.image.zoom_in", "放大")}
-                    >
-                        <ZoomIn size={16} />
-                    </button>
-                    <button
-                        type="button"
-                        onClick={handleZoomOut}
-                        className="p-1 hover:text-white hover:bg-white/10 rounded-full transition-colors"
-                        title={t("chat.image.zoom_out", "缩小")}
-                    >
-                        <ZoomOut size={16} />
-                    </button>
-                    <button
-                        type="button"
-                        onClick={handleRotate}
-                        className="p-1 hover:text-white hover:bg-white/10 rounded-full transition-colors"
-                        title={t("chat.image.rotate", "旋转")}
-                    >
-                        <RotateCw size={16} />
-                    </button>
-                    <button
-                        type="button"
-                        onClick={handleReset}
-                        className="p-1 hover:text-white hover:bg-white/10 rounded-full transition-colors"
-                        title={t("chat.image.reset", "重置")}
-                    >
-                        <RotateCcw size={16} />
-                    </button>
-                    <div className="w-px h-4 bg-white/20 my-auto" />
-                    <button
-                        type="button"
-                        onClick={onClose}
-                        className="p-1 hover:text-red-400 hover:bg-white/10 rounded-full transition-colors"
-                        title={t("chat.actions.cancel", "关闭")}
-                    >
-                        <X size={16} />
-                    </button>
+    return createPortal(
+        <dialog
+            ref={dialog}
+            data-testid="image-lightbox-backdrop"
+            aria-label={t("chat.image.preview")}
+            className="fixed inset-0 m-0 w-[100vw] h-[100dvh] max-w-none max-h-none overflow-hidden border-0 bg-black/90 p-4 text-white select-none"
+            onClick={e => { if (e.target === e.currentTarget) onClose(); }}
+            onCancel={e => { e.preventDefault(); onClose(); }}
+            onKeyDown={e => {
+                if (e.key !== "Escape" || e.nativeEvent.isComposing) return;
+                e.preventDefault();
+                e.stopPropagation();
+                if (!e.repeat) onClose();
+            }}
+        >
+            <div className="flex h-full min-h-0 flex-col gap-2">
+                <div className="flex shrink-0 items-center justify-end">
+                    <div className="flex items-center gap-2 rounded-full border border-white/10 bg-slate-900/80 px-3 py-1.5 text-white/80">
+                        <button type="button" onClick={() => setScale(prev => Math.min(prev + 0.25, 3.5))}
+                            className="rounded-full p-1 hover:bg-white/10 hover:text-white"
+                            title={t("chat.image.zoom_in", "放大")}>
+                            <ZoomIn size={16} />
+                        </button>
+                        <button type="button" onClick={() => setScale(prev => Math.max(prev - 0.25, 0.5))}
+                            className="rounded-full p-1 hover:bg-white/10 hover:text-white"
+                            title={t("chat.image.zoom_out", "缩小")}>
+                            <ZoomOut size={16} />
+                        </button>
+                        <button type="button" onClick={() => setRotation(prev => (prev + 90) % 360)}
+                            className="rounded-full p-1 hover:bg-white/10 hover:text-white"
+                            title={t("chat.image.rotate", "旋转")}>
+                            <RotateCw size={16} />
+                        </button>
+                        <button type="button" onClick={reset}
+                            className="rounded-full p-1 hover:bg-white/10 hover:text-white"
+                            title={t("chat.image.reset", "重置")}>
+                            <RotateCcw size={16} />
+                        </button>
+                        <span className="my-auto h-4 w-px bg-white/20" />
+                        <button type="button" ref={closeButton} onClick={onClose}
+                            className="rounded-full p-1 hover:bg-white/10 hover:text-red-400"
+                            title={t("chat.actions.cancel", "关闭")}>
+                            <X size={16} />
+                        </button>
+                    </div>
                 </div>
-
-                {/* 图片视口 */}
-                <motion.div
-                    initial={{ scale: 0.9, opacity: 0 }}
-                    animate={{ scale: 1, opacity: 1 }}
-                    exit={{ scale: 0.9, opacity: 0 }}
-                    onClick={e => e.stopPropagation()}
-                    className="max-w-[90vw] max-h-[90vh] flex items-center justify-center overflow-hidden"
+                <div
+                    ref={viewport}
+                    data-testid="image-lightbox-viewport"
+                    tabIndex={0}
+                    aria-label={t("chat.image.preview")}
+                    className="min-h-0 flex-1 overflow-auto"
                 >
-                    <img
-                        src={imageUrl}
-                        alt="preview"
-                        style={{
-                            transform: `scale(${scale}) rotate(${rotation}deg)`,
-                            transition: "transform 0.15s cubic-bezier(0.4, 0, 0.2, 1)",
-                        }}
-                        className="max-w-[90vw] max-h-[90vh] object-contain rounded-lg shadow-2xl pointer-events-auto cursor-grab active:cursor-grabbing"
-                        data-testid="image-lightbox-img"
-                    />
-                </motion.div>
-            </motion.div>
-        </AnimatePresence>
+                    <div className="grid h-max min-h-full w-max min-w-full place-items-center"
+                        onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
+                        <div data-testid="image-lightbox-frame" style={{ width: frameWidth, height: frameHeight }}
+                            className="relative">
+                            <img
+                                key={imageUrl}
+                                src={imageUrl}
+                                alt={t("chat.image.preview")}
+                                draggable={false}
+                                onLoad={e => setNaturalSize({ width: e.currentTarget.naturalWidth, height: e.currentTarget.naturalHeight })}
+                                style={{ width, height, transform: `translate(-50%, -50%) rotate(${rotation}deg)` }}
+                                className={`absolute left-1/2 top-1/2 max-w-none object-contain ${canPan ? "cursor-grab active:cursor-grabbing" : ""}`}
+                                data-testid="image-lightbox-img"
+                                onPointerDown={e => {
+                                    const area = viewport.current;
+                                    if (!area || !canPan || e.button !== 0) return;
+                                    drag.current = { pointer: e.pointerId, x: e.clientX, y: e.clientY, left: area.scrollLeft, top: area.scrollTop };
+                                    e.currentTarget.setPointerCapture(e.pointerId);
+                                }}
+                                onPointerMove={e => {
+                                    const area = viewport.current;
+                                    const start = drag.current;
+                                    if (!area || start?.pointer !== e.pointerId) return;
+                                    area.scrollLeft = start.left + start.x - e.clientX;
+                                    area.scrollTop = start.top + start.y - e.clientY;
+                                }}
+                                onLostPointerCapture={() => { drag.current = null; }}
+                            />
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </dialog>,
+        document.body
     );
 }

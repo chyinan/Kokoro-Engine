@@ -282,6 +282,7 @@ fn registered_events() -> tauri_specta::Events {
         SenseVoiceLocalDownloadProgress,
         crate::llm::ollama::OllamaPullProgress,
         SttMicAutoStop,
+        SttMicDeviceLost,
         SttWakeWordDetected,
         SttWakeWordError,
         TelegramChatSync,

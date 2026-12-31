@@ -945,7 +945,7 @@ export async function listMemories(characterId: string, limit = 50, offset = 0):
     return withKokoroError(commands.listMemories({ character_id: characterId, limit, offset }));
 }
 
-export async function updateMemory(characterId: string, id: number, content: string, importance: number): Promise<void> {
+export async function updateMemory(characterId: string, id: number, content: string, importance: number | null): Promise<void> {
     await withKokoroError(commands.updateMemory({ character_id: characterId, id, content, importance }));
     window.dispatchEvent(new Event("kokoro:calendar-changed"));
 }
@@ -1460,6 +1460,7 @@ export type InstalledContentPackage = {
     readonly content_type: "character" | "mod";
     readonly id: string;
     readonly version: string;
+    readonly name?: string;
 };
 
 export async function listInstalledContent(): Promise<Array<InstalledContentPackage>> {
@@ -1469,6 +1470,7 @@ export async function listInstalledContent(): Promise<Array<InstalledContentPack
             content_type: "character" as const,
             id: character.id,
             version: character.version,
+            name: character.name,
         })),
         ...mods.map((mod) => ({
             content_type: "mod" as const,

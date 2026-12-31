@@ -294,6 +294,7 @@ impl AIOrchestrator {
     ) -> Result<PromptSnapshot> {
         let mut snapshot = PromptSnapshot {
             skip_memory: false,
+            history_through_message_id: None,
             idle_check_in: false,
             cue_map,
             system_prompt: self.system_prompt.lock().await.clone(),
@@ -481,6 +482,7 @@ impl AIOrchestrator {
                 character_id,
                 target_conversation_id,
                 memory_enabled,
+                snapshot.history_through_message_id,
                 desktop_context && snapshot.idle_check_in,
                 desktop_context
                     && history
@@ -550,12 +552,14 @@ impl AIOrchestrator {
         Ok((final_messages, warnings))
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn dynamic_context(
         &self,
         query: &str,
         character_id: &str,
         conversation_id: Option<&str>,
         memory_enabled: bool,
+        history_through_message_id: Option<i64>,
         idle_check_in: bool,
         continue_dialogue: bool,
     ) -> (Option<Message>, Vec<String>) {
@@ -624,7 +628,7 @@ impl AIOrchestrator {
             conversation_id.filter(|_| memory_enabled && conversation_state.is_some())
         {
             self.memory_manager
-                .get_latest_conversation_summary(id)
+                .get_latest_conversation_summary_through(id, history_through_message_id)
                 .await
                 .ok()
                 .flatten()

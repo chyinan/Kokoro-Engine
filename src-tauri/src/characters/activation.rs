@@ -882,6 +882,27 @@ pub(crate) fn resolve_tts(
                     .is_none_or(|kind| kind == provider.provider_type)
         })
     });
+    // A template describes a protocol, not a destination. Never substitute a
+    // different connection (even another instance of the same template), a
+    // preset or browser speech for an absent/disabled/mismatched binding.
+    if matching_id.is_none()
+        && (requested.provider_type.as_deref() == Some("template_wav")
+            || requested.provider_id.as_deref().is_some_and(|id| {
+                crate::tts::template_wav::is_template_id(id)
+                    && config
+                        .providers
+                        .iter()
+                        .find(|p| p.id == id)
+                        .is_none_or(|p| p.provider_type == "template_wav")
+            }))
+    {
+        return ResolvedTts {
+            voice: requested.voice,
+            speed: requested.speed,
+            pitch: requested.pitch,
+            ..Default::default()
+        };
+    }
     let matching_type_default = requested.provider_type.as_deref().and_then(|kind| {
         let default_id = config.default_provider.as_deref()?;
         config
@@ -1156,7 +1177,10 @@ fn resolve_owned_package_directory(
     let installed = CharacterTemplateManifest::from_json(&installed_raw).map_err(|error| {
         KokoroError::Validation(format!("installed character manifest is invalid: {error}"))
     })?;
-    if &installed != expected_manifest {
+    if &installed != expected_manifest
+        && &installed.localized_for_language(expected_manifest.locale.as_deref())
+            != expected_manifest
+    {
         return Err(KokoroError::Validation(
             "installed character package does not match the instance template snapshot".to_string(),
         ));

@@ -498,3 +498,38 @@ describe("legacy Telegram settings result", () => {
     expect(byText("button", "settings.backup.reload_now")).toHaveLength(importDatabase ? 1 : 0);
   });
 });
+
+describe("settings restore native exit", () => {
+  it("warns before confirmation and does not schedule a WebView reload after settings install", async () => {
+    vi.mocked(previewImport).mockResolvedValueOnce({
+      ...previewWithCharacters,
+      has_database: false,
+      has_configs: true,
+      config_files: ["llm_config.json"],
+      characters: [],
+    });
+    vi.mocked(importData).mockResolvedValueOnce({
+      imported_memories: 0,
+      imported_conversations: 0,
+      imported_configs: 1,
+      imported_characters: 0,
+      merged_characters: 0,
+      ignored_characters: 0,
+      skipped_memories: 0,
+      characters_json: null,
+      debug_log: [],
+    });
+    await renderBackupTab();
+    expect(container.textContent).toContain("settings.backup.restore_exit_hint");
+    expect(importData).not.toHaveBeenCalled();
+    const timer = vi.spyOn(globalThis, "setTimeout");
+    try {
+      await act(async () => click(byText("button", "settings.backup.confirm_import")[0]));
+      expect(importData).toHaveBeenCalledTimes(1);
+      expect(container.querySelector('[role="status"]')?.textContent).toContain("settings.backup.restore_exit_completed");
+      expect(timer.mock.calls.some(args => args[1] === 1500)).toBe(false);
+    } finally {
+      timer.mockRestore();
+    }
+  });
+});

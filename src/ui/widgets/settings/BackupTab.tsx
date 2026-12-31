@@ -311,11 +311,16 @@ export function BackupTab({
             }) + `\n${t('settings.backup.restored_characters', { count: result.imported_characters })}`;
 
             setImportDone({
-                message: notes.length > 0 ? `${summary}\n\n${notes.join('\n')}` : summary,
-                reloadRequired: Boolean(legacyTelegramSkip && (importDb || result.imported_configs > 0)),
+                message: [summary, ...notes, ...(result.imported_configs > 0
+                    ? [t('settings.backup.restore_exit_completed')] : [])].join('\n'),
+                reloadRequired: Boolean(legacyTelegramSkip && importDb && result.imported_configs === 0),
             });
             setSelection(null);
-            if (!legacyTelegramSkip) setTimeout(() => window.location.reload(), 1500);
+            // The native import owner closes the process after settings are
+            // actually installed. A WebView reload must not race that exit.
+            if (!legacyTelegramSkip && result.imported_configs === 0) {
+                setTimeout(() => window.location.reload(), 1500);
+            }
         } catch (e: any) {
             const msg = typeof e === 'string' ? e : (e?.message ?? JSON.stringify(e));
             setImportError(msg);
@@ -531,10 +536,11 @@ export function BackupTab({
 
                         <div className="backup-action-bar">
                             <p id={id + '-restore-hint'} className="settings-description">
-                                {t(!importDb && !importConfigs ? 'settings.backup.restore_select_content' : 'settings.backup.restore_confirm_hint')}
+                                {t(!importDb && !importConfigs ? 'settings.backup.restore_select_content'
+                                    : importConfigs ? 'settings.backup.restore_exit_hint' : 'settings.backup.restore_confirm_hint')}
                             </p>
                             <button type="button" className={'backup-action' + (conflictStrategy === 'overwrite' ? ' backup-action--caution' : '')}
-                                onClick={handleImport} disabled={importing || (!importDb && !importConfigs)}
+                                onClick={() => void runSettingsWrite(handleImport)} disabled={settingsWritePending || importing || (!importDb && !importConfigs)}
                                 aria-describedby={id + '-restore-hint'}>
                                 {importing ? <Loader2 size={16} className="animate-spin" aria-hidden="true" /> : <Upload size={16} aria-hidden="true" />}
                                 {importing ? t('settings.backup.importing') : t('settings.backup.confirm_import')}

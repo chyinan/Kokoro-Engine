@@ -139,6 +139,8 @@ pub fn load_config(path: &Path) -> TtsSystemConfig {
 
 /// Save TTS config to a JSON file.
 pub fn save_config(path: &Path, config: &TtsSystemConfig) -> Result<(), KokoroError> {
+    super::template_wav::validate_connections(&config.providers)
+        .map_err(|e| KokoroError::Tts(e.to_string()))?;
     crate::config::save_json_config(path, config, "TTS")
 }
 

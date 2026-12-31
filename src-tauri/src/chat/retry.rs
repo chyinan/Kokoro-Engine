@@ -1,12 +1,11 @@
 use crate::ai::context::{sync_history_window, truncate_message_content, AIOrchestrator, Message};
-use crate::chat::application::TURN_CANCELLED_BY_USER_MESSAGE;
+use crate::chat::persistence::HistoryReplacement;
 use crate::chat::runtime::ChatRuntimeState;
 use crate::chat::tags::is_visible_message_raw;
 use crate::error::KokoroError;
 use serde_json::Value;
 use sqlx::SqliteConnection;
 use std::collections::VecDeque;
-use tokio::sync::watch;
 
 #[derive(Clone, serde::Deserialize, serde::Serialize, specta::Type)]
 pub struct FailureRetry {
@@ -34,6 +33,8 @@ pub(crate) struct RegenerationPlan {
     history: VecDeque<Message>,
     max_message_chars: usize,
     revision: i64,
+    attachment_count: Option<u64>,
+    legacy_image_placeholder: bool,
 }
 
 pub(crate) async fn conversation_message_revision(
@@ -50,7 +51,26 @@ fn changed_history() -> KokoroError {
     KokoroError::Validation("Conversation history changed before retry".into())
 }
 
+fn unavailable_prompt() -> KokoroError {
+    KokoroError::Validation(
+        "The original prompt for this reply is unavailable or belongs to another turn. Send a new message instead.".into(),
+    )
+}
+
+fn unavailable_attachments() -> KokoroError {
+    KokoroError::Validation(
+        "The original image attachments are no longer available. Attach the images and send your message again.".into(),
+    )
+}
+
 type HistoryRow = (i64, String, String, Option<String>);
+
+fn row_metadata(row: &HistoryRow) -> Value {
+    row.3
+        .as_deref()
+        .and_then(|raw| serde_json::from_str(raw).ok())
+        .unwrap_or_default()
+}
 
 impl RegenerationPlan {
     /// Prepare the prompt against the prefix while leaving the saved reply in place.
@@ -100,11 +120,23 @@ impl RegenerationPlan {
                     Self::failure_boundary(&rows, runtime, retry, character_id, conversation_id)?
                 }
                 Regeneration::Reply(reply) => {
-                    if !visible
+                    let selected = visible
                         .find(|(id, _, _, _)| *id == reply.assistant_message_id)
-                        .is_some_and(|(_, role, _, _)| role == "assistant")
-                    {
-                        return Err(changed_history());
+                        .filter(|(_, role, _, _)| role == "assistant")
+                        .ok_or_else(changed_history)?;
+                    let metadata = row_metadata(selected);
+                    let owner = if metadata["type"].as_str() == Some("assistant_reply") {
+                        Some(metadata["user_message_id"].as_i64())
+                    } else {
+                        runtime.reply_prompt(
+                            character_id,
+                            conversation_id,
+                            reply.assistant_message_id,
+                            metadata["turn_id"].as_str(),
+                        )
+                    };
+                    if owner == Some(None) {
+                        return Err(unavailable_prompt());
                     }
                     // Match the visible cutoff used by history deletion. Technical
                     // rows between the cutoff and the answer belong to the removed suffix.
@@ -113,6 +145,11 @@ impl RegenerationPlan {
                         .chain(visible)
                         .find(|(_, role, _, _)| role == "user")
                         .ok_or_else(changed_history)?;
+                    // The legacy suffix algorithm assumes the nearest visible
+                    // user is the owner. Never reuse an unrelated prompt.
+                    if owner.is_some_and(|id| id != Some(prompt.0)) {
+                        return Err(unavailable_prompt());
+                    }
                     (prompt.0, keep.0)
                 }
             };
@@ -125,6 +162,24 @@ impl RegenerationPlan {
             (user, keep)
         };
 
+        let prompt_row = rows
+            .iter()
+            .find(|row| row.0 == user_message_id)
+            .ok_or_else(changed_history)?;
+        let prompt_metadata = row_metadata(prompt_row);
+        let attachment_count = match prompt_metadata.get("attachment_count") {
+            Some(count) => Some(count.as_u64().ok_or_else(unavailable_attachments)?),
+            None => prompt_metadata["client_request_id"]
+                .as_str()
+                .and_then(|request| {
+                    runtime
+                        .saved_prompt_attachment_count(character_id, conversation_id, user_message_id, request)
+                        .map(|count| count as u64)
+                }),
+        };
+
+        let legacy_image_placeholder =
+            prompt_metadata.get("attachment_count").is_none() && prompt_row.2 == "(image attached)";
         let mut history = VecDeque::new();
         let max_chars = *state.max_message_chars.lock().await;
         sync_history_window(
@@ -140,7 +195,18 @@ impl RegenerationPlan {
             history,
             max_message_chars: max_chars,
             revision,
+            attachment_count,
+            legacy_image_placeholder,
         })
+    }
+
+    pub(crate) fn validate_attachments(&self, supplied: usize) -> Result<(), KokoroError> {
+        if self.attachment_count.is_some_and(|count| count != supplied as u64)
+            || (self.legacy_image_placeholder && supplied == 0)
+        {
+            return Err(unavailable_attachments());
+        }
+        Ok(())
     }
 
     fn failure_boundary(
@@ -203,50 +269,70 @@ impl RegenerationPlan {
         history
     }
 
-    /// The caller holds the chat execution guard from admission through streaming.
-    pub(crate) async fn commit(
-        self,
-        state: &AIOrchestrator,
-        conversation_id: &str,
-        _generation: u64,
-        cancellation: Option<&watch::Receiver<bool>>,
-    ) -> Result<(), KokoroError> {
-        let _selection = state.selection.conversation_switch_lock.lock().await;
-        let selected = state
-            .selection
-            .current_conversation_id
-            .lock()
-            .await
-            .as_deref()
-            == Some(conversation_id);
-        let mut history = state.selection.history.lock().await;
-        let mut boundary = state.selection.memory_history_boundary.lock().await;
-        // Reserve the writer before the version read so a simultaneous write
-        // elsewhere can't invalidate a deferred read-to-write transaction.
-        let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await?;
-        if conversation_message_revision(&mut tx, conversation_id).await? != Some(self.revision) {
-            return Err(changed_history());
+    /// The prefix is only a prompt snapshot. Deleting the live suffix is
+    /// deferred to the atomic replacement save.
+    pub(crate) fn replacement(&self) -> HistoryReplacement {
+        HistoryReplacement {
+            expected_revision: self.revision,
+            keep_through_message_id: self.keep_through_message_id,
         }
-        sqlx::query("DELETE FROM conversation_messages WHERE conversation_id = ? AND id > ?")
-            .bind(conversation_id)
-            .bind(self.keep_through_message_id)
-            .execute(&mut *tx)
-            .await?;
-        if cancellation.is_some_and(|signal| *signal.borrow()) {
-            return Err(KokoroError::Chat(TURN_CANCELLED_BY_USER_MESSAGE.into()));
-        }
-        tx.commit().await?;
-        if selected {
-            *boundary = self.history.len();
-            *history = self.history;
-        }
-        Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn regeneration_requires_saved_prompt_provenance_and_attachments() {
+        let state = AIOrchestrator::new("sqlite::memory:").await.unwrap();
+        let runtime = ChatRuntimeState::default();
+        sqlx::query("INSERT INTO conversations (id, character_id, created_at, updated_at) VALUES ('target', 'default', 'now', 'now')")
+            .execute(&state.db).await.unwrap();
+        sqlx::query(r#"INSERT INTO conversation_messages (id, conversation_id, role, content, metadata, created_at)
+            VALUES (1, 'target', 'user', 'question', '{"attachment_count":2}', 'now'),
+                   (2, 'target', 'assistant', 'answer', '{"type":"assistant_reply","user_message_id":1}', 'now'),
+                   (3, 'target', 'assistant', 'proactive', '{"type":"assistant_reply","user_message_id":null}', 'now'),
+                   (4, 'target', 'system', 'failure', '{"type":"failure_event","user_message_id":1,"event":{"character_id":"default","conversation_id":"target","turn_id":"failed"}}', 'now')"#)
+            .execute(&state.db).await.unwrap();
+
+        let request = ReplyRegeneration {
+            assistant_message_id: 2,
+            expected_tail_message_id: 4,
+            expected_history_revision: 4,
+        };
+        let plan = RegenerationPlan::prepare(&state, &runtime, Regeneration::Reply(&request),
+            "default", "target", "question").await.unwrap();
+        assert!(plan.validate_attachments(0).is_err());
+        assert!(plan.validate_attachments(1).is_err());
+        assert!(plan.validate_attachments(2).is_ok());
+        let failure = FailureRetry {
+            diagnostic_message_id: 4,
+            expected_tail_message_id: 4,
+            expected_history_revision: Some(4),
+        };
+        let retry = RegenerationPlan::prepare(&state, &runtime, Regeneration::Failure(&failure),
+            "default", "target", "question").await.unwrap();
+        assert!(retry.validate_attachments(0).is_err());
+        assert!(retry.validate_attachments(2).is_ok());
+
+        let hidden = ReplyRegeneration { assistant_message_id: 3, ..request };
+        assert!(matches!(RegenerationPlan::prepare(&state, &runtime, Regeneration::Reply(&hidden),
+            "default", "target", "question").await, Err(KokoroError::Validation(_))));
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM conversation_messages WHERE conversation_id = 'target'")
+            .fetch_one(&state.db).await.unwrap();
+        assert_eq!(count, 4, "validation cannot discard any part of saved history");
+
+        // A literal legacy placeholder is ambiguous. Preserve ordinary old
+        // text, but do not silently replay the placeholder without an image.
+        sqlx::query("UPDATE conversation_messages SET metadata = NULL, content = '(image attached)' WHERE id = 1")
+            .execute(&state.db).await.unwrap();
+        let legacy = ReplyRegeneration { assistant_message_id: 2, expected_tail_message_id: 4, expected_history_revision: 5 };
+        let plan = RegenerationPlan::prepare(&state, &runtime, Regeneration::Reply(&legacy),
+            "default", "target", "(image attached)").await.unwrap();
+        assert!(plan.validate_attachments(0).is_err());
+        assert!(plan.validate_attachments(1).is_ok());
+    }
 
     #[tokio::test]
     async fn reply_regeneration_bounds_the_replayed_saved_prompt() {
@@ -332,7 +418,7 @@ mod tests {
         .await
         .unwrap();
         *state.selection.current_conversation_id.lock().await = Some("target".into());
-        let generation = state.bump_conversation_generation();
+        state.bump_conversation_generation();
         sqlx::query(
             r#"INSERT INTO conversation_messages (id, conversation_id, role, content, metadata, created_at)
                VALUES (1, 'target', 'user', 'question', NULL, 'now'),
@@ -365,8 +451,25 @@ mod tests {
             .execute(&state.db)
             .await
             .unwrap();
+        let target = crate::chat::persistence::ConversationTarget {
+            require_character: false,
+            character_id: "default".into(),
+            conversation_id: "target".into(),
+            create: false,
+        };
+        let replacement = [crate::chat::persistence::MessageWrite::new(
+            "assistant",
+            "new answer",
+            None,
+        )];
+        let save = async |replacement_guard| {
+            let _selection = state.selection.conversation_switch_lock.lock().await;
+            state
+                .save_messages_replacing_locked(&target, &replacement, replacement_guard, None)
+                .await
+        };
         assert!(matches!(
-            stale.commit(&state, "target", generation, None).await,
+            save(stale.replacement()).await,
             Err(KokoroError::Validation(_))
         ));
         assert!(matches!(
@@ -407,9 +510,8 @@ mod tests {
                 (external_id, "external request".into())
             ]
         );
-        plan.commit(&state, "target", generation, None)
-            .await
-            .unwrap();
+        let saved = save(plan.replacement()).await.unwrap();
+        let saved_id = saved[0].id;
         let after: Vec<(i64, String)> =
             sqlx::query_as("SELECT id, content FROM conversation_messages ORDER BY id")
                 .fetch_all(&state.db)
@@ -419,7 +521,8 @@ mod tests {
             after,
             vec![
                 (1, "question".into()),
-                (external_id, "external request".into())
+                (external_id, "external request".into()),
+                (saved_id, "new answer".into())
             ]
         );
     }

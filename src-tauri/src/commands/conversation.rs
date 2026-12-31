@@ -525,6 +525,14 @@ pub async fn edit_conversation_message_inner(
     // Only the proposed replacement is new input, including assistant edits.
     crate::moderation::check_text(&request.new_content)?;
 
+    let previous: String = sqlx::query_scalar(
+        "SELECT content FROM conversation_messages WHERE id = ? AND conversation_id = ?",
+    )
+    .bind(target_id)
+    .bind(&authoritative_conversation_id)
+    .fetch_one(&mut *transaction)
+    .await
+    .map_err(|e| KokoroError::Database(e.to_string()))?;
     let message_update = sqlx::query(
         "UPDATE conversation_messages SET content = ? WHERE id = ? AND conversation_id = ?",
     )
@@ -540,6 +548,16 @@ pub async fn edit_conversation_message_inner(
             "Message with id {} not found in conversation {}",
             target_id, authoritative_conversation_id
         )));
+    }
+
+    if previous != request.new_content {
+        crate::chat::persistence::invalidate_conversation_summaries_from(
+            &mut transaction,
+            &authoritative_conversation_id,
+            target_id,
+        )
+        .await
+        .map_err(|e| KokoroError::Database(e.to_string()))?;
     }
 
     let now = chrono::Utc::now().to_rfc3339();
@@ -672,6 +690,8 @@ mod tests {
         .await
         .unwrap();
 
+        sqlx::query("CREATE TABLE conversation_summaries (conversation_id TEXT NOT NULL, end_message_id INTEGER NOT NULL)")
+            .execute(&pool).await.unwrap();
         pool
     }
 

@@ -107,6 +107,34 @@ fn safe_join(base_dir: &Path, file_path: &str) -> Result<PathBuf, String> {
     }
 }
 
+/// Use the same typed parser while staging a package and before applying its
+/// presentation. A bad theme or layout must not replace valid installed data
+/// or be reported as a successfully enabled MOD.
+pub(crate) fn read_mod_presentation(
+    root: &Path,
+    manifest: &ModManifest,
+) -> Result<(Option<ModThemeJson>, Option<JsonValue>), String> {
+    fn read<T: serde::de::DeserializeOwned>(
+        root: &Path,
+        path: Option<&str>,
+        label: &str,
+    ) -> Result<Option<T>, String> {
+        let Some(path) = path else {
+            return Ok(None);
+        };
+        let file = safe_join(root, path)?;
+        let content = fs::read_to_string(file)
+            .map_err(|error| format!("Failed to read MOD {label} '{path}': {error}"))?;
+        serde_json::from_str(&content)
+            .map(Some)
+            .map_err(|error| format!("Invalid MOD {label} '{path}': {error}"))
+    }
+    Ok((
+        read(root, manifest.theme.as_deref(), "theme")?,
+        read(root, manifest.layout.as_deref(), "layout")?,
+    ))
+}
+
 fn dispatch_script_event(
     context: &rquickjs::Context,
     deadline: &Arc<Mutex<Option<Instant>>>,
@@ -426,6 +454,8 @@ pub struct ModManager {
     /// Identity of the MOD whose scripts currently own the QuickJS listeners.
     active_mod_id: Option<String>,
     timer_mod_id: Option<String>,
+    /// Retained for the main WebView's presentation recovery; no scripts are replayed.
+    timer_layout: Option<JsonValue>,
     companions: std::collections::BTreeSet<String>,
 }
 
@@ -452,6 +482,7 @@ impl ModManager {
             active_layout: None,
             active_mod_id: None,
             timer_mod_id: None,
+            timer_layout: None,
             companions: Default::default(),
         }
     }
@@ -648,95 +679,61 @@ impl ModManager {
             return Err("mod_conflict".into());
         }
 
-        // ── 1. Load theme.json ──
-        if let Some(theme_path) = &manifest.theme {
-            let full_path = match safe_join(&mod_dir, theme_path) {
-                Ok(p) => p,
-                Err(e) => {
-                    tracing::error!(target: "mods", "[ModManager] Rejected theme path '{}': {}", theme_path, e);
-                    return Err(e);
-                }
-            };
-            match fs::read_to_string(&full_path) {
-                Ok(content) => match serde_json::from_str::<ModThemeJson>(&content) {
-                    Ok(mut theme) => {
-                        // Prefix asset paths with mod:// protocol
-                        if let Some(ref mut assets) = theme.assets {
-                            if let Some(ref mut bg) = assets.background {
-                                if !bg.starts_with("http") && !bg.starts_with("mod://") {
-                                    *bg = format!("mod://{}/{}", mod_id, bg);
-                                }
-                            }
-                            if let Some(ref mut fonts) = assets.fonts {
-                                for font in fonts.iter_mut() {
-                                    if !font.starts_with("http") && !font.starts_with("mod://") {
-                                        *font = format!("mod://{}/{}", mod_id, font);
-                                    }
-                                }
-                            }
-                        }
+        // Parse both files before altering any live presentation state.
+        let (theme, layout) = read_mod_presentation(&mod_dir, &manifest)?;
 
-                        self.active_theme = Some(theme.clone());
-                        let _ = emit(app_handle, ModThemeOverride(theme));
-                        tracing::info!(target: "mods", "[ModManager] Theme loaded for mod '{}'", mod_id);
+        // ── 1. Load theme.json ──
+        if let Some(mut theme) = theme {
+            // Prefix asset paths with mod:// protocol
+            if let Some(ref mut assets) = theme.assets {
+                if let Some(ref mut bg) = assets.background {
+                    if !bg.starts_with("http") && !bg.starts_with("mod://") {
+                        *bg = format!("mod://{}/{}", mod_id, bg);
                     }
-                    Err(e) => {
-                        tracing::error!(target: "mods", "[ModManager] Failed to parse theme.json: {}", e)
+                }
+                if let Some(ref mut fonts) = assets.fonts {
+                    for font in fonts.iter_mut() {
+                        if !font.starts_with("http") && !font.starts_with("mod://") {
+                            *font = format!("mod://{}/{}", mod_id, font);
+                        }
                     }
-                },
-                Err(e) => {
-                    tracing::error!(target: "mods", "[ModManager] Failed to read theme.json: {}", e)
                 }
             }
+
+            self.active_theme = Some(theme.clone());
+            let _ = emit(app_handle, ModThemeOverride(theme));
+            tracing::info!(target: "mods", "[ModManager] Theme loaded for mod '{}'", mod_id);
         }
 
         // ── 2. Load layout.json ──
-        if let Some(layout_path) = &manifest.layout {
-            let full_path = match safe_join(&mod_dir, layout_path) {
-                Ok(p) => p,
-                Err(e) => {
-                    tracing::error!(target: "mods", "[ModManager] Rejected layout path '{}': {}", layout_path, e);
-                    return Err(e);
-                }
-            };
-            match fs::read_to_string(&full_path) {
-                Ok(content) => match serde_json::from_str::<JsonValue>(&content) {
-                    Ok(mut layout) => {
-                        // Older themes bundled a timer. Applying those themes should only change colors.
-                        if manifest.theme.is_some() {
-                            if let Some(fields) = layout.as_object_mut() {
-                                fields.remove("focusTimer");
-                            }
-                        }
-                        // A standalone timer never takes ownership of the theme or script listeners.
-                        if layout.get("focusTimer").is_some()
-                            && manifest.theme.is_none()
-                            && manifest.components.is_empty()
-                            && manifest.entry.is_none()
-                            && manifest.ui_entry.is_none()
-                            && manifest.scripts.is_empty()
-                        {
-                            if self.timer_mod_id.as_deref().is_some_and(|id| id != mod_id) {
-                                return Err("mod_conflict".into());
-                            }
-                            layout["timerModId"] = JsonValue::String(mod_id.to_owned());
-                            emit(app_handle, ModLayoutOverride(JsonPayload(layout)))
-                                .map_err(|error| error.to_string())?;
-                            self.timer_mod_id = Some(mod_id.to_owned());
-                            return Ok(());
-                        }
-                        self.active_layout = Some(layout.clone());
-                        let _ = emit(app_handle, ModLayoutOverride(JsonPayload(layout)));
-                        tracing::info!(target: "mods", "[ModManager] Layout loaded for mod '{}'", mod_id);
-                    }
-                    Err(e) => {
-                        tracing::error!(target: "mods", "[ModManager] Failed to parse layout.json: {}", e)
-                    }
-                },
-                Err(e) => {
-                    tracing::error!(target: "mods", "[ModManager] Failed to read layout.json: {}", e)
+        if let Some(mut layout) = layout {
+            // Older themes bundled a timer. Applying those themes should only change colors.
+            if manifest.theme.is_some() {
+                if let Some(fields) = layout.as_object_mut() {
+                    fields.remove("focusTimer");
                 }
             }
+            // A standalone timer never takes ownership of the theme or script listeners.
+            if layout.get("focusTimer").is_some()
+                && manifest.theme.is_none()
+                && manifest.components.is_empty()
+                && manifest.entry.is_none()
+                && manifest.ui_entry.is_none()
+                && manifest.scripts.is_empty()
+            {
+                if self.timer_mod_id.as_deref().is_some_and(|id| id != mod_id) {
+                    return Err("mod_conflict".into());
+                }
+                layout["timerModId"] = JsonValue::String(mod_id.to_owned());
+                emit(app_handle, ModLayoutOverride(JsonPayload(layout.clone())))
+                    .map_err(|error| error.to_string())?;
+                self.timer_mod_id = Some(mod_id.to_owned());
+                self.timer_layout = Some(layout);
+                return Ok(());
+            }
+            self.active_layout = Some(layout.clone());
+            let _ = emit(app_handle, ModLayoutOverride(JsonPayload(layout)));
+            tracing::info!(target: "mods", "[ModManager] Layout loaded for mod '{}'", mod_id);
         }
 
         // ── 3. Register components ──
@@ -887,6 +884,7 @@ impl ModManager {
             emit(app, ModLayoutOverride(JsonPayload(JsonValue::Null)))
                 .map_err(|error| error.to_string())?;
             self.timer_mod_id = None;
+            self.timer_layout = None;
         }
         if id.is_none() || self.active_mod_id.as_deref() == id {
             self.unload_mod(app).await?;
@@ -894,8 +892,8 @@ impl ModManager {
         Ok(())
     }
 
-    pub fn get_active_layout(&self) -> Option<&JsonValue> {
-        self.active_layout.as_ref()
+    pub fn get_active_layout(&self) -> Option<JsonValue> {
+        presentation_layout(self.active_layout.as_ref(), self.timer_layout.as_ref())
     }
 
     /// 卸载当前活跃的 Mod（清除主题、布局、组件），恢复原生模式
@@ -935,12 +933,51 @@ impl ModManager {
     }
 }
 
+/// A standalone timer coexists with an ordinary layout. Recover its own
+/// presentation fields without dropping the other layout's fields.
+fn presentation_layout(active: Option<&JsonValue>, timer: Option<&JsonValue>) -> Option<JsonValue> {
+    match (active, timer) {
+        (Some(active), Some(timer)) if active.is_object() => {
+            let mut combined = active.clone();
+            if let Some(fields) = combined.as_object_mut() {
+                for key in ["focusTimer", "timerModId"] {
+                    if let Some(value) = timer.get(key) {
+                        fields.insert(key.to_owned(), value.clone());
+                    }
+                }
+            }
+            Some(combined)
+        }
+        (_, Some(timer)) => Some(timer.clone()),
+        (active, None) => active.cloned(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::hooks::HookPayload;
     use std::fs;
     use tempfile::TempDir;
+
+    #[test]
+    fn presentation_recovery_retains_the_standalone_timer_and_other_layout() {
+        let mut manager = ModManager::new("ignored");
+        assert!(manager.get_active_layout().is_none());
+        let timer = serde_json::json!({"focusTimer":{"workMinutes":25,"breakMinutes":5},"timerModId":"timer"});
+        manager.timer_layout = Some(timer.clone());
+        manager.timer_mod_id = Some("timer".into());
+        assert_eq!(manager.get_active_layout(), Some(timer.clone()));
+        let active = serde_json::json!({"layout":{"root":"main"}});
+        manager.active_layout = Some(active.clone());
+        let combined = manager.get_active_layout().unwrap();
+        assert_eq!(combined["layout"], active["layout"]);
+        assert_eq!(combined["focusTimer"], timer["focusTimer"]);
+        assert_eq!(combined["timerModId"], timer["timerModId"]);
+        manager.timer_layout = None;
+        manager.timer_mod_id = None;
+        assert_eq!(manager.get_active_layout(), Some(active));
+    }
 
     fn managed_runtime() -> (
         AppLifecycle,

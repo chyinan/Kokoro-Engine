@@ -61,3 +61,25 @@ describe("TTS voice options", () => {
         ]);
     });
 });
+
+describe("local template voice identity", () => {
+    it("keeps explicit upstream voice IDs and blank inherited defaults rather than choosing a catalog item", () => {
+        const id = "template:local";
+        const config: TtsSystemConfig = { ...realtimeConfig, providers: [{
+            id, provider_type: "template_wav", enabled: true, default_voice: "speaker-a", extra: {},
+        }] };
+        const catalog = [{ ...realtimeVoices[0], provider_id: id, voice_id: id + "/speaker-a" }];
+        expect(normalizeTtsVoice(id, "", catalog, config)).toBe("");
+        expect(normalizeTtsVoice(id, "speaker-b", catalog, config)).toBe("speaker-b");
+        expect(normalizeTtsVoice(id, "speaker-b", catalog, { ...config, providers: [] })).toBe("speaker-b");
+    });
+
+    it("preserves legacy non-template providers with a template-prefixed ID", () => {
+        const id = "template:legacy";
+        const config = { ...realtimeConfig, providers: [{
+            ...realtimeConfig.providers[0], id, default_voice: "marin",
+        }] };
+        expect(normalizeTtsVoice(id, id + "_cedar", [], config)).toBe("cedar");
+        expect(normalizeTtsVoice(id, "", [], config)).toBe("marin");
+    });
+});

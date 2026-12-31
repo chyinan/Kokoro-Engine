@@ -73,10 +73,11 @@ async function startPetChat(name) {
     await (await import("/src/lib/chat/application.ts")).chatApplication.refresh();
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   });
-  const input = pet.getByPlaceholder("说点什么...");
+  const input = pet.locator("#pet-chat-input");
   await waitFor(async () => {
     if (await input.isVisible()) return true;
-    await pet.evaluate(async () => { const event = await import("/node_modules/@tauri-apps/api/event.js"); await event.emitTo("pet", "toggle-chat-input"); });
+    await pet.locator("body").click({ button: "right", position: { x: 24, y: 24 } });
+    await pet.locator("#pet-open-chat").click();
     return false;
   });
   await input.fill(`[case:${name}]`); await input.press("Enter");

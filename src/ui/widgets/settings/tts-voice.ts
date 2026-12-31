@@ -89,6 +89,8 @@ export function normalizeTtsVoice(
     ttsConfig?: TtsSystemConfig | null,
 ): string {
     const provider = getProviderConfig(providerId, ttsConfig);
+    // A template uses an explicit upstream voice; blank inherits the connection default.
+    if (provider?.provider_type === "template_wav" || (!provider && providerId.startsWith("template:"))) return voice;
     if (isReferenceCloneProviderType(provider?.provider_type)) return "";
     if (!voice) {
         if (provider?.provider_type === "openai" || provider?.provider_type === "openai_realtime") {

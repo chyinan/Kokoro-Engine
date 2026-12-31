@@ -77,7 +77,7 @@ describe("classic wake to foreground microphone handoff", () => {
         stops = 0; mounted = true;
     });
 
-    async function mount(options: { lateWake?: boolean; unknownManualRelease?: boolean; wakeWord?: boolean } = {}) {
+    async function mount(options: { lateWake?: boolean; unknownManualRelease?: boolean; lateManual?: boolean; failActiveStop?: boolean; wakeWord?: boolean } = {}) {
         if (options.wakeWord) {
             localStorage.setItem("kokoro_stt_continuous_listening", "false");
             localStorage.setItem("kokoro_wake_word_enabled", "true");
@@ -103,10 +103,10 @@ describe("classic wake to foreground microphone handoff", () => {
             }
             if (command === "start_native_mic") {
                 nativeManualStartedBeforeWakeStop = !stopAcknowledged;
-                if (holdManualStartAndFailStop) await manualGate;
+                if (holdManualStartAndFailStop || options.lateManual) await manualGate;
                 return true;
             }
-            if (command === "stop_native_mic" && holdManualStartAndFailStop) throw new Error("fixture unknown manual release");
+            if (command === "stop_native_mic" && (holdManualStartAndFailStop || options.failActiveStop)) throw new Error("fixture unknown manual release");
             if (command === "snapshot_audio_stream" || command === "complete_audio_stream") return empty;
             return null;
         });
@@ -193,6 +193,40 @@ describe("classic wake to foreground microphone handoff", () => {
         await mic("listening");
         expect(calls("stop_native_mic")).toHaveLength(1);
         expect(calls("start_native_wake_word")).toHaveLength(2);
+    });
+
+    it("releases the foreground gate when device loss completes before Listening renders", async () => {
+        await mount({ lateManual: true });
+        await mic("idle");
+        releaseWake();
+        await act(async () => {});
+        expect(calls("start_native_mic")).toHaveLength(1);
+        const deviceLost = vi.mocked(listen).mock.calls.find(([name]) => name === "stt:mic-device-lost")?.[1];
+        expect(deviceLost).toBeDefined();
+        await act(async () => deviceLost?.({ event: "stt:mic-device-lost", id: 0, payload: null }));
+        expect(calls("stop_native_mic")).toHaveLength(0);
+        // Both the successful start and cleanup/recognition complete within
+        // this act: Listening can be skipped by React batching.
+        await act(async () => releaseMic());
+        expect(calls("stop_native_mic")).toHaveLength(1);
+        expect(host.querySelector('button[aria-label="chat.input.mic.title.idle"]')).not.toBeNull();
+        expect(calls("start_native_wake_word")).toHaveLength(2);
+        await mic("idle");
+        expect(calls("start_native_mic")).toHaveLength(2);
+    });
+
+    it("does not resume wake or admit another capture after an unconfirmed foreground stop", async () => {
+        await mount({ failActiveStop: true });
+        await mic("idle");
+        releaseWake();
+        await act(async () => {});
+        expect(calls("start_native_mic")).toHaveLength(1);
+        await mic("listening");
+        expect(calls("stop_native_mic")).toHaveLength(1);
+        expect(calls("start_native_wake_word")).toHaveLength(1);
+        await mic("idle");
+        expect(calls("start_native_mic")).toHaveLength(1);
+        expect(calls("stop_native_mic")).toHaveLength(1);
     });
 
     it("voice interrupt uses the same confirmed handoff without bypassing idle-only native admission", async () => {

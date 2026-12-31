@@ -123,6 +123,12 @@ pub struct TtsService {
     cache_enabled: bool,
 }
 
+struct PreparedTtsConfig {
+    providers: HashMap<String, Arc<dyn TtsProvider>>,
+    default_provider: Option<String>,
+    voice_registry: VoiceRegistry,
+}
+
 #[derive(Clone)]
 pub(crate) struct TtsExecutionSnapshot {
     provider_id: String,
@@ -149,12 +155,15 @@ impl PartialEq for TtsExecutionSnapshot {
 impl Eq for TtsExecutionSnapshot {}
 impl TtsExecutionSnapshot {
     fn provider(&self) -> Result<&Arc<dyn TtsProvider>, String> {
-        self.provider.as_ref().ok_or_else(|| {
+        let provider = self.provider.as_ref().ok_or_else(|| {
             format!(
                 "TTS provider {} was unavailable when this turn started",
                 self.provider_id
             )
-        })
+        })?;
+        super::template_wav::check_voice_binding(self.params.voice.as_deref(), provider.as_ref())
+            .map_err(|e| e.to_string())?;
+        Ok(provider)
     }
 
     pub(crate) async fn synthesize(&self, text: &str) -> Result<Vec<u8>, String> {
@@ -319,7 +328,20 @@ impl TtsService {
             cache_enabled: config.cache.enabled,
         };
 
+        let template_config = super::template_wav::validate_connections(&config.providers);
+        if let Err(error) = &template_config {
+            tracing::warn!(target: "tts", "Template TTS configuration not loaded: {error}");
+        }
         for provider_config in &config.providers {
+            if template_config.is_err()
+                && (provider_config.provider_type == "template_wav"
+                    || config.providers.iter().any(|candidate| {
+                        candidate.provider_type == "template_wav"
+                            && candidate.id == provider_config.id
+                    }))
+            {
+                continue;
+            }
             if !provider_config.enabled {
                 tracing::info!(target: "tts", "Skipping disabled provider: {}", provider_config.id);
                 continue;
@@ -346,6 +368,9 @@ impl TtsService {
     /// Build a provider from config.
     async fn build_provider(&self, config: &ProviderConfig) -> Option<Arc<dyn TtsProvider>> {
         match config.provider_type.as_str() {
+            "template_wav" => super::template_wav::TemplateWav::new(config)
+                .ok()
+                .map(|p| Arc::new(p) as Arc<dyn TtsProvider>),
             "headtts" => Some(Arc::new(super::head_tts::HeadTts::new(config))),
             "openai" => {
                 OpenAITtsProvider::from_config(config).map(|p| Arc::new(p) as Arc<dyn TtsProvider>)
@@ -393,7 +418,11 @@ impl TtsService {
         // Set as default if it's the first one and no default is configured
         {
             let providers = self.providers.read().await;
-            if providers.is_empty() {
+            if !provider.requires_explicit_binding()
+                && providers
+                    .values()
+                    .all(|existing| existing.requires_explicit_binding())
+            {
                 let mut default = self.default_provider.write().await;
                 if default.is_none() {
                     *default = Some(id.clone());
@@ -581,9 +610,10 @@ impl TtsService {
         } else {
             let router = TtsRouter::new(self.providers.clone(), self.default_provider.clone());
             let route = router
-                .select_provider(
+                .select_provider_for_voice(
                     preferred_provider_id.as_deref(),
                     params.required_capabilities.as_ref(),
+                    params.voice.as_deref(),
                 )
                 .await
                 .map_err(|error| error.to_string())?;
@@ -595,6 +625,8 @@ impl TtsService {
                 .cloned()
                 .ok_or_else(|| format!("Provider {} not found", route.provider_id))?;
 
+            super::template_wav::check_voice_binding(params.voice.as_deref(), provider.as_ref())
+                .map_err(|e| e.to_string())?;
             (route, provider)
         };
 
@@ -661,7 +693,7 @@ impl TtsService {
                         return Err(TtsError::Cancelled);
                     }
 
-                    let cache_key = if service.cache_enabled {
+                    let cache_key = if service.cache_enabled && provider.cacheable() {
                         let cache_key = CacheKey::new(
                             &sentence,
                             params.voice.as_deref().unwrap_or_default(),
@@ -899,15 +931,30 @@ impl TtsService {
         path: &Path,
         config: &TtsSystemConfig,
     ) -> Result<(), KokoroError> {
+        let prepared = self.prepare_config(config).await.map_err(|error| {
+            KokoroError::Tts(format!("failed to reload TTS providers: {error}"))
+        })?;
+        let _snapshot = self.snapshot_gate.write().await;
+        // The file writer is atomic. Do not interrupt existing speech or
+        // replace the runtime if preparation or persistence failed.
         super::config::save_config(path, config)?;
-        self.reload_from_config(config)
-            .await
-            .map_err(|error| KokoroError::Tts(format!("failed to reload TTS providers: {error}")))
+        self.install_config(config, prepared).await;
+        Ok(())
     }
 
     /// Hot-reload: rebuild providers first, then atomically swap runtime state.
     pub async fn reload_from_config(&self, config: &TtsSystemConfig) -> Result<(), TtsError> {
-        self.cancel_request(None).await;
+        let prepared = self.prepare_config(config).await?;
+        let _snapshot = self.snapshot_gate.write().await;
+        self.install_config(config, prepared).await;
+        Ok(())
+    }
+
+    async fn prepare_config(
+        &self,
+        config: &TtsSystemConfig,
+    ) -> Result<PreparedTtsConfig, TtsError> {
+        super::template_wav::validate_connections(&config.providers)?;
         let mut new_providers: HashMap<String, Arc<dyn TtsProvider>> = HashMap::new();
         let mut new_registry = VoiceRegistry::new();
         let mut first_provider_id: Option<String> = None;
@@ -922,7 +969,7 @@ impl TtsService {
                 Some(provider) => {
                     tracing::info!(target: "tts", "Registering provider: {}", provider_config.id);
                     let provider_id = provider.id();
-                    if first_provider_id.is_none() {
+                    if first_provider_id.is_none() && !provider.requires_explicit_binding() {
                         first_provider_id = Some(provider_id.clone());
                     }
                     new_registry.register_all(provider.voices());
@@ -938,7 +985,9 @@ impl TtsService {
             }
         }
 
-        if new_providers.is_empty() {
+        // Disabling all providers is a legitimate user setting. Only an
+        // enabled configuration that failed to construct every provider fails.
+        if new_providers.is_empty() && config.providers.iter().any(|provider| provider.enabled) {
             tracing::error!(
                 target: "tts",
                 "Reload skipped: no valid providers built; keeping existing runtime providers"
@@ -950,7 +999,9 @@ impl TtsService {
 
         let mut new_default = config.default_provider.clone();
         if let Some(default_id) = new_default.as_ref() {
-            if !new_providers.contains_key(default_id) {
+            if !new_providers.contains_key(default_id)
+                && !super::template_wav::is_template_id(default_id)
+            {
                 tracing::warn!(
                     target: "tts",
                     "Configured default provider '{}' is unavailable after reload; falling back",
@@ -962,30 +1013,28 @@ impl TtsService {
             new_default = first_provider_id.clone();
         }
 
-        let _snapshot = self.snapshot_gate.write().await;
-        *self.committed_config.write().await = config.clone();
-        {
-            let mut providers = self.providers.write().await;
-            *providers = new_providers;
-        }
-        {
-            let mut registry = self.voice_registry.write().await;
-            *registry = new_registry;
-        }
-        {
-            let mut default = self.default_provider.write().await;
-            *default = new_default;
-        }
+        Ok(PreparedTtsConfig {
+            providers: new_providers,
+            default_provider: new_default,
+            voice_registry: new_registry,
+        })
+    }
 
-        // Clear cache since providers changed
+    /// Caller holds the snapshot write gate across persistence and installation.
+    async fn install_config(&self, config: &TtsSystemConfig, prepared: PreparedTtsConfig) {
+        self.cancel_request(None).await;
+        *self.committed_config.write().await = config.clone();
+        *self.providers.write().await = prepared.providers;
+        *self.voice_registry.write().await = prepared.voice_registry;
+        *self.default_provider.write().await = prepared.default_provider;
+
+        // Clear cache since providers changed.
         self.clear_cache().await;
         tracing::info!(
             target: "tts",
             "Reloaded {} providers from config",
             self.providers.read().await.len()
         );
-
-        Ok(())
     }
 
     /// Synthesize text to audio bytes for file-oriented consumers.
@@ -998,7 +1047,11 @@ impl TtsService {
         let params = params.unwrap_or_default();
         let router = TtsRouter::new(self.providers.clone(), self.default_provider.clone());
         let route = router
-            .select_provider(None, params.required_capabilities.as_ref())
+            .select_provider_for_voice(
+                None,
+                params.required_capabilities.as_ref(),
+                params.voice.as_deref(),
+            )
             .await
             .map_err(|e| e.to_string())?;
 
@@ -1009,6 +1062,8 @@ impl TtsService {
             .get(&route.provider_id)
             .cloned()
             .ok_or_else(|| format!("Provider {} not found", route.provider_id))?;
+        super::template_wav::check_voice_binding(params.voice.as_deref(), provider.as_ref())
+            .map_err(|e| e.to_string())?;
         let output_format = provider.output_format();
 
         let mut stream = provider
@@ -1152,6 +1207,319 @@ mod tests {
     use crate::chat::runtime::ChatRuntimeState;
     use std::sync::Mutex as SyncMutex;
     use tokio::sync::Notify;
+
+    #[tokio::test]
+    async fn disabling_all_tts_providers_persists_and_reloads_the_empty_runtime() {
+        let original = TtsSystemConfig::default();
+        let service = TtsService::init_from_config(&original).await;
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("tts.json");
+        super::super::config::save_config(&path, &original).unwrap();
+        let cancel = service.register_request("old-playback").await.unwrap();
+
+        let mut disabled = original;
+        for provider in &mut disabled.providers {
+            provider.enabled = false;
+        }
+        service
+            .save_and_reload_config(&path, &disabled)
+            .await
+            .unwrap();
+        assert!(service.providers.read().await.is_empty());
+        assert!(service.default_provider.read().await.is_none());
+        assert!(*cancel.borrow());
+        let saved = super::super::config::load_config(&path);
+        assert!(saved.providers.iter().all(|provider| !provider.enabled));
+        let restarted = TtsService::init_from_config(&saved).await;
+        assert!(restarted.providers.read().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn invalid_tts_reload_preserves_saved_config_runtime_and_active_playback() {
+        let original = TtsSystemConfig::default();
+        let service = TtsService::init_from_config(&original).await;
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("tts.json");
+        super::super::config::save_config(&path, &original).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let cancel = service.register_request("old-playback").await.unwrap();
+
+        let mut invalid = original;
+        invalid.providers[0].provider_type = "unknown-provider".into();
+        assert!(service
+            .save_and_reload_config(&path, &invalid)
+            .await
+            .is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert!(service.providers.read().await.contains_key("browser"));
+        assert_eq!(
+            service.committed_config.read().await.providers[0].provider_type,
+            "browser"
+        );
+        assert!(!*cancel.borrow());
+    }
+
+    /// Composition guard: a good legacy provider must not hide a rejected
+    /// template during #136's atomic config preparation.
+    #[tokio::test]
+    async fn malformed_template_preflight_preserves_successful_legacy_runtime_and_saved_config() {
+        let original = TtsSystemConfig::default();
+        let service = TtsService::init_from_config(&original).await;
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("tts.json");
+        super::super::config::save_config(&path, &original).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let cancel = service.register_request("existing-playback").await.unwrap();
+
+        let mut invalid = original.clone();
+        let mut rejected = template_playback_config("http://127.0.0.1:9", None)
+            .providers
+            .remove(0);
+        rejected.base_url = Some("https://outside.invalid".into());
+        invalid.providers.push(rejected);
+        assert!(service.reload_from_config(&invalid).await.is_err());
+        assert!(!*cancel.borrow());
+        assert!(service
+            .save_and_reload_config(&path, &invalid)
+            .await
+            .is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert!(!*cancel.borrow());
+        assert!(service.providers.read().await.contains_key("browser"));
+        assert_eq!(
+            service.committed_config.read().await.providers.len(),
+            original.providers.len()
+        );
+        assert!(!service
+            .providers
+            .read()
+            .await
+            .contains_key("template:piper"));
+    }
+
+    #[tokio::test]
+    async fn configured_template_file_export_uses_one_complete_wav() {
+        use wiremock::{
+            matchers::{body_json, method, path},
+            Mock, MockServer, ResponseTemplate,
+        };
+        let server = MockServer::start().await;
+        let wav = wrap_pcm_s16le_as_wav(&[3, 0, 4, 0], 24_000, 1).unwrap();
+        Mock::given(method("POST"))
+            .and(path("/synthesize"))
+            .and(body_json(
+                serde_json::json!({"text":"test sentence","speaker":"A"}),
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(wav.clone()))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let config = serde_json::from_value(serde_json::json!({
+            "default_provider":"template:piper",
+            "providers":[{
+                "id":"template:piper","provider_type":"template_wav","base_url":server.uri(),
+                "default_voice":"A","extra":{"template":{
+                    "schema_version":1,"id":"piper","revision":"1","driver":"http-json-wav@1","path":"/synthesize",
+                    "bindings":{"text":"utterance.text","speaker":"voice.id"}
+                }}
+            }]
+        })).unwrap();
+        let service = TtsService::init_from_config(&config).await;
+        assert_eq!(
+            service
+                .synthesize_text("test sentence", None)
+                .await
+                .unwrap(),
+            wav
+        );
+    }
+
+    fn template_playback_config(origin: &str, default: Option<&str>) -> TtsSystemConfig {
+        serde_json::from_value(serde_json::json!({
+            "default_provider": default,
+            "providers": [{
+                "id": "template:piper",
+                "provider_type": "template_wav",
+                "base_url": origin,
+                "default_voice": "A",
+                "extra": {"template": {
+                    "schema_version": 1, "id": "piper", "revision": "1",
+                    "driver": "http-json-wav@1", "path": "/synthesize",
+                    "bindings": {"text": "utterance.text", "speaker": "voice.id"}
+                }}
+            }]
+        }))
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn template_wav_playback_cache_and_snapshot_preserve_the_same_document() {
+        use wiremock::{
+            matchers::{body_json, method, path},
+            Mock, MockServer, ResponseTemplate,
+        };
+        let server = MockServer::start().await;
+        let wav = wrap_pcm_s16le_as_wav(&[12, 0, 19, 0], 24_000, 1).unwrap();
+        Mock::given(method("POST"))
+            .and(path("/synthesize"))
+            .and(body_json(
+                serde_json::json!({"text":"hello", "speaker":"A"}),
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(wav.clone(), "audio/wav"))
+            .mount(&server)
+            .await;
+        let service = TtsService::init_from_config(&template_playback_config(
+            &server.uri(),
+            Some("template:piper"),
+        ))
+        .await;
+        for request in ["first", "replay"] {
+            let playback = RecordingPlayback::default();
+            service
+                .speak(
+                    &playback,
+                    None,
+                    "hello".into(),
+                    Some("template:piper".into()),
+                    None,
+                    request.into(),
+                )
+                .await
+                .unwrap();
+            let events = playback.events.lock().unwrap();
+            let [TtsPlaybackEvent::Start(_), TtsPlaybackEvent::Audio(audio), TtsPlaybackEvent::End(end)] =
+                events.as_slice()
+            else {
+                panic!("expected exactly one complete WAV document");
+            };
+            assert_eq!(audio.format, Some(AudioFormat::Wav));
+            assert_eq!(audio.data, wav);
+            assert!(matches!(end.status, TtsFinishStatus::Completed));
+        }
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
+        let snapshot = service.execution_snapshot(None, None).await.unwrap();
+        assert_eq!(snapshot.synthesize("hello").await.unwrap(), wav);
+        assert_eq!(server.received_requests().await.unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn template_wav_with_no_explicit_default_is_not_selected_on_init_or_reload() {
+        let server = wiremock::MockServer::start().await;
+        let config = template_playback_config(&server.uri(), None);
+        let service = TtsService::init_from_config(&config).await;
+        for reloaded in [false, true] {
+            if reloaded {
+                service.reload_from_config(&config).await.unwrap();
+            }
+            assert!(service
+                .providers
+                .read()
+                .await
+                .contains_key("template:piper"));
+            assert!(service.execution_snapshot(None, None).await.is_none());
+            assert!(service
+                .synthesize_text("must not dispatch", None)
+                .await
+                .is_err());
+            assert!(server.received_requests().await.unwrap().is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn template_wav_cancelled_in_flight_never_plays_or_populates_cache() {
+        use std::time::Duration;
+        use wiremock::{matchers::method, Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        let wav = wrap_pcm_s16le_as_wav(&[12, 0], 24_000, 1).unwrap();
+        Mock::given(method("POST"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_raw(wav, "audio/wav")
+                    .set_delay(Duration::from_secs(20)),
+            )
+            .mount(&server)
+            .await;
+        let service = TtsService::init_from_config(&template_playback_config(
+            &server.uri(),
+            Some("template:piper"),
+        ))
+        .await;
+        let playback = RecordingPlayback::default();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            let (result, ()) = tokio::join!(
+                service.speak(
+                    &playback,
+                    None,
+                    "hello".into(),
+                    Some("template:piper".into()),
+                    None,
+                    "cancel".into()
+                ),
+                async {
+                    while server.received_requests().await.unwrap().is_empty() {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                    assert!(service.cancel_request(Some("cancel")).await);
+                }
+            );
+            result.unwrap();
+        })
+        .await
+        .expect("cancellation must not wait for the server response");
+        assert_eq!(service.cache.read().await.len(), 0);
+        let events = playback.events.lock().unwrap();
+        let [TtsPlaybackEvent::Start(_), TtsPlaybackEvent::End(end)] = events.as_slice() else {
+            panic!("cancelled request should not emit an audio frame");
+        };
+        assert!(matches!(end.status, TtsFinishStatus::Cancelled));
+    }
+    #[tokio::test]
+    async fn template_role_snapshot_requires_its_exact_enabled_local_connection() {
+        use crate::characters::{activation::ResolvedTtsMode, manifest::CharacterTtsProfile};
+        let server = wiremock::MockServer::start().await;
+        let mut config = template_playback_config(&server.uri(), Some("template:piper"));
+        config.providers.push(
+            serde_json::from_value(serde_json::json!({
+                "id": "browser", "provider_type": "browser"
+            }))
+            .unwrap(),
+        );
+        let mut disabled = config.providers[0].clone();
+        disabled.id = "template:disabled".into();
+        disabled.enabled = false;
+        config.providers.push(disabled);
+        let service = TtsService::init_from_config(&config).await;
+        for (id, kind) in [
+            (Some("template:missing"), Some("template_wav")),
+            (Some("template:disabled"), None),
+            (Some("template:piper"), Some("browser")),
+            (None, Some("template_wav")),
+        ] {
+            let profile = CharacterTtsProfile {
+                enabled: Some(true),
+                provider_id: id.map(str::to_owned),
+                provider_type: kind.map(str::to_owned),
+                ..Default::default()
+            };
+            let (resolved, snapshot) = service.role_execution_snapshot(&profile).await;
+            assert_eq!(
+                resolved.mode,
+                ResolvedTtsMode::TextOnly,
+                "stale or implicit selection {id:?}/{kind:?}"
+            );
+            assert!(snapshot.is_none());
+        }
+        let profile = CharacterTtsProfile {
+            enabled: Some(true),
+            provider_type: Some("template_wav".into()),
+            provider_id: Some("template:piper".into()),
+            ..Default::default()
+        };
+        let (resolved, snapshot) = service.role_execution_snapshot(&profile).await;
+        assert_eq!(resolved.mode, ResolvedTtsMode::ConfiguredProvider);
+        assert_eq!(snapshot.unwrap().provider_id, "template:piper");
+        assert!(server.received_requests().await.unwrap().is_empty());
+    }
 
     #[derive(Default)]
     struct RecordingPlayback {
@@ -1877,5 +2245,438 @@ mod tests {
     #[test]
     fn non_streaming_pcm_adapter_rejects_incomplete_samples() {
         assert!(wrap_pcm_s16le_as_wav(&[1], 24_000, 1).is_err());
+    }
+
+    // Independent D1 manager checks; actual configured transport and loopback.
+    fn pcm_integration_config(origin: &str) -> TtsSystemConfig {
+        serde_json::from_value(serde_json::json!({
+            "default_provider":"template:pcm",
+            "providers":[{
+                "id":"template:pcm","provider_type":"template_wav","base_url":origin,
+                "default_voice":"fixture","model":"kokoro","extra":{"template":{
+                    "schema_version":1,"id":"pcm-test","revision":"1",
+                    "driver":"http-json-pcm-s16le@1","path":"/v1/audio/speech",
+                    "pcm":{"sample_rate":24000,"channels":1},
+                    "bindings":{"input":"utterance.text","voice":"voice.id","model":"connection.model"},
+                    "fixed":{"response_format":"pcm","stream":true}
+                }}
+            }]
+        })).unwrap()
+    }
+
+    fn pcm_integration_payload(text: &str) -> serde_json::Value {
+        serde_json::json!({
+            "input":text,"voice":"fixture","model":"kokoro","response_format":"pcm","stream":true
+        })
+    }
+
+    fn pcm_integration_format() -> AudioFormat {
+        AudioFormat::PcmS16Le {
+            sample_rate: 24_000,
+            channels: 1,
+        }
+    }
+
+    fn pcm_integration_live_bytes(events: &[TtsPlaybackEvent]) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        let mut sequence = 0;
+        for event in events {
+            if let TtsPlaybackEvent::Audio(audio) = event {
+                sequence += 1;
+                assert_eq!(audio.sequence, sequence);
+                assert_eq!(audio.format, Some(pcm_integration_format()));
+                assert!(!audio.data.is_empty());
+                assert!(audio.data.len().is_multiple_of(2));
+                assert!(audio.data.len() <= 16 * 1024, "unbounded live audio event");
+                bytes.extend_from_slice(&audio.data);
+            }
+            assert!(!matches!(event, TtsPlaybackEvent::BrowserDelegate(_)));
+        }
+        bytes
+    }
+
+    #[derive(Default)]
+    struct PcmIntegrationPlayback {
+        events: SyncMutex<Vec<TtsPlaybackEvent>>,
+        audio: Notify,
+    }
+
+    impl TtsPlayback for PcmIntegrationPlayback {
+        fn emit(&self, event: TtsPlaybackEvent) -> Result<(), String> {
+            let is_audio = matches!(event, TtsPlaybackEvent::Audio(_));
+            self.events.lock().unwrap().push(event);
+            if is_audio {
+                self.audio.notify_one();
+            }
+            Ok(())
+        }
+    }
+
+    // The HTTP server must not emit its tail/EOF before the actual manager
+    // has emitted a positive complete-frame event. Fragments deliberately
+    // split a sample. No timing assertion depends on fixed sleeps.
+    async fn pcm_integration_gated_server(
+        prefix: Vec<u8>,
+        tail: Vec<u8>,
+    ) -> (
+        String,
+        tokio::sync::oneshot::Sender<()>,
+        tokio::task::JoinHandle<bool>,
+    ) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let (release, released) = tokio::sync::oneshot::channel::<()>();
+        let task = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            let (body_offset, body_length) = loop {
+                let mut bytes = [0u8; 1024];
+                let n = socket.read(&mut bytes).await.unwrap();
+                assert!(n > 0);
+                request.extend_from_slice(&bytes[..n]);
+                assert!(request.len() < 64 * 1024);
+                if let Some(header_end) = request.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let header = std::str::from_utf8(&request[..header_end]).unwrap();
+                    assert!(header.starts_with("POST /v1/audio/speech HTTP/1.1\r\n"));
+                    let length = header
+                        .lines()
+                        .filter_map(|line| line.split_once(':'))
+                        .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+                        .map(|(_, value)| value.trim().parse::<usize>().unwrap())
+                        .unwrap();
+                    assert!(length < 32 * 1024);
+                    break (header_end + 4, length);
+                }
+            };
+            while request.len() < body_offset + body_length {
+                let mut bytes = [0u8; 1024];
+                let n = socket.read(&mut bytes).await.unwrap();
+                assert!(n > 0);
+                request.extend_from_slice(&bytes[..n]);
+            }
+            let body: serde_json::Value =
+                serde_json::from_slice(&request[body_offset..body_offset + body_length]).unwrap();
+            assert_eq!(body, pcm_integration_payload("Fixture."));
+            socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: audio/pcm\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n").await.unwrap();
+            async fn write_chunk(socket: &mut tokio::net::TcpStream, bytes: &[u8]) {
+                socket
+                    .write_all(format!("{:x}\r\n", bytes.len()).as_bytes())
+                    .await
+                    .unwrap();
+                socket.write_all(bytes).await.unwrap();
+                socket.write_all(b"\r\n").await.unwrap();
+                socket.flush().await.unwrap();
+            }
+            write_chunk(&mut socket, &prefix[..1]).await;
+            write_chunk(&mut socket, &prefix[1..]).await;
+            let mut read = [0u8; 8];
+            tokio::select! {
+                release = released => {
+                    if release.is_err() { return false; }
+                    if !tail.is_empty() { write_chunk(&mut socket, &tail).await; }
+                    socket.write_all(b"0\r\n\r\n").await.unwrap();
+                    socket.shutdown().await.unwrap();
+                    true
+                }
+                peer = socket.read(&mut read) => {
+                    assert!(matches!(peer, Ok(0) | Err(_)), "unexpected extra request bytes");
+                    false
+                }
+            }
+        });
+        (origin, release, task)
+    }
+
+    #[tokio::test]
+    async fn pcm_integration_gate_and_complete_only_cache() {
+        use std::time::Duration;
+        let prefix: Vec<u8> = [1, 0, 255, 127].repeat(2400); // 4800 mono frames = 200 ms
+        let tail = vec![0, 128, 255, 255];
+        let mut expected = prefix.clone();
+        expected.extend_from_slice(&tail);
+        let (origin, release, server) = pcm_integration_gated_server(prefix, tail).await;
+        let service = TtsService::init_from_config(&pcm_integration_config(&origin)).await;
+        let playback = PcmIntegrationPlayback::default();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let (result, ()) = tokio::join!(
+                service.speak(
+                    &playback,
+                    None,
+                    "Fixture.".into(),
+                    Some("template:pcm".into()),
+                    None,
+                    "first".into()
+                ),
+                async {
+                    playback.audio.notified().await;
+                    let events = playback.events.lock().unwrap();
+                    assert!(!events.iter().any(|e| matches!(e, TtsPlaybackEvent::End(_))));
+                    let bytes = pcm_integration_live_bytes(&events);
+                    assert!(!bytes.is_empty() && bytes.len() <= 9_600);
+                    assert_eq!(bytes, expected[..bytes.len()]);
+                    drop(events);
+                    // If buffered to EOF, this notification never occurs.
+                    release.send(()).unwrap();
+                }
+            );
+            result.unwrap();
+        })
+        .await
+        .expect("PCM first frame must arrive before response EOF");
+        assert!(server.await.unwrap());
+        {
+            let events = playback.events.lock().unwrap();
+            assert_eq!(pcm_integration_live_bytes(&events), expected);
+            assert!(
+                matches!(events.last(), Some(TtsPlaybackEvent::End(end)) if matches!(end.status,TtsFinishStatus::Completed))
+            );
+        }
+        assert_eq!(service.cache.read().await.len(), 1);
+
+        // Server is gone: this can succeed only via the complete PCM cache.
+        let replay = RecordingPlayback::default();
+        service
+            .speak(
+                &replay,
+                None,
+                "Fixture.".into(),
+                Some("template:pcm".into()),
+                None,
+                "replay".into(),
+            )
+            .await
+            .unwrap();
+        let events = replay.events.lock().unwrap();
+        let [TtsPlaybackEvent::Start(_), TtsPlaybackEvent::Audio(audio), TtsPlaybackEvent::End(end)] =
+            events.as_slice()
+        else {
+            panic!("expected a single complete cached PCM response");
+        };
+        assert_eq!(audio.format, Some(pcm_integration_format()));
+        assert_eq!(audio.data, expected);
+        assert!(matches!(end.status, TtsFinishStatus::Completed));
+    }
+
+    #[tokio::test]
+    async fn pcm_integration_gated_late_error_or_cancel_never_caches() {
+        use std::time::Duration;
+        for cancel in [false, true] {
+            let prefix = [1u8, 0, 255, 127].repeat(2400);
+            let (origin, release, server) = pcm_integration_gated_server(prefix, vec![0x55]).await;
+            let mut cfg = pcm_integration_config(&origin);
+            // Even if a conventional fallback exists, the explicitly selected
+            // template must not silently delegate after a late error.
+            cfg.providers.push(
+                serde_json::from_value(serde_json::json!({
+                    "id":"browser","provider_type":"browser"
+                }))
+                .unwrap(),
+            );
+            let service = TtsService::init_from_config(&cfg).await;
+            let playback = PcmIntegrationPlayback::default();
+            let mut release = Some(release);
+            tokio::time::timeout(Duration::from_secs(5), async {
+                let (result, ()) = tokio::join!(
+                    service.speak(
+                        &playback,
+                        None,
+                        "Fixture.".into(),
+                        Some("template:pcm".into()),
+                        None,
+                        "request".into()
+                    ),
+                    async {
+                        playback.audio.notified().await;
+                        if cancel {
+                            assert!(service.cancel_request(Some("request")).await);
+                        } else {
+                            release.take().unwrap().send(()).unwrap();
+                        }
+                    }
+                );
+                if cancel {
+                    assert!(result.is_ok());
+                } else {
+                    assert!(result.is_err());
+                }
+            })
+            .await
+            .expect("late error or cancellation must terminate promptly");
+            assert_eq!(service.cache.read().await.len(), 0);
+            assert_eq!(
+                tokio::time::timeout(Duration::from_secs(2), server)
+                    .await
+                    .expect("client must disconnect")
+                    .unwrap(),
+                !cancel
+            );
+            let events = playback.events.lock().unwrap();
+            let bytes = pcm_integration_live_bytes(&events);
+            assert!(!bytes.is_empty());
+            assert!(bytes.len() <= 9_600);
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|e| matches!(e, TtsPlaybackEvent::Error(_)))
+                    .count(),
+                usize::from(!cancel)
+            );
+            assert!(
+                matches!(events.last(), Some(TtsPlaybackEvent::End(end)) if matches!((&end.status,cancel),(TtsFinishStatus::Cancelled,true)|(TtsFinishStatus::Error,false)))
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn pcm_integration_file_and_snapshot_exact_wav() {
+        use wiremock::{
+            matchers::{body_json, method, path},
+            Mock, MockServer, ResponseTemplate,
+        };
+        let server = MockServer::start().await;
+        let raw = vec![1, 0, 255, 127, 0, 128, 255, 255];
+        Mock::given(method("POST"))
+            .and(path("/v1/audio/speech"))
+            .and(body_json(pcm_integration_payload("Fixture.")))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(raw.clone(), "audio/pcm"))
+            .expect(3)
+            .mount(&server)
+            .await;
+        let service = TtsService::init_from_config(&pcm_integration_config(&server.uri())).await;
+        let expected = wrap_pcm_s16le_as_wav(&raw, 24_000, 1).unwrap();
+        assert_eq!(
+            service.synthesize_text("Fixture.", None).await.unwrap(),
+            expected
+        );
+        assert_eq!(
+            service
+                .execution_snapshot(None, None)
+                .await
+                .unwrap()
+                .synthesize("Fixture.")
+                .await
+                .unwrap(),
+            expected
+        );
+        for id in ["new", "cached"] {
+            let playback = RecordingPlayback::default();
+            service
+                .speak(
+                    &playback,
+                    None,
+                    "Fixture.".into(),
+                    Some("template:pcm".into()),
+                    None,
+                    id.into(),
+                )
+                .await
+                .unwrap();
+            let events = playback.events.lock().unwrap();
+            assert_eq!(pcm_integration_live_bytes(&events), raw);
+        }
+        assert_eq!(server.received_requests().await.unwrap().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn pcm_integration_file_consumers_reject_late_partial_frame() {
+        use std::time::Duration;
+        for snapshot in [false, true] {
+            let (origin, release, server) =
+                pcm_integration_gated_server([1u8, 0].repeat(4_800), vec![77]).await;
+            let service = TtsService::init_from_config(&pcm_integration_config(&origin)).await;
+            release.send(()).unwrap();
+            let result = tokio::time::timeout(Duration::from_secs(5), async {
+                if snapshot {
+                    service
+                        .execution_snapshot(None, None)
+                        .await
+                        .unwrap()
+                        .synthesize("Fixture.")
+                        .await
+                } else {
+                    service.synthesize_text("Fixture.", None).await
+                }
+            })
+            .await
+            .unwrap();
+            assert!(
+                result.is_err(),
+                "must not export a valid-looking WAV from a malformed stream"
+            );
+            assert!(server.await.unwrap());
+            assert_eq!(service.cache.read().await.len(), 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn pcm_integration_multiple_sentences_preserve_order_and_stop_on_closed_output() {
+        use wiremock::{
+            matchers::{body_json, method, path},
+            Mock, MockServer, ResponseTemplate,
+        };
+        // A synchronous closed/overloaded output sink is the backend failure
+        // contract, not a claim of feedback/backpressure from real WebView.
+        #[derive(Default)]
+        struct PendingSink {
+            state: SyncMutex<(usize, Vec<TtsPlaybackEvent>)>,
+        }
+        impl TtsPlayback for PendingSink {
+            fn emit(&self, event: TtsPlaybackEvent) -> Result<(), String> {
+                let mut state = self.state.lock().unwrap();
+                if let TtsPlaybackEvent::Audio(audio) = &event {
+                    if audio.data.len() > 1_000_000 - state.0 {
+                        return Err("fixture pending audio limit".into());
+                    }
+                    state.0 += audio.data.len();
+                }
+                state.1.push(event);
+                Ok(())
+            }
+        }
+        let server = MockServer::start().await;
+        for (text, value) in [("One.", 1u8), ("Two.", 2u8), ("Three.", 3u8)] {
+            Mock::given(method("POST"))
+                .and(path("/v1/audio/speech"))
+                .and(body_json(pcm_integration_payload(text)))
+                .respond_with(
+                    ResponseTemplate::new(200).set_body_raw(vec![value; 640_000], "audio/pcm"),
+                )
+                .mount(&server)
+                .await;
+        }
+        let service = TtsService::init_from_config(&pcm_integration_config(&server.uri())).await;
+        let sink = PendingSink::default();
+        assert!(service
+            .speak(
+                &sink,
+                None,
+                "One.Two.Three.".into(),
+                Some("template:pcm".into()),
+                None,
+                "long".into()
+            )
+            .await
+            .is_err());
+        let reqs = server.received_requests().await.unwrap();
+        assert_eq!(
+            reqs.len(),
+            2,
+            "must not initiate a third sentence after closed output"
+        );
+        assert_eq!(
+            service.cache.read().await.len(),
+            1,
+            "only completed first sentence cached"
+        );
+        let state = sink.state.lock().unwrap();
+        let bytes = pcm_integration_live_bytes(&state.1);
+        assert_eq!(bytes.len(), state.0);
+        assert!(bytes.len() > 640_000 && bytes.len() <= 1_000_000);
+        assert!(bytes[..640_000].iter().all(|&v| v == 1));
+        assert!(bytes[640_000..].iter().all(|&v| v == 2));
+        assert!(
+            matches!(state.1.last(),Some(TtsPlaybackEvent::End(end)) if matches!(end.status,TtsFinishStatus::Error))
+        );
     }
 }

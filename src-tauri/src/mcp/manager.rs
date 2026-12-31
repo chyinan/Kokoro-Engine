@@ -144,10 +144,9 @@ impl McpManager {
     }
 
     fn persist_configs(&mut self, configs: Vec<McpServerConfig>) -> Result<(), KokoroError> {
-        let content = serde_json::to_string_pretty(&configs)
-            .map_err(|e| KokoroError::Config(format!("Serialize error: {e}")))?;
-        std::fs::write(&self.config_path, content)
-            .map_err(|e| KokoroError::Io(format!("Write error: {e}")))?;
+        // Participate in the same atomic writer and backup-restore freeze as
+        // the other provider configurations.
+        crate::config::save_json_config(Path::new(&self.config_path), &configs, "MCP")?;
         self.configs = configs;
         Ok(())
     }

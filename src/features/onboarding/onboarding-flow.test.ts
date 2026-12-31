@@ -68,6 +68,16 @@ describe("onboarding flow", () => {
     });
   });
 
+  test.each(["connection-test-failed", "connection-test-succeeded"] as const)(
+    "resumes the provider editor after %s, even when a previous provider was saved", event => {
+      const configured = configureThroughProvider();
+      const checked = onboardingFlowReducer(configured, event === "connection-test-failed"
+        ? { type: event, error: "unavailable" } : { type: event });
+      const editing = onboardingFlowReducer(checked, { type: "edit-provider" });
+      const resumed = resumeOnboarding(dismissOnboarding(editing));
+      expect(resumed).toMatchObject({ step: "provider", providerId: "ollama", dismissed: false });
+    });
+
   test("dismissal preserves the draft and resume returns to its step", () => {
     const configured = configureThroughProvider();
     const dismissed = dismissOnboarding(configured);

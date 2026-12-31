@@ -14,7 +14,7 @@ use async_openai::types::chat::{
 };
 use async_trait::async_trait;
 use eventsource_stream::Eventsource;
-use futures::{channel::mpsc, SinkExt, Stream, StreamExt};
+use futures::{SinkExt, Stream, StreamExt};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -128,6 +128,8 @@ impl AnthropicProvider {
         let mut stream = response.bytes_stream().eventsource();
         Ok(Box::pin(driven_stream(|mut tx| async move {
             let mut pending_tool_calls: HashMap<usize, PendingAnthropicToolCall> = HashMap::new();
+            let mut completed_tool_calls = Vec::new();
+            let mut completed = false;
 
             while let Some(event_result) = stream.next().await {
                 let event = match event_result {
@@ -141,6 +143,7 @@ impl AnthropicProvider {
                 };
 
                 if event.data == "[DONE]" {
+                    completed = true;
                     break;
                 }
 
@@ -208,15 +211,7 @@ impl AnthropicProvider {
                         if let Some(index) = parsed.index {
                             if let Some(call) = pending_tool_calls.remove(&index) {
                                 match finalize_tool_call(call) {
-                                    Ok(tool_call) => {
-                                        if tx
-                                            .send(Ok(LlmStreamEvent::ToolCall(tool_call)))
-                                            .await
-                                            .is_err()
-                                        {
-                                            return;
-                                        }
-                                    }
+                                    Ok(tool_call) => completed_tool_calls.push(tool_call),
                                     Err(error) => {
                                         let _ = tx.send(Err(error)).await;
                                         return;
@@ -224,6 +219,10 @@ impl AnthropicProvider {
                                 }
                             }
                         }
+                    }
+                    "message_stop" => {
+                        completed = true;
+                        break;
                     }
                     "error" => {
                         let message =
@@ -237,7 +236,22 @@ impl AnthropicProvider {
                 }
             }
 
-            let _ = emit_pending_tool_calls(&mut tx, pending_tool_calls).await;
+            // content_block_stop completes an individual tool call, not the
+            // whole response. Never emit calls from an interrupted message.
+            if !completed || !pending_tool_calls.is_empty() {
+                let _ = tx
+                    .send(Err(
+                        "Anthropic stream ended before the message and its tool calls completed"
+                            .into(),
+                    ))
+                    .await;
+                return;
+            }
+            for call in completed_tool_calls {
+                if tx.send(Ok(LlmStreamEvent::ToolCall(call))).await.is_err() {
+                    return;
+                }
+            }
         })))
     }
 
@@ -752,28 +766,14 @@ fn finalize_tool_call(pending: PendingAnthropicToolCall) -> Result<LlmToolCall, 
         })?
     };
 
+    if pending.name.trim().is_empty() || !input.is_object() {
+        return Err("Invalid Anthropic streamed tool call name or input object".into());
+    }
     Ok(LlmToolCall {
         id: pending.id,
         name: pending.name,
         args: anthropic_input_to_args(&input),
     })
-}
-
-async fn emit_pending_tool_calls(
-    tx: &mut mpsc::Sender<Result<LlmStreamEvent, String>>,
-    pending_tool_calls: HashMap<usize, PendingAnthropicToolCall>,
-) -> Result<(), ()> {
-    let mut indexed = pending_tool_calls.into_iter().collect::<Vec<_>>();
-    indexed.sort_by_key(|(index, _)| *index);
-
-    for (_, pending) in indexed {
-        let tool_call = finalize_tool_call(pending).map_err(|_| ())?;
-        tx.send(Ok(LlmStreamEvent::ToolCall(tool_call)))
-            .await
-            .map_err(|_| ())?;
-    }
-
-    Ok(())
 }
 
 fn anthropic_input_to_args(input: &Value) -> HashMap<String, String> {
@@ -960,6 +960,135 @@ mod tests {
             args.get("filters").map(String::as_str),
             Some("[\"a\",\"b\"]")
         );
+    }
+
+    fn sse_event(event: serde_json::Value) -> String {
+        format!(
+            "event: {}\ndata: {}\n\n",
+            event["type"].as_str().unwrap(),
+            event
+        )
+    }
+
+    #[tokio::test]
+    async fn stream_requires_message_stop_or_compatible_done_marker() {
+        use crate::llm::messages::user_text_message;
+        use crate::llm::provider::{LlmProvider, LlmStreamEvent};
+        use futures::StreamExt;
+
+        for (tool, close_block, terminal, valid_input, expected_ok) in [
+            (false, false, "", true, false),
+            (false, true, "message_stop", true, true),
+            (false, true, "done", true, true),
+            (true, false, "", true, false),
+            (true, true, "", true, false),
+            (true, false, "message_stop", true, false),
+            (true, true, "message_stop", true, true),
+            (true, true, "done", true, true),
+            (true, true, "message_stop", false, false),
+            (true, true, "error", true, false),
+        ] {
+            let server = MockServer::start().await;
+            let mut body = sse_event(json!({
+                "type": "message_start",
+                "message": {"id": "msg-1", "type": "message", "role": "assistant",
+                    "content": [], "model": "test", "stop_reason": null,
+                    "stop_sequence": null, "usage": {"input_tokens": 2, "output_tokens": 1}}
+            }));
+            if tool {
+                body.push_str(&sse_event(json!({
+                    "type": "content_block_start", "index": 0,
+                    "content_block": {"type": "tool_use", "id": "tool-1", "name": "wave", "input": {}}
+                })));
+                body.push_str(&sse_event(json!({
+                    "type": "content_block_delta", "index": 0,
+                    "delta": {"type": "input_json_delta", "partial_json": "{"}
+                })));
+                if valid_input {
+                    body.push_str(&sse_event(json!({
+                        "type": "content_block_delta", "index": 0,
+                        "delta": {"type": "input_json_delta", "partial_json": "}"}
+                    })));
+                }
+            } else {
+                body.push_str(&sse_event(json!({
+                    "type": "content_block_start", "index": 0,
+                    "content_block": {"type": "text", "text": ""}
+                })));
+                body.push_str(&sse_event(json!({
+                    "type": "content_block_delta", "index": 0,
+                    "delta": {"type": "text_delta", "text": "hello"}
+                })));
+            }
+            if close_block {
+                body.push_str(&sse_event(
+                    json!({"type": "content_block_stop", "index": 0}),
+                ));
+            }
+            match terminal {
+                "message_stop" => {
+                    body.push_str(&sse_event(json!({
+                        "type": "message_delta",
+                        "delta": {"stop_reason": if tool { "tool_use" } else { "end_turn" },
+                            "stop_sequence": null}, "usage": {"output_tokens": 3}
+                    })));
+                    body.push_str(&sse_event(json!({"type": "message_stop"})));
+                }
+                "done" => body.push_str("data: [DONE]\n\n"),
+                "error" => body.push_str(&sse_event(json!({
+                    "type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}
+                }))),
+                _ => {}
+            }
+            Mock::given(method("POST"))
+                .and(path("/v1/messages"))
+                .respond_with(ResponseTemplate::new(200).set_body_raw(body, "text/event-stream"))
+                .mount(&server)
+                .await;
+            let provider = AnthropicProvider::new("test-key".into(), Some(server.uri()), None);
+            let messages = vec![user_text_message("hello").into()];
+            let stream = if tool {
+                provider
+                    .chat_stream_with_tools_rich(
+                        messages,
+                        None,
+                        vec![LlmToolDefinition {
+                            name: "wave".into(),
+                            description: "Wave hello".into(),
+                            parameters: Vec::new(),
+                        }],
+                    )
+                    .await
+                    .unwrap()
+            } else {
+                provider.chat_stream_rich(messages, None).await.unwrap()
+            };
+            let events = stream.collect::<Vec<_>>().await;
+            if tool {
+                if expected_ok {
+                    assert!(
+                        matches!(events.as_slice(), [Ok(LlmStreamEvent::ToolCall(call))] if
+                        call.id == "tool-1" && call.name == "wave" && call.args.is_empty()),
+                        "terminal={terminal:?}, events={events:?}"
+                    );
+                } else {
+                    assert!(matches!(events.as_slice(), [Err(_)]),
+                        "closed={close_block}, terminal={terminal:?}, valid={valid_input}, events={events:?}");
+                }
+            } else {
+                assert!(
+                    matches!(events.first(), Some(Ok(LlmStreamEvent::Text(text))) if text == "hello")
+                );
+                if expected_ok {
+                    assert_eq!(events.len(), 1);
+                } else {
+                    assert!(
+                        matches!(events.get(1), Some(Err(message)) if message.contains("ended before"))
+                    );
+                    assert_eq!(events.len(), 2);
+                }
+            }
+        }
     }
 
     #[tokio::test]

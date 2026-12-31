@@ -16,6 +16,8 @@ import type { ProviderConfigData } from "@/core/types/mod";
 import { getTtsVoiceOptions, isOpenAITtsModelVoiceSupported, isReferenceCloneProviderType, normalizeTtsVoice, stripTtsProviderVoiceId } from "./tts-voice";
 import { TtsProviderCard } from "./TtsProviderCard";
 import { SettingsSlider } from "./SettingsSlider";
+import { connectionTemplate, createTemplateConnection, templateDisplayLabel, TemplateImporter } from "./TemplateTtsConnection";
+import type { VoiceTemplate } from "@/lib/voice-template.mjs";
 
 const providerTypeLabel = (providerType: string) =>
     providerType === "headtts" ? "HeadTTS" :
@@ -24,6 +26,7 @@ const providerTypeLabel = (providerType: string) =>
 
 export interface TtsTabProps {
     ttsConfig: TtsSystemConfig | null;
+    committedTtsConfig?: TtsSystemConfig | null;
     onTtsConfigChange: (config: TtsSystemConfig) => void;
     providers: ProviderStatus[];
     voices: VoiceProfile[];
@@ -91,7 +94,7 @@ function useTtsPreview() {
 }
 
 export default function TtsTab({
-    ttsConfig, onTtsConfigChange,
+    ttsConfig, committedTtsConfig, onTtsConfigChange,
     providers, voices, isTtsLoading, onRefresh,
     ttsEnabled, onTtsEnabledChange,
     ttsProviderId, onTtsProviderIdChange,
@@ -105,7 +108,22 @@ export default function TtsTab({
     const { t } = useTranslation();
     const speedSliderId = useId();
     const pitchSliderId = useId();
+    // An exiting animated provider card can still receive events from its mounted form.
+    // Resolve every card action against the latest config and its stable connection ID.
+    const configurationRef = useRef(ttsConfig);
+    configurationRef.current = ttsConfig;
     const activeProvider = ttsConfig?.providers.find(p => p.id === ttsProviderId);
+    const activeTemplate = connectionTemplate(activeProvider);
+    const isActiveTemplate = activeProvider?.provider_type === "template_wav";
+    const templateVoiceOverride = activeTemplate && Object.values(activeTemplate.bindings).includes("voice.id");
+    const committedProvider = committedTtsConfig?.providers.find(p => p.id === ttsProviderId);
+    // A removed or uncommitted template must never send a preview to the old destination.
+    // Non-template providers may historically have arbitrary IDs starting with "template:".
+    const missingTemplate = !activeProvider && ttsProviderId.startsWith("template:");
+    const previewBlocked = missingTemplate || (isActiveTemplate && (
+        !activeTemplate || !activeProvider.enabled || !committedProvider?.enabled ||
+        JSON.stringify(activeProvider) !== JSON.stringify(committedProvider)
+    ));
     const isActiveReferenceCloneProvider = isReferenceCloneProviderType(activeProvider?.provider_type);
     const isActiveOpenAI = activeProvider?.provider_type === "openai";
     const isActiveRealtime = activeProvider?.provider_type === "openai_realtime";
@@ -155,9 +173,19 @@ export default function TtsTab({
         setEditingProviderId(newId);
     };
 
-    const updateProviderConfig = (index: number, patch: Partial<ProviderConfigData>) => {
+    const importTemplate = (template: VoiceTemplate) => {
         if (!ttsConfig) return;
-        const provider = ttsConfig.providers[index];
+        const provider = createTemplateConnection(template, ttsConfig.providers);
+        onTtsConfigChange({ ...ttsConfig, providers: [...ttsConfig.providers, provider] });
+        setEditingProviderId(provider.id);
+    };
+
+    const updateProviderConfig = (id: string, patch: Partial<ProviderConfigData>) => {
+        const current = configurationRef.current;
+        const index = current?.providers.findIndex(p => p.id === id) ?? -1;
+        if (!current || index < 0) return;
+        const provider = current.providers[index];
+        if (provider.provider_type === "template_wav" && provider.id === ttsProviderId) stopPreview();
         const updated = { ...provider, ...patch };
         if (provider.provider_type === "openai" && patch.model !== undefined) {
             const isActive = provider.id === ttsProviderId;
@@ -171,20 +199,22 @@ export default function TtsTab({
                 }
             }
         }
-        const newProviders = [...ttsConfig.providers];
+        const newProviders = [...current.providers];
         newProviders[index] = updated;
-        onTtsConfigChange({ ...ttsConfig, providers: newProviders });
+        const next = { ...current, providers: newProviders };
+        configurationRef.current = next;
+        onTtsConfigChange(next);
     };
 
-    const removeProvider = (index: number) => {
-        if (!ttsConfig) return;
-        if (ttsConfig.providers[index].id === "browser") return;
-
-        const newProviders = ttsConfig.providers.filter((_, i) => i !== index);
-        onTtsConfigChange({ ...ttsConfig, providers: newProviders });
-        if (editingProviderId === ttsConfig.providers[index].id) {
-            setEditingProviderId(null);
-        }
+    const removeProvider = (id: string) => {
+        const current = configurationRef.current;
+        const provider = current?.providers.find(p => p.id === id);
+        if (!current || !provider || provider.id === "browser") return;
+        if (id === ttsProviderId && provider.provider_type === "template_wav") stopPreview();
+        const next = { ...current, providers: current.providers.filter(p => p.id !== id) };
+        configurationRef.current = next;
+        onTtsConfigChange(next);
+        setEditingProviderId(previous => previous === id ? null : previous);
     };
 
     return (
@@ -221,16 +251,28 @@ export default function TtsTab({
                         options={
                             providers.length === 0
                                 ? [{ value: "browser", label: t("settings.tts.active_settings.browser") }]
-                                : providers.map(p => ({
-                                    value: p.id,
-                                    label: `${p.id.toUpperCase()}${p.available ? "" : " " + t("settings.tts.active_settings.unavailable")}`,
-                                }))
+                                : providers.map(p => {
+                                    const config = ttsConfig?.providers.find(provider => provider.id === p.id);
+                                    const label = config?.provider_type === "template_wav" ? templateDisplayLabel(config) : p.id.toUpperCase();
+                                    return {
+                                        value: p.id,
+                                        label: label + (p.available ? "" : " " + t("settings.tts.active_settings.unavailable")),
+                                    };
+                                })
                         }
                     />
                 </div>
 
                 {/* Voice Selector — hidden for reference-clone providers */}
-                {!isActiveReferenceCloneProvider && (
+                {isActiveTemplate && templateVoiceOverride && (
+                    <label className={labelClasses}>
+                        {t("settings.tts.templates.voice_override")}
+                        <input aria-label={t("settings.tts.templates.voice_override")} value={ttsVoice}
+                            className={clsx(inputClasses, "font-mono text-xs")}
+                            onChange={e => { stopPreview(); onTtsVoiceChange(e.target.value); }} />
+                    </label>
+                )}
+                {!isActiveTemplate && !missingTemplate && !isActiveReferenceCloneProvider && (
                     <div>
                         <label className={labelClasses}>{t("settings.tts.active_settings.voice")}</label>
                         {isActiveOpenAI && customVoiceProviderId === ttsProviderId ? (
@@ -288,7 +330,7 @@ export default function TtsTab({
                 )}
 
                 {/* Speed */}
-                <div>
+                {!isActiveTemplate && <div>
                     <label htmlFor={speedSliderId} className={labelClasses}>
                         {isActiveRealtime
                             ? t("settings.tts.active_settings.realtime_speed")
@@ -309,7 +351,7 @@ export default function TtsTab({
                             {isActiveRealtime ? realtimeSpeed : ttsSpeed}x
                         </span>
                     </div>
-                </div>
+                </div>}
 
                 {/* Pitch — only show if selected provider supports it */}
                 {providers.find(p => p.id === ttsProviderId)?.capabilities.supports_pitch && (
@@ -337,12 +379,16 @@ export default function TtsTab({
                 <div className="pt-2">
                     <div className="flex gap-2">
                         <button
-                            onClick={() => startPreview(ttsProviderId, ttsVoice, ttsSpeed, ttsPitch)}
+                            disabled={previewBlocked}
+                            onClick={() => {
+                                if (!previewBlocked) startPreview(ttsProviderId,
+                                    isActiveTemplate && !templateVoiceOverride ? "" : ttsVoice, ttsSpeed, ttsPitch);
+                            }}
                             className={clsx(
                                 "flex-1 py-2.5 rounded-lg text-xs font-heading font-semibold tracking-wider uppercase transition-all",
                                 "border border-[var(--color-accent)]/40 text-[var(--color-accent)]",
                                 "hover:bg-[var(--color-accent)]/10 hover:border-[var(--color-accent)]",
-                                "active:scale-[0.98]"
+                                "active:scale-[0.98] disabled:opacity-50"
                             )}
                         >
                             {t("settings.tts.active_settings.test")}
@@ -355,6 +401,9 @@ export default function TtsTab({
                             {t("settings.tts.active_settings.stop_test")}
                         </button>
                     </div>
+                    {previewBlocked && <p className="text-[10px] text-[var(--color-text-muted)]">
+                        {t("settings.tts.templates.save_before_preview")}
+                    </p>}
                     {isActiveRealtime && (
                         <p className="mt-2 text-[10px] text-[var(--color-text-muted)]">
                             {t("settings.tts.active_settings.ai_generated")}
@@ -386,14 +435,14 @@ export default function TtsTab({
                 </div>
 
                 <div className="space-y-3">
-                    {ttsConfig?.providers.map((provider, index) => (
+                    {ttsConfig?.providers.map(provider => (
                         <TtsProviderCard
                             key={provider.id}
                             provider={provider}
                             expanded={editingProviderId === provider.id}
                             onToggle={() => setEditingProviderId(editingProviderId === provider.id ? null : provider.id)}
-                            onRemove={() => removeProvider(index)}
-                            onUpdate={patch => updateProviderConfig(index, patch)}
+                            onRemove={() => removeProvider(provider.id)}
+                            onUpdate={patch => updateProviderConfig(provider.id, patch)}
                             voices={voices}
                             activeVoice={provider.id === ttsProviderId
                                 ? { value: ttsVoice, onChange: onTtsVoiceChange }
@@ -401,6 +450,8 @@ export default function TtsTab({
                         />
                     ))}
                 </div>
+
+                {ttsConfig && <TemplateImporter onImport={importTemplate} />}
 
                 {/* Add Provider Dropdown */}
                 <div className="pt-2">

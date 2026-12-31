@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { open, save } from "@tauri-apps/plugin-dialog";
+import { confirm, open, save } from "@tauri-apps/plugin-dialog";
 import { migrateLegacyCharactersToSqlite } from "@/lib/legacy-character-migration";
 import {
   exportData, getKokoroErrorMessage, importData, previewImport, runAutoBackupNow, saveAutoBackupConfig,
@@ -70,11 +70,14 @@ export function useModBackup() {
   }) => {
     const filePath = backupStatus.importFilePath;
     if (!filePath) return;
-    setBackupStatus(prev => ({ ...prev, phase: "importing", message: t("settings.backup.importing") }));
     try {
       const importDb = options.import_database ?? true;
       const importConfigs = options.import_configs ?? true;
       const conflictStrategy = options.conflict_strategy ?? "overwrite";
+      // Mod settings use the same native import owner. Confirm the conditional
+      // process exit before applying settings rather than treating a reload as a restart.
+      if (importConfigs && !await confirm(t("settings.backup.restore_exit_hint"))) return;
+      setBackupStatus(prev => ({ ...prev, phase: "importing", message: t("settings.backup.importing") }));
 
       if (importDb) {
         await migrateLegacyCharactersToSqlite();
@@ -100,11 +103,13 @@ export function useModBackup() {
       });
       setBackupStatus({
         phase: "imported",
-        message: legacyTelegramSkip
-          ? `${summary}\n${t('settings.backup.legacy_telegram_skipped.' + legacyTelegramSkip)}`
-          : summary,
+        message: [
+          summary,
+          ...(legacyTelegramSkip ? [t('settings.backup.legacy_telegram_skipped.' + legacyTelegramSkip)] : []),
+          ...(result.imported_configs > 0 ? [t('settings.backup.restore_exit_completed')] : []),
+        ].join('\n'),
       });
-      if (!legacyTelegramSkip || importDb || result.imported_configs > 0) {
+      if (result.imported_configs === 0 && (!legacyTelegramSkip || importDb)) {
         window.setTimeout(() => window.location.reload(), 1500);
       }
     } catch (error) {

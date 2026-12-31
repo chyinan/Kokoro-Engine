@@ -13,8 +13,7 @@ pub(crate) async fn initialize(
 ) -> anyhow::Result<AIOrchestrator> {
     std::fs::create_dir_all(directory)?;
     let db_path = directory.join("kokoro.db");
-    let db_url = format!("sqlite:///{}", db_path.to_string_lossy().replace('\\', "/"));
-    let state = AIOrchestrator::new_with_lifecycle(&db_url, lifecycle).await?;
+    let state = AIOrchestrator::open_file_with_lifecycle(&db_path, lifecycle).await?;
     crate::chat::settings::restore_preferences(&state, directory).await;
     if let Some(prompt) =
         crate::config::load_jailbreak_prompt(&directory.join("jailbreak_prompt.json"))
@@ -100,6 +99,32 @@ async fn restore_legacy_selection(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn startup_opens_literal_profile_directory() {
+        let root = tempfile::tempdir().unwrap();
+        for name in ["ordinary profile", "literal%20profile"] {
+            let profile = root.path().join(name);
+            let state = initialize(
+                &profile,
+                &VisionConfig::default(),
+                &ActivationCoordinator::default(),
+                AppLifecycle::new(),
+            )
+            .await
+            .unwrap();
+            let exists: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'memories'",
+            )
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+            assert_eq!(exists, 1);
+            state.db.close().await;
+            assert!(profile.join("kokoro.db").is_file());
+        }
+        assert!(!root.path().join("literal profile").exists());
+    }
 
     #[tokio::test]
     async fn legacy_selection_only_restores_owned_history_and_keeps_the_latest_window() {

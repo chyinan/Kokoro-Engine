@@ -92,6 +92,8 @@ impl Aligner {
     fn load(dir: &Path) -> Option<Self> {
         let [model, dictionary] = super::alignment_install::read_verified(dir)?;
         let dict = serde_json::from_slice(&dictionary).ok()?;
+        #[cfg(not(test))]
+        crate::ort_runtime::ensure_available().ok()?;
         let session = Session::builder()
             .ok()?
             .with_intra_threads(2)

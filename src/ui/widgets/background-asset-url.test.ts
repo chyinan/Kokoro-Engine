@@ -14,6 +14,17 @@ describe("background asset URL mapping", () => {
     expect(convertFileSrc).toHaveBeenCalledWith("C:/app/characters/kokoro/background.webp");
   });
 
+  it("uses the package source to distinguish POSIX filesystem paths from public URLs", () => {
+    const convertFileSrc = vi.fn((path: string) => "asset://localhost/" + encodeURIComponent(path));
+    for (const path of ["/home/player/.local/share/com.chyin.kokoro/characters/room.webp",
+      "/Users/player/Library/Application Support/com.chyin.kokoro/characters/room.webp"]) {
+      expect(mapBackgroundAssetUrl(path, convertFileSrc, "package")).toBe("asset://localhost/" + encodeURIComponent(path));
+    }
+    expect(mapBackgroundAssetUrl("/backgrounds/default-cozy-room.png", convertFileSrc))
+      .toBe("/backgrounds/default-cozy-room.png");
+    expect(convertFileSrc).toHaveBeenCalledTimes(2);
+  });
+
   it("preserves already browser-addressable background URLs", () => {
     const convertFileSrc = vi.fn((path: string) => `asset://${path}`);
 

@@ -2,3 +2,6 @@ src-tauri/migrations/*.sql text eol=lf
 .githooks/* text eol=lf
 src/lib/generated/ipc.ts text eol=lf
 src-tauri/resources/vrm/*.vrm binary
+
+# Upstream runtime notices are redistributed byte-for-byte.
+src-tauri/resources/licenses/onnxruntime/* -text linguist-vendored

@@ -100,16 +100,20 @@ export default function ChatPanel({
         void chatApplication.cancel().catch(reportError).finally(() => setIsStopping(false));
     }, [reportError]);
     const handleConversationSelection = useCallback(async (id: string | null) => {
-        if (switchingConversation.current) return;
+        if (switchingConversation.current) return false;
         switchingConversation.current = true;
         setIsSwitchingConversation(true);
-        try { await chatApplication.selectConversation(id); } catch (error) { reportError(error); }
-        finally { switchingConversation.current = false; setIsSwitchingConversation(false); }
-    }, [reportError]);
-    const handleStartEmptyConversation = useCallback(async () => {
-        await handleConversationSelection(null);
-        return true;
-    }, [handleConversationSelection]);
+        try {
+            await chatApplication.selectConversation(id);
+            return true;
+        } finally {
+            switchingConversation.current = false;
+            setIsSwitchingConversation(false);
+        }
+    }, []);
+    const handleStartEmptyConversation = useCallback(
+        () => handleConversationSelection(null), [handleConversationSelection]
+    );
     const submittingRef = useRef(false);
     const sendDraft = useCallback(async (draftText: string, draftImages: string[] = [], camera: string | null = null) => {
         if (submittingRef.current) return;

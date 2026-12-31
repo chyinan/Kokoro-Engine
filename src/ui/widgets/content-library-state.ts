@@ -33,12 +33,15 @@ export type InstalledContentPackage = {
   readonly contentType: ContentLibraryTab;
   readonly id: string;
   readonly version: string;
+  readonly name?: string;
 };
 
 export type ContentLibraryState = {
   readonly activeTab: ContentLibraryTab;
   readonly pending: ContentPendingOperation | null;
   readonly installedVersions: Readonly<Record<string, string>>;
+  /** Keep every installed character version, not just the newest marketplace badge. */
+  readonly characterPackages: ReadonlyArray<InstalledContentPackage>;
   readonly error: ContentActionableError | null;
   readonly urlWarning: ContentUrlWarning | null;
 };
@@ -46,7 +49,7 @@ export type ContentLibraryState = {
 export type ContentLibraryEvent =
   | { readonly type: "tab-selected"; readonly tab: ContentLibraryTab }
   | { readonly type: "operation-started"; readonly operation: ContentOperation; readonly contentType: ContentLibraryTab; readonly entryId: string }
-  | { readonly type: "operation-succeeded"; readonly operation: ContentOperation; readonly contentType: ContentLibraryTab; readonly entryId: string; readonly version?: string }
+  | { readonly type: "operation-succeeded"; readonly operation: ContentOperation; readonly contentType: ContentLibraryTab; readonly entryId: string; readonly version?: string; readonly name?: string }
   | { readonly type: "operation-failed"; readonly operation: ContentOperation; readonly contentType: ContentLibraryTab; readonly entryId: string; readonly error: unknown }
   | { readonly type: "url-warning-opened"; readonly url: string; readonly contentType: ContentLibraryTab }
   | { readonly type: "installed-refreshed"; readonly scope?: ContentLibraryTab; readonly packages: ReadonlyArray<InstalledContentPackage> }
@@ -69,6 +72,9 @@ export function createContentLibraryState(
     activeTab: "character",
     pending: null,
     installedVersions: normalizedInstalledVersions,
+    characterPackages: Object.entries(normalizedInstalledVersions)
+      .filter(([key]) => key.startsWith("character:"))
+      .map(([key, version]) => ({ contentType: "character", id: key.slice("character:".length), version })),
     error: null,
     urlWarning: null,
   };
@@ -95,18 +101,42 @@ export function reduceContentLibraryState(
     case "operation-succeeded": {
       const installedVersions = { ...state.installedVersions };
       const key = contentKey(event.contentType, event.entryId);
-      if (event.operation === "remove") {
+      let characterPackages = state.characterPackages;
+      if (event.contentType === "character") {
+        if (event.operation === "remove") {
+          characterPackages = characterPackages.filter(pkg => pkg.id !== event.entryId
+            || (event.version !== undefined && pkg.version !== event.version));
+        } else if (event.version && isValidContentId(event.entryId) && isValidContentVersion(event.version)) {
+          characterPackages = [
+            ...characterPackages.filter(pkg => pkg.id !== event.entryId || pkg.version !== event.version),
+            { contentType: "character", id: event.entryId, version: event.version, name: event.name },
+          ];
+        }
+        delete installedVersions[key];
+        for (const pkg of characterPackages) {
+          if (pkg.id === event.entryId && (!installedVersions[key]
+            || compareContentVersions(pkg.version, installedVersions[key]) > 0)) {
+            installedVersions[key] = pkg.version;
+          }
+        }
+      } else if (event.operation === "remove") {
         delete installedVersions[key];
       } else if (event.version && isValidContentId(event.entryId) && isValidContentVersion(event.version)) {
         installedVersions[key] = event.version;
       }
-      return { ...state, pending: null, installedVersions, error: null };
+      return { ...state, pending: null, installedVersions, characterPackages, error: null };
     }
     case "installed-refreshed": {
       const prefix = event.scope ? event.scope + ":" : "";
       const installedVersions: Record<string, string> = prefix
         ? Object.fromEntries(Object.entries(state.installedVersions).filter(([key]) => !key.startsWith(prefix)))
         : {};
+      const characterPackages = event.scope === "mod" ? state.characterPackages
+        : Array.from(new Map(
+          event.packages
+            .filter(pkg => pkg.contentType === "character" && isValidContentId(pkg.id) && isValidContentVersion(pkg.version))
+            .map(pkg => [pkg.id + "@" + pkg.version, pkg]),
+        ).values());
       for (const packageEntry of event.packages) {
         if (isValidContentType(packageEntry.contentType)
           && isValidContentId(packageEntry.id)
@@ -118,7 +148,7 @@ export function reduceContentLibraryState(
           }
         }
       }
-      return { ...state, installedVersions };
+      return { ...state, installedVersions, characterPackages };
     }
     case "operation-failed":
       return {

@@ -66,6 +66,10 @@ jobs:
       - name: Build frontend
         run: npm run build
 
+      - name: Prepare pinned ONNX Runtime for bundling
+        shell: bash
+        run: bash .github/scripts/prepare-macos-ort.sh "${{ matrix.arch }}"
+
       - name: Build macOS app (${{ matrix.arch }})
         env:
           APPLE_SIGNING_IDENTITY: "-"
@@ -84,6 +88,14 @@ jobs:
           for file in *.dmg; do
             mv "$file" "${file%.dmg}-${{ matrix.release_suffix }}.dmg"
           done
+
+      - name: Verify signed ONNX Runtime in APP and DMG
+        shell: bash
+        run: |
+          bundle="src-tauri/target/${{ matrix.target }}/release/bundle"
+          bash .github/scripts/verify-macos-ort.sh "${{ matrix.arch }}" \
+            "$bundle/macos/Kokoro Engine.app" \
+            "$bundle"/dmg/*-${{ matrix.release_suffix }}.dmg
 
       - name: List bundle output
         run: find src-tauri/target/${{ matrix.target }}/release/bundle -type f | sort

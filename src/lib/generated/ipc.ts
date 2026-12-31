@@ -117,7 +117,7 @@ export const commands = {
 	/**  Only the current day's confirmed labels cross into the idle-chat context. */
 	setTodayAnniversaries: (characterId: string, day: string, titles: string[], options?: InvokeOptions) => __TAURI_INVOKE<null>("set_today_anniversaries", { characterId, day, titles }, options),
 	listMemories: (request: ListMemoriesRequest_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<Response<ListMemoriesResponse_Serialize>>("list_memories", { request }, options),
-	updateMemory: (request: UpdateMemoryRequest, options?: InvokeOptions) => __TAURI_INVOKE<null>("update_memory", { request }, options),
+	updateMemory: (request: UpdateMemoryRequest_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<null>("update_memory", { request }, options),
 	deleteMemory: (request: DeleteMemoryRequest, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_memory", { request }, options),
 	updateMemoryTier: (request: UpdateMemoryTierRequest, options?: InvokeOptions) => __TAURI_INVOKE<null>("update_memory_tier", { request }, options),
 	runDreamNow: (request: DreamCharacterRequest, options?: InvokeOptions) => __TAURI_INVOKE<Response<MemoryDreamRunResult_Serialize>>("run_dream_now", { request }, options),
@@ -240,10 +240,10 @@ export const commands = {
 	 */
 	snapshotAudioStream: (options?: InvokeOptions) => __TAURI_INVOKE<TranscriptionResult_Serialize>("snapshot_audio_stream", undefined, options),
 	/**
-	 *  Prune the audio buffer, keeping only the last `keep_seconds`.
-	 *  Useful for sliding window streaming (infinite stream).
+	 *  Transcribe a fixed prefix and prune it only after successful recognition.
+	 *  Audio captured during recognition and the `keep_seconds` tail stay buffered.
 	 */
-	pruneAudioBuffer: (keepSeconds: number | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("prune_audio_buffer", { keepSeconds }, options),
+	pruneAudioBuffer: (keepSeconds: number | null, options?: InvokeOptions) => __TAURI_INVOKE<TranscriptionResult_Serialize>("prune_audio_buffer", { keepSeconds }, options),
 };
 
 /** Events */
@@ -289,6 +289,7 @@ export const events = {
 	qqAuthorizationRequest: makeEvent<QqAuthorizationRequest_Serialize, QqAuthorizationRequest_Deserialize>("qq-authorization-request"),
 	showMainWindow: makeEvent<ShowMainWindow, ShowMainWindow>("show-main-window"),
 	sttMicAutoStop: makeEvent<SttMicAutoStop, SttMicAutoStop>("stt:mic-auto-stop"),
+	sttMicDeviceLost: makeEvent<SttMicDeviceLost, SttMicDeviceLost>("stt:mic-device-lost"),
 	sttMicVolume: makeEvent<MicVolumeEvent, MicVolumeEvent>("stt:mic-volume"),
 	sttSensevoiceLocalProgress: makeEvent<SenseVoiceLocalDownloadProgress_Serialize, SenseVoiceLocalDownloadProgress_Deserialize>("stt:sensevoice-local-progress"),
 	sttWakeWordDetected: makeEvent<SttWakeWordDetected, SttWakeWordDetected>("stt:wake-word-detected"),
@@ -2323,6 +2324,7 @@ export type MemoryRecord_Deserialize = {
 	content: string,
 	created_at: number,
 	importance: number | null,
+	base_importance: number | null,
 	tier: string,
 	memory_type: string,
 	entity_key?: string | null,
@@ -2339,6 +2341,7 @@ export type MemoryRecord_Serialize = {
 	content: string,
 	created_at: number,
 	importance: number | null,
+	base_importance: number | null,
 	tier: string,
 	memory_type: string,
 	entity_key: string | null,
@@ -3058,6 +3061,8 @@ export type SttConfig_Serialize = {
 
 export type SttMicAutoStop = null;
 
+export type SttMicDeviceLost = null;
+
 export type SttProviderConfig = SttProviderConfig_Serialize | SttProviderConfig_Deserialize;
 
 export type SttProviderConfig_Deserialize = {
@@ -3443,7 +3448,16 @@ export type UpdateConversationStateRequest_Serialize = {
 	pinned_state: string | null,
 };
 
-export type UpdateMemoryRequest = {
+export type UpdateMemoryRequest = UpdateMemoryRequest_Serialize | UpdateMemoryRequest_Deserialize;
+
+export type UpdateMemoryRequest_Deserialize = {
+	character_id: string,
+	id: number,
+	content: string,
+	importance?: number | null,
+};
+
+export type UpdateMemoryRequest_Serialize = {
 	character_id: string,
 	id: number,
 	content: string,

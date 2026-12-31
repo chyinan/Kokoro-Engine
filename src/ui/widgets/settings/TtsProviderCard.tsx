@@ -13,6 +13,7 @@ import {
 import type { ProviderConfigData } from "@/core/types/mod";
 import { getTtsVoiceOptions, stripTtsProviderVoiceId } from "./tts-voice";
 import { GptSovitsFields, OmniVoiceFields } from "./TtsReferenceVoiceFields";
+import { templateDisplayLabel, TemplateTtsConnectionFields } from "./TemplateTtsConnection";
 
 interface TtsProviderCardProps {
     provider: ProviderConfigData;
@@ -22,6 +23,25 @@ interface TtsProviderCardProps {
     onUpdate: (patch: Partial<ProviderConfigData>) => void;
     voices: VoiceProfile[];
     activeVoice?: { value: string; onChange: (voice: string) => void };
+}
+
+// Exact Speech model IDs in https://developers.openai.com/api/docs/deprecations
+const RETIRING_SPEECH_MODELS = new Set([
+    "tts-1", "tts-1-hd", "gpt-4o-mini-tts",
+    "gpt-4o-mini-tts-2025-03-20", "gpt-4o-mini-tts-2025-12-15",
+]);
+
+function usesRetiringOpenAISpeech(provider: ProviderConfigData): boolean {
+    if (provider.provider_type !== "openai") return false;
+    // Match OpenAITtsProvider::new: a blank model defaults, a nonblank ID is sent as-is.
+    if (!RETIRING_SPEECH_MODELS.has(provider.model?.trim() ? provider.model : "tts-1")) return false;
+    try {
+        // Speech reads base_url, not the endpoint alias used by other providers.
+        const url = new URL(provider.base_url ?? "https://api.openai.com/v1");
+        return url.protocol === "https:" && url.host === "api.openai.com";
+    } catch {
+        return false;
+    }
 }
 
 interface SpeechModelQuery {
@@ -157,7 +177,7 @@ export function TtsProviderCard({
                         "text-sm font-heading font-bold uppercase",
                         expanded ? "text-[var(--color-accent)]" : "text-[var(--color-text-primary)]"
                     )}>
-                        {provider.id}
+                        {templateDisplayLabel(provider)}
                     </span>
                 </div>
                 <div className="flex items-center gap-2">
@@ -178,6 +198,12 @@ export function TtsProviderCard({
                 </div>
             </div>
 
+            {(expanded || activeVoice) && usesRetiringOpenAISpeech(provider) && (
+                <p className="px-3 pb-3 text-xs text-[var(--color-text-secondary)]">
+                    {t("settings.tts.fields.openai_speech_retirement")}
+                </p>
+            )}
+
             {/* Edit Form */}
             <AnimatePresence>
                 {expanded && (
@@ -187,6 +213,10 @@ export function TtsProviderCard({
                         exit={{ height: 0, opacity: 0 }}
                         className="border-t border-[var(--color-border)] p-4 space-y-3 bg-black/20"
                     >
+                        {provider.provider_type === "template_wav" && (
+                            <TemplateTtsConnectionFields provider={provider} onUpdate={onUpdate} />
+                        )}
+
                         {/* Common API Key Field */}
                         {(isOpenAI || provider.provider_type === "azure" || provider.provider_type === "elevenlabs") && (
                             <div>

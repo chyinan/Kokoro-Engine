@@ -6,6 +6,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { invoke } from "@tauri-apps/api/core";
+import { listen, type EventCallback } from "@tauri-apps/api/event";
 import { useVoiceInput } from "./useVoiceInput";
 import { deferred } from "../../lib/chat/__tests__/harness";
 
@@ -35,6 +36,7 @@ describe("useVoiceInput recovery", () => {
 
     beforeEach(() => {
         vi.clearAllMocks();
+        vi.mocked(listen).mockImplementation(async () => () => {});
         container = document.createElement("div");
         document.body.appendChild(container);
         root = createRoot(container);
@@ -85,6 +87,108 @@ describe("useVoiceInput recovery", () => {
         expect(partial).toBe("");
         expect(onPartial).not.toHaveBeenCalled();
         expect(invoke).not.toHaveBeenCalledWith("prune_audio_buffer", expect.anything(), undefined);
+    });
+
+    it("recovers from native device loss without treating zero volume as disconnection", async () => {
+        vi.useFakeTimers();
+        vi.stubGlobal("__TAURI_INTERNALS__", {});
+        const listeners = new Map<string, EventCallback<unknown>>();
+        vi.mocked(listen).mockImplementation(async (name, handler) => {
+            listeners.set(name, handler as EventCallback<unknown>);
+            return () => { listeners.delete(name); };
+        });
+        const speech = { text: "retained words", segments: [{ start: 0, end: 1, text: "retained words" }] };
+        vi.mocked(invoke).mockImplementation(async command => {
+            if (command === "start_native_mic") return true;
+            if (command === "snapshot_audio_stream" || command === "complete_audio_stream") return speech;
+        });
+        await act(async () => root.render(createElement(TestHarness)));
+        await act(async () => { await hookState?.start(); });
+        await act(async () => {
+            listeners.get("stt:mic-volume")?.({ event: "stt:mic-volume", id: 0, payload: { volume: 0, rms: 0 } });
+            await vi.advanceTimersByTimeAsync(2000);
+        });
+        expect(hookState?.state).toBe("listening");
+        const previousLoss = listeners.get("stt:mic-device-lost");
+        await act(async () => {
+            previousLoss?.({ event: "stt:mic-device-lost", id: 0, payload: null });
+        });
+        expect(hookState?.state).toBe("idle");
+        expect(hookState?.deviceLost).toBe(true);
+        expect(onFinal).toHaveBeenCalledExactlyOnceWith("retained words", true);
+        expect(listeners.has("stt:mic-device-lost")).toBe(false);
+        await act(async () => { await vi.advanceTimersByTimeAsync(6000); });
+        expect(vi.mocked(invoke).mock.calls.filter(([name]) => name === "snapshot_audio_stream")).toHaveLength(1);
+
+        await act(async () => { await hookState?.start(); });
+        await act(async () => previousLoss?.({ event: "stt:mic-device-lost", id: 0, payload: null }));
+        expect(hookState?.state).toBe("listening");
+        expect(hookState?.deviceLost).toBe(false);
+        await act(async () => { await hookState?.stop(); });
+    });
+
+    it("handles device loss while native startup is pending and stops snapshots before finalization", async () => {
+        vi.useFakeTimers();
+        vi.stubGlobal("__TAURI_INTERNALS__", {});
+        const listeners = new Map<string, EventCallback<unknown>>();
+        vi.mocked(listen).mockImplementation(async (name, handler) => {
+            listeners.set(name, handler as EventCallback<unknown>);
+            return () => { listeners.delete(name); };
+        });
+        const nativeStart = deferred<boolean>();
+        const recognition = deferred<{ text: string; segments: never[] }>();
+        vi.mocked(invoke).mockImplementation(async command => {
+            if (command === "start_native_mic") return nativeStart.promise;
+            if (command === "complete_audio_stream") return recognition.promise;
+        });
+        await act(async () => root.render(createElement(TestHarness)));
+        let starting: Promise<boolean> | undefined;
+        await act(async () => { starting = hookState?.start(); });
+        expect(invoke).toHaveBeenCalledWith("start_native_mic", expect.anything(), undefined);
+        await act(async () => listeners.get("stt:mic-device-lost")?.({ event: "stt:mic-device-lost", id: 0, payload: null }));
+        await act(async () => { nativeStart.resolve(true); await starting; });
+        expect(hookState?.state).toBe("processing");
+        await act(async () => { await vi.advanceTimersByTimeAsync(6000); });
+        expect(invoke).not.toHaveBeenCalledWith("snapshot_audio_stream", undefined, undefined);
+        await act(async () => recognition.resolve({ text: "finished fragment", segments: [] }));
+        expect(hookState?.state).toBe("idle");
+        expect(onFinal).toHaveBeenCalledExactlyOnceWith("finished fragment", true);
+        expect(vi.mocked(invoke).mock.calls.filter(([name]) => name === "stop_native_mic")).toHaveLength(1);
+    });
+
+    it("recovers from a stopped WebRTC input track and preserves the last preview if final recognition fails", async () => {
+        vi.useFakeTimers();
+        delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
+        const track = Object.assign(new EventTarget(), { readyState: "live", stop: vi.fn() });
+        const stream = { getTracks: () => [track], getAudioTracks: () => [track] };
+        getUserMedia.mockResolvedValue(stream);
+        const source = { connect: vi.fn(), disconnect: vi.fn() };
+        const processor = { connect: vi.fn(), disconnect: vi.fn() };
+        const close = vi.fn(async () => {});
+        vi.stubGlobal("AudioContext", class {
+            destination = {};
+            createMediaStreamSource() { return source; }
+            createScriptProcessor() { return processor; }
+            close = close;
+        });
+        const speech = { text: "last preview", segments: [{ start: 0, end: 1, text: "last preview" }] };
+        vi.mocked(invoke).mockImplementation(async command => {
+            if (command === "snapshot_audio_stream") return speech;
+            if (command === "complete_audio_stream") throw new Error("temporarily unavailable");
+        });
+        await act(async () => root.render(createElement(TestHarness)));
+        await act(async () => { await hookState?.start(); await vi.advanceTimersByTimeAsync(2000); });
+        expect(hookState?.partialText).toBe("last preview");
+        await act(async () => { track.dispatchEvent(new Event("ended")); });
+        expect(hookState?.state).toBe("idle");
+        expect(hookState?.deviceLost).toBe(true);
+        expect(onFinal).toHaveBeenCalledExactlyOnceWith("last preview", true);
+        expect(track.stop).toHaveBeenCalledOnce();
+        expect(source.disconnect).toHaveBeenCalledOnce();
+        expect(processor.disconnect).toHaveBeenCalledOnce();
+        expect(close).toHaveBeenCalledOnce();
+        await act(async () => { await vi.advanceTimersByTimeAsync(6000); });
+        expect(vi.mocked(invoke).mock.calls.filter(([name]) => name === "snapshot_audio_stream")).toHaveLength(1);
     });
 
     it("returns to idle after microphone startup fails so the user can retry", async () => {

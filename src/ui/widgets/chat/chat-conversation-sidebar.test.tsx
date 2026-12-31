@@ -92,6 +92,19 @@ describe("ConversationSidebar", () => {
         return { onClose, onSelectConversation };
     };
 
+    it("exposes each conversation as a native keyboard-accessible selection button", async () => {
+        vi.mocked(listConversations).mockResolvedValueOnce([sampleConversation]);
+        const { onClose, onSelectConversation } = await renderSidebar();
+        const selection = [...container.querySelectorAll<HTMLButtonElement>("button")].find(
+            button => button.textContent?.includes(sampleConversation.title));
+        expect(selection).toBeDefined();
+        expect(selection?.tabIndex).toBe(0);
+        expect(selection?.parentElement?.parentElement?.querySelector('[title="chat.history.delete"]')).not.toBeNull();
+        await act(async () => selection?.click()); // Native button Enter/Space generates a click in the browser.
+        expect(onSelectConversation).toHaveBeenCalledWith(sampleConversation.id);
+        expect(onClose).toHaveBeenCalledOnce();
+    });
+
     describe("click-outside and dismissal", () => {
         it("calls onClose when clicking outside the sidebar drawer (on document)", async () => {
             const { onClose } = await renderSidebar();
@@ -553,6 +566,27 @@ describe("ConversationSidebar", () => {
             expect(container.textContent).not.toContain("chat.history.confirmDelete");
             expect(onClose).not.toHaveBeenCalled();
             expect(deleteConversation).not.toHaveBeenCalled();
+        });
+
+        it("does not submit a second delete while the first is pending, and offers a retry after failure", async () => {
+            const deleting = deferred<void>();
+            vi.mocked(listConversations).mockResolvedValueOnce([sampleConversation]);
+            vi.mocked(deleteConversation).mockReturnValueOnce(deleting.promise);
+            await renderSidebar();
+            await act(async () => container.querySelector<HTMLButtonElement>('button[title="chat.history.delete"]')!.click());
+            const modal = container.querySelector('[data-testid="conversation-delete-confirm-modal"]')!;
+            const confirm = [...modal.querySelectorAll("button")].find(button => button.textContent === "chat.history.delete")!;
+            await act(async () => { confirm.click(); confirm.click(); });
+            expect(deleteConversation).toHaveBeenCalledOnce();
+            expect(confirm.disabled).toBe(true);
+            await act(async () => deleting.reject(new Error("write failed")));
+            expect(modal.querySelector('[role="alert"]')?.textContent).toBe("chat.history.delete_failed");
+            expect(confirm.disabled).toBe(false);
+            vi.mocked(listConversations).mockResolvedValueOnce([]);
+            await act(async () => confirm.click());
+            expect(deleteConversation).toHaveBeenCalledTimes(2);
+            expect(container.querySelector('[data-testid="conversation-delete-confirm-modal"]')).toBeNull();
+            expect(container.textContent).not.toContain(sampleConversation.title);
         });
 
         it("submits confirmed deletion and lets the application restore authoritative selection", async () => {

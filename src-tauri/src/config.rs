@@ -11,6 +11,29 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
+/// Field names stripped from data-only backup configurations. Community request
+/// mappings reserve the same names so their saved templates survive a backup.
+pub(crate) fn is_backup_secret_key(key: &str) -> bool {
+    let normalized = key.trim().to_ascii_lowercase().replace('-', "_");
+    if normalized.ends_with("_env") {
+        return false;
+    }
+    let compact = normalized.replace('_', "");
+    normalized == "token"
+        || normalized.ends_with("_token")
+        || normalized == "secret"
+        || normalized.ends_with("_secret")
+        || normalized.contains("api_key")
+        || compact.contains("apikey")
+        || compact.ends_with("token")
+        || compact.ends_with("secret")
+        || normalized.contains("access_token")
+        || compact.contains("accesstoken")
+        || normalized.contains("authorization")
+        || normalized.contains("password")
+        || normalized.contains("credential")
+}
+
 /// Helper to find candidate backup files for a config path in order of preference
 fn find_backup_candidates(path: &Path) -> Vec<std::path::PathBuf> {
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
@@ -91,7 +114,12 @@ fn read_or_recover_locked<T: DeserializeOwned>(path: &Path, label: &str) -> io::
 /// Recover a missing or corrupted config, keeping any newer successful save.
 pub fn try_recover_from_backup<T: DeserializeOwned>(path: &Path, label: &str) -> Option<T> {
     let file_lock = get_config_path_lock(path);
-    let _guard = file_lock.lock().unwrap();
+    let frozen = file_lock.lock().unwrap();
+    if *frozen {
+        // During restore, the file owner may temporarily have moved the old
+        // file aside. A read must not recover it over the imported version.
+        return read_json(path).ok();
+    }
     read_or_recover_locked(path, label).ok()
 }
 
@@ -124,7 +152,10 @@ pub fn load_jailbreak_prompt(path: &Path) -> Option<String> {
     load_optional_json_config::<JailbreakConfig>(path, "JAILBREAK").map(|config| config.prompt)
 }
 
-static CONFIG_LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
+// Each path's original writer lock also carries whether backup restore has
+// frozen its writes. No filesystem mutex is held across the async import.
+type ConfigPathLock = Arc<Mutex<bool>>;
+static CONFIG_LOCKS: OnceLock<Mutex<HashMap<PathBuf, ConfigPathLock>>> = OnceLock::new();
 
 fn normalize_path_for_lock(path: &Path) -> PathBuf {
     // On Windows canonical paths have a different prefix. Use the nearest existing
@@ -146,14 +177,64 @@ fn normalize_path_for_lock(path: &Path) -> PathBuf {
     }
 }
 
-fn get_config_path_lock(path: &Path) -> Arc<Mutex<()>> {
+fn get_config_path_lock(path: &Path) -> ConfigPathLock {
     let key = normalize_path_for_lock(path);
     let locks = CONFIG_LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
     let mut guard = locks.lock().unwrap();
     guard
         .entry(key)
-        .or_insert_with(|| Arc::new(Mutex::new(())))
+        .or_insert_with(|| Arc::new(Mutex::new(false)))
         .clone()
+}
+
+/// Reject stale service writes to the exact files being restored. The caller
+/// owns the rollback of these files and may retain the freeze after successful
+/// import until the process shuts down and loads the new configuration.
+pub(crate) struct ConfigWriteFreeze {
+    locks: Vec<ConfigPathLock>,
+    keep_until_exit: bool,
+}
+
+impl ConfigWriteFreeze {
+    pub(crate) fn begin(paths: impl IntoIterator<Item = PathBuf>) -> Result<Self, KokoroError> {
+        let mut freeze = Self {
+            locks: Vec::new(),
+            keep_until_exit: false,
+        };
+        for path in paths {
+            let lock = get_config_path_lock(&path);
+            {
+                let mut frozen = lock.lock().unwrap();
+                // Wait for an ongoing save under this path's usual mutex.
+                if *frozen {
+                    return Err(config_is_being_restored());
+                }
+                *frozen = true;
+            }
+            freeze.locks.push(lock);
+        }
+        Ok(freeze)
+    }
+
+    pub(crate) fn keep_until_exit(&mut self) {
+        self.keep_until_exit = true;
+    }
+}
+
+impl Drop for ConfigWriteFreeze {
+    fn drop(&mut self) {
+        if !self.keep_until_exit {
+            for lock in &self.locks {
+                *lock.lock().unwrap() = false;
+            }
+        }
+    }
+}
+
+fn config_is_being_restored() -> KokoroError {
+    KokoroError::Config(
+        "This configuration is being restored; wait for Kokoro to close and reopen it.".into(),
+    )
 }
 
 #[cfg(windows)]
@@ -258,7 +339,10 @@ pub fn save_json_config<T: Serialize>(
     label: &str,
 ) -> Result<(), KokoroError> {
     let file_lock = get_config_path_lock(path);
-    let _guard = file_lock.lock().unwrap();
+    let frozen = file_lock.lock().unwrap();
+    if *frozen {
+        return Err(config_is_being_restored());
+    }
     save_json_config_locked(path, config, label)
 }
 
@@ -269,7 +353,10 @@ pub(crate) fn update_json_config<T: DeserializeOwned + Default + Serialize>(
     update: impl FnOnce(&mut T),
 ) -> Result<(), KokoroError> {
     let file_lock = get_config_path_lock(path);
-    let _guard = file_lock.lock().unwrap();
+    let frozen = file_lock.lock().unwrap();
+    if *frozen {
+        return Err(config_is_being_restored());
+    }
     let mut config = match read_or_recover_locked(path, label) {
         Ok(config) => config,
         Err(error) if error.kind() == io::ErrorKind::NotFound => T::default(),
@@ -641,6 +728,40 @@ mod tests {
         let mut original = String::new();
         reader.read_to_string(&mut original).unwrap();
         assert_eq!(original, "{");
+    }
+
+    #[test]
+    fn restore_freezes_exact_paths_and_unfreezes_on_failure() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("llm_config.json");
+        let other = root.path().join("other.json");
+        save_json_config(&path, &1_u32, "TEST").unwrap();
+        let freeze = ConfigWriteFreeze::begin([path.clone()]).unwrap();
+        // Simulate the restore owner replacing the staged file.
+        std::fs::write(&path, "2").unwrap();
+        assert!(save_json_config(&path, &1_u32, "TEST").is_err());
+        assert!(update_json_config(&path, "TEST", |value: &mut u32| *value = 1).is_err());
+        save_json_config(&other, &3_u32, "OTHER").unwrap();
+        assert_eq!(load_json_config::<u32>(&path, "TEST"), 2);
+        drop(freeze);
+        save_json_config(&path, &4_u32, "TEST").unwrap();
+        assert_eq!(load_json_config::<u32>(&path, "TEST"), 4);
+    }
+
+    #[test]
+    fn committed_restore_rejects_old_runtime_writes_until_exit() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("llm_config.json");
+        let backup = root.path().join(".llm_config.json.backup");
+        std::fs::write(&backup, "1").unwrap();
+        let mut freeze = ConfigWriteFreeze::begin([path.clone()]).unwrap();
+        assert_eq!(try_recover_from_backup::<u32>(&path, "TEST"), None);
+        assert!(!path.exists());
+        std::fs::write(&path, "2").unwrap();
+        freeze.keep_until_exit();
+        drop(freeze);
+        assert!(save_json_config(&path, &1_u32, "TEST").is_err());
+        assert_eq!(load_json_config::<u32>(&path, "TEST"), 2);
     }
 
     #[test]
