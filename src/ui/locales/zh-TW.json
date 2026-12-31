@@ -1468,6 +1468,7 @@
             "record_prompt": "請按下快捷鍵...",
             "position_label": "視窗位置",
             "reset_position": "重設到螢幕左上角",
+            "send_message": "傳送",
             "save": "儲存設定",
             "saved": "已儲存"
         }

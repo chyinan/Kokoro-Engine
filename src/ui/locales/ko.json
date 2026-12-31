@@ -1467,6 +1467,7 @@
             "record_prompt": "단축키를 눌러주세요...",
             "position_label": "창 위치",
             "reset_position": "왼쪽 상단으로 초기화",
+            "send_message": "보내기",
             "save": "설정 저장",
             "saved": "저장됨"
         }

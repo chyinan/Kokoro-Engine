@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 
 interface MenuItem {
+    id?: string;
     label: string;
     onClick: () => void;
     danger?: boolean;
@@ -55,6 +56,7 @@ export default function PetContextMenu({ visible, x, y, onClose, items }: PetCon
                     {items.map((item, i) => (
                         <button
                             key={i}
+                            id={item.id}
                             onClick={() => { item.onClick(); onClose(); }}
                             style={{
                                 display: "block",

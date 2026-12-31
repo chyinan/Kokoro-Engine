@@ -5,6 +5,7 @@ import { ttsService } from "../core/services";
 
 import { useState, useEffect, useRef, useCallback, useMemo, useSyncExternalStore } from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
+import { useTranslation } from "react-i18next";
 import { getCurrentWindow, PhysicalPosition } from "@tauri-apps/api/window";
 import { AvatarStage, type AvatarModel } from "../features/avatar/AvatarStage";
 import PetContextMenu from "../features/pet/PetContextMenu";
@@ -28,6 +29,7 @@ function subscribeGazeTracking(onChange: () => void) {
 }
 
 export default function PetWindow() {
+    const { t } = useTranslation();
     useEffect(() => { void ttsService.init(); return () => ttsService.cleanup(); }, []);
     // Get window reference once at module load, not on every render
     const currentWindowRef = useRef(getCurrentWindow());
@@ -419,7 +421,7 @@ export default function PetWindow() {
 
     // Right-click: short click for menu, drag for window move
     useEffect(() => {
-        let dragStartPos: { x: number; y: number; position: Promise<PhysicalPosition | null> } | null = null;
+        let dragStartPos: { x: number; y: number; scale: number; position: Promise<PhysicalPosition | null> } | null = null;
         let windowStartPos: PhysicalPosition | null = null;
         let latestDrop = 0;
         let hasMoved = false;
@@ -464,6 +466,10 @@ export default function PetWindow() {
                 e.stopPropagation();
                 const start = {
                     x: e.screenX, y: e.screenY,
+                    // MouseEvent screen coordinates are CSS pixels; the native
+                    // window position uses physical pixels. Keep the gesture
+                    // in its starting webview's scale, including the final drop.
+                    scale: window.devicePixelRatio,
                     position: currentWindow.outerPosition().catch(error => {
                         console.error("[PetWindow] Failed to get window position:", error);
                         return null;
@@ -495,8 +501,8 @@ export default function PetWindow() {
                     if (!windowStartPos) return;
 
                     // Move window
-                    const newX = windowStartPos.x + dx;
-                    const newY = windowStartPos.y + dy;
+                    const newX = windowStartPos.x + Math.round(dx * dragStartPos.scale);
+                    const newY = windowStartPos.y + Math.round(dy * dragStartPos.scale);
                     scheduleWindowMove(newX, newY);
                 }
             }
@@ -532,8 +538,8 @@ export default function PetWindow() {
                 const drop = ++latestDrop;
                 const origin = await start.position;
                 if (!origin || drop !== latestDrop || dragStartPos) return;
-                const finalX = origin.x + (e.screenX - start.x);
-                const finalY = origin.y + (e.screenY - start.y);
+                const finalX = origin.x + Math.round((e.screenX - start.x) * start.scale);
+                const finalY = origin.y + Math.round((e.screenY - start.y) * start.scale);
                 try {
                     await currentWindow.setPosition(new PhysicalPosition(finalX, finalY));
                     if (drop !== latestDrop) return;
@@ -604,11 +610,16 @@ export default function PetWindow() {
         };
     }, []);
 
-    // Listen for toggle-chat-input from global shortcut
+    // Focus when the input has actually mounted, for both the public menu
+    // entry and the existing inter-window event.
+    useEffect(() => {
+        if (chatInputVisible && !isStreaming) inputRef.current?.focus();
+    }, [chatInputVisible, isStreaming]);
+
+    // Keep the existing cross-window toggle for compatible callers.
     useEffect(() => {
         const unlisten = events.toggleChatInput.listen(() => {
             setChatInputVisible(v => !v);
-            setTimeout(() => inputRef.current?.focus(), 50);
         });
         return () => { unlisten.then(fn => fn()); };
     }, []);
@@ -629,6 +640,7 @@ export default function PetWindow() {
     }, [handleSendChat]);
 
     const contextMenuItems = useMemo(() => [
+        { id: "pet-open-chat", label: t("chat.actions.open"), onClick: () => setChatInputVisible(true) },
         {
             label: isResizeMode ? "退出调整大小模式" : "调整窗口大小",
             onClick: () => {
@@ -641,7 +653,7 @@ export default function PetWindow() {
             label: "打开主界面",
             onClick: () => events.showMainWindow.emit().catch(console.error),
         },
-    ], [isResizeMode]);
+    ], [isResizeMode, t]);
 
     return (
         <div style={{ width: "100vw", height: "100vh", position: "relative", overflow: "hidden", background: "transparent" }}>
@@ -752,11 +764,12 @@ export default function PetWindow() {
                         backdropFilter: "blur(12px)", boxSizing: "border-box",
                     }}>
                         <input
+                            id="pet-chat-input"
                             ref={inputRef}
                             value={chatInput}
                             onChange={e => setChatInput(e.target.value)}
                             onKeyDown={handleKeyDown}
-                            placeholder="说点什么..."
+                            placeholder={t("chat.input.placeholder")}
                             disabled={isStreaming}
                             style={{
                                 flex: 1, minWidth: 0, background: "transparent", border: "none", outline: "none",
@@ -772,7 +785,7 @@ export default function PetWindow() {
                                 color: "#fff", padding: "4px 12px", cursor: "pointer", fontSize: "12px",
                             }}
                         >
-                            发送
+                            {t("settings.pet.send_message")}
                         </button>
                     </div>
                 </div>

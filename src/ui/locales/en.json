@@ -1477,6 +1477,7 @@
             "record_prompt": "Press a shortcut key...",
             "position_label": "Window Position",
             "reset_position": "Reset to Top-Left",
+            "send_message": "Send",
             "save": "Save Settings",
             "saved": "Saved"
         }
