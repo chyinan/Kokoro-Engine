@@ -1,5 +1,6 @@
 // pattern: Imperative Shell
 
+import { openWebVoiceCapture, WebVoiceReleaseError, type WebVoiceCapture } from "../../lib/web-voice-capture";
 import { commands, events } from "@/lib/generated/ipc";
 import { useRef, useCallback, useEffect, useState } from "react";
 import type { UnlistenFn } from "@tauri-apps/api/event";
@@ -38,7 +39,7 @@ export interface WakeWordOptions {
 
 export function useWakeWord({ wakeWord = "", enabled, mode = "wake_word", sessionGeneration, onWakeWordDetected }: WakeWordOptions) {
     const audioContextRef = useRef<AudioContext | null>(null);
-    const mediaStreamRef = useRef<MediaStream | null>(null);
+    const mediaStreamRef = useRef<WebVoiceCapture | null>(null);
     const processorRef = useRef<ScriptProcessorNode | null>(null);
     const sourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
     const nativeDetectedUnlisten = useRef<UnlistenFn | null>(null);
@@ -78,21 +79,25 @@ export function useWakeWord({ wakeWord = "", enabled, mode = "wake_word", sessio
         onWakeWordDetectedRef.current = onWakeWordDetected;
     }, [onWakeWordDetected]);
 
-    const cleanupWebCapture = useCallback(() => {
-        mediaStreamRef.current?.getTracks().forEach((track) => track.stop());
-        sourceRef.current?.disconnect();
-        processorRef.current?.disconnect();
-        const context = audioContextRef.current;
-
+    const cleanupWebCapture = useCallback(async () => {
+        const capture = mediaStreamRef.current;
+        const source = sourceRef.current, processor = processorRef.current, context = audioContextRef.current;
         mediaStreamRef.current = null;
         sourceRef.current = null;
         processorRef.current = null;
         audioContextRef.current = null;
-        // The microphone tracks are stopped synchronously. The detached context
-        // may close asynchronously without blocking a fresh capture.
-        if (context) void context.close().catch(error => {
-            console.warn("[WakeWord] Audio context close failed:", error);
-        });
+        const stopping = capture?.stop();
+        // Tracks stop synchronously; the native assignment must also acknowledge
+        // the exact release before wake→manual handoff is called successful.
+        try {
+            source?.disconnect();
+            processor?.disconnect();
+            // The detached context does not own microphone tracks. Preserve the
+            // existing fast handoff while awaiting the actual capture receipt.
+            if (context) void context.close().catch(error => console.warn("[WakeWord] Audio context close failed:", error));
+        } finally {
+            await stopping;
+        }
     }, []);
 
     const cleanupNativeCapture = useCallback(() => {
@@ -146,7 +151,7 @@ export function useWakeWord({ wakeWord = "", enabled, mode = "wake_word", sessio
                 return forceStopNativeCapture(owner);
             }
             try {
-                cleanupWebCapture();
+                await cleanupWebCapture();
                 return true;
             } catch (error) {
                 webStopFailed.current = true;
@@ -322,27 +327,22 @@ export function useWakeWord({ wakeWord = "", enabled, mode = "wake_word", sessio
         const captureGeneration = captureGenerationRef.current;
         const captureOwner = startOwnerRef.current;
         transportRef.current = "web";
-        const stream = await navigator.mediaDevices.getUserMedia({
+        const active = () => captureGeneration === captureGenerationRef.current && transportRef.current === "web";
+        const capture = await openWebVoiceCapture({
             audio: {
                 channelCount: 1,
                 sampleRate: SAMPLE_RATE,
                 echoCancellation: true,
                 noiseSuppression: true,
             },
-        });
-        if (
-            captureGeneration !== captureGenerationRef.current
-            || transportRef.current !== "web"
-        ) {
-            try {
-                stream.getTracks().forEach((track) => track.stop());
-            } catch (error) {
-                webStopFailed.current = true;
-                throw error;
-            }
+        }, active);
+        if (!capture) return;
+        if (!active()) {
+            try { await capture.stop(); } catch (error) { webStopFailed.current = true; throw error; }
             return;
         }
-        mediaStreamRef.current = stream;
+        const stream = capture.stream;
+        mediaStreamRef.current = capture;
         for (const track of stream.getTracks()) {
             track.addEventListener?.("ended", () => {
                 if (captureGeneration === captureGenerationRef.current && transportRef.current === "web") {
@@ -358,7 +358,7 @@ export function useWakeWord({ wakeWord = "", enabled, mode = "wake_word", sessio
                 captureGeneration !== captureGenerationRef.current
                 || transportRef.current !== "web"
             ) {
-                stream.getTracks().forEach((track) => track.stop());
+                await capture.stop();
                 await context.close();
                 return;
             }
@@ -379,8 +379,7 @@ export function useWakeWord({ wakeWord = "", enabled, mode = "wake_word", sessio
             processorRef.current = processor;
         } catch (error) {
             try {
-                stream.getTracks().forEach((track) => track.stop());
-                cleanupWebCapture();
+                await cleanupWebCapture();
             } catch (cleanupError) {
                 webStopFailed.current = true;
                 throw cleanupError;
@@ -467,6 +466,7 @@ export function useWakeWord({ wakeWord = "", enabled, mode = "wake_word", sessio
                     setError(null);
                 }
             } catch (error) {
+                if (error instanceof WebVoiceReleaseError) webStopFailed.current = true;
                 console.error("[WakeWord] Failed to start microphone:", error);
                 if (current()) handleCaptureFailure(error instanceof Error ? error.message : String(error), owner);
             }

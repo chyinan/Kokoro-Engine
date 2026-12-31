@@ -47,7 +47,7 @@ describe("automatic speech follows the selected view", () => {
   let service: import("./tts-service").TtsService;
   let view: ChatViewSnapshot;
   let spoken: string[];
-  let sources: Array<{ start: ReturnType<typeof vi.fn>; stop: ReturnType<typeof vi.fn> }>;
+  let sources: Array<{ start: ReturnType<typeof vi.fn>; stop: ReturnType<typeof vi.fn>; disconnect: ReturnType<typeof vi.fn> }>;
   let decode: ReturnType<typeof vi.fn>;
   let browserCancel: ReturnType<typeof vi.fn>;
 
@@ -123,6 +123,45 @@ describe("automatic speech follows the selected view", () => {
     await chats.selectConversation("conversation-b"); release({ duration: 1 }); await settle();
     expect(sources).toHaveLength(0); expect(fakes.cancelTts).toHaveBeenCalledWith("chat_turn-a");
   });
+  it("an exact media epoch fences an in-flight real player decode on a reused request ID", async () => {
+    let finishOld!: (buffer: { duration: number }) => void;
+    decode.mockImplementationOnce(() => new Promise(resolve => { finishOld = resolve; }));
+    const startStamped = (lease: string) => emitEvent("tts:start", { request_id: "manual-same", text: "preview", media_lease: lease });
+    const audioStamped = (lease: string) => emitEvent("tts:audio", { request_id: "manual-same", media_lease: lease, data: [1], format: { codec: "wav" } });
+    await startStamped("100");
+    void audioStamped("100");
+    await vi.waitFor(() => expect(decode).toHaveBeenCalledOnce());
+    await startStamped("101");
+    finishOld({ duration: 1 });
+    await settle();
+    expect(sources).toHaveLength(0);
+    await emitEvent("tts:end", { request_id: "manual-same", media_lease: "100", status: "completed" });
+    expect(fakes.finishChatPlayback).not.toHaveBeenCalledWith("manual-same", undefined, "101", true);
+    await audioStamped("101");
+    await settle();
+    expect(sources).toHaveLength(1);
+    expect(sources[0].start).toHaveBeenCalledOnce();
+    await service.stopPlayback("manual-same");
+    expect(sources[0].stop).toHaveBeenCalledOnce();
+    const acknowledgment = fakes.finishChatPlayback.mock.calls.findIndex(call => call[2] === "101");
+    expect(acknowledgment).toBeGreaterThanOrEqual(0);
+    expect(sources[0].stop.mock.invocationCallOrder[0]).toBeLessThan(fakes.finishChatPlayback.mock.invocationCallOrder[acknowledgment]);
+  });
+
+  it("reports unconfirmed physical teardown even when the failed source has been removed", async () => {
+    const media_lease = "200";
+    await emitEvent("tts:start", { request_id: "manual-failure", text: "preview", media_lease });
+    await emitEvent("tts:audio", { request_id: "manual-failure", media_lease, data: [1], format: { codec: "wav" } });
+    await settle();
+    expect(sources).toHaveLength(1);
+    sources[0].stop.mockImplementationOnce(() => { throw new Error("device stop failed"); });
+    await service.stopPlayback("manual-failure");
+    expect(sources[0].disconnect).toHaveBeenCalledOnce();
+    expect(fakes.finishChatPlayback).toHaveBeenCalledWith("manual-failure", undefined, media_lease, false);
+    expect(fakes.finishChatPlayback).not.toHaveBeenCalledWith("manual-failure", undefined, media_lease, true);
+    expect(fakes.player.cleanupConfirmed).toBe(false);
+  });
+
   it.each(["manual", "automatic"])("rejects a late scoped start without replacing B %s playback", async kind => {
     await chats.selectConversation("conversation-b");
     const chat_scope = kind === "automatic" ? { ...scope, client_request_id: "request-b", turn_id: "turn-b", conversation_id: "conversation-b", selection_generation: 2 } : undefined;

@@ -4,6 +4,7 @@ use crate::stt::mic::create_voice_activity_detector;
 use crate::stt::native_worker::{self, NativeWorker};
 use crate::stt::stream::SAMPLE_RATE;
 use crate::stt::{AudioChunk, AudioSource, SttService};
+use crate::voice_media::{NativeCaptureLease, VoiceMediaRegistry};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, Sample, SampleFormat, SizedSample, Stream, StreamConfig};
 use rubato::{FastFixedIn, PolynomialDegree, Resampler};
@@ -273,7 +274,7 @@ fn run_wake_word_worker(
     app: AppHandle,
     stop: CancellationToken,
 ) -> Result<(), String> {
-    let mut capture: Option<(Stream, WakeWordTasks, u64)> = None;
+    let mut capture: Option<(Stream, WakeWordTasks, u64, NativeCaptureLease)> = None;
     while let Some(command) = native_worker::receive(&rx, &stop) {
         match command {
             WorkerCommand::Start {
@@ -288,7 +289,7 @@ fn run_wake_word_worker(
                 let owner = owner.unwrap_or(0);
                 if capture
                     .as_ref()
-                    .is_some_and(|(_, _, current)| *current == owner)
+                    .is_some_and(|(_, _, current, _)| *current == owner)
                 {
                     let _ = response.send(Ok(()));
                     continue;
@@ -298,22 +299,37 @@ fn run_wake_word_worker(
                     if stop.is_cancelled() || response.is_closed() {
                         return Err("Native wake word start was cancelled".into());
                     }
-                    let (stream, tasks) = build_native_wake_word_stream(
+                    let lease = app
+                        .state::<VoiceMediaRegistry>()
+                        .reserve_native_capture("native-wake")?;
+                    let (stream, tasks) = match build_native_wake_word_stream(
                         &app,
                         wake_word,
                         trigger_on_speech,
                         stop.child_token(),
-                    )?;
-                    if stop.is_cancelled() || response.is_closed() {
+                    ) {
+                        Ok(resources) => resources,
+                        Err(error) => {
+                            lease.finish(true);
+                            return Err(error);
+                        }
+                    };
+                    let started = if stop.is_cancelled() || response.is_closed() {
+                        Err("Native wake word start was cancelled".into())
+                    } else {
+                        stream.play().map_err(|error| {
+                            format!("Failed to start wake word microphone: {error}")
+                        })
+                    };
+                    if started.is_ok() {
+                        capture = Some((stream, tasks, owner, lease));
+                    } else {
                         drop(stream);
-                        tasks.stop()?;
-                        return Err("Native wake word start was cancelled".into());
+                        let cleanup = tasks.stop();
+                        lease.finish(cleanup.is_ok());
+                        cleanup?;
                     }
-                    stream.play().map_err(|error| {
-                        format!("Failed to start wake word microphone: {error}")
-                    })?;
-                    capture = Some((stream, tasks, owner));
-                    Ok(())
+                    started
                 })();
                 if let Err(Ok(())) = response.send(result) {
                     close_capture(&mut capture)?;
@@ -323,7 +339,7 @@ fn run_wake_word_worker(
                 let result = if owner.is_none()
                     || capture
                         .as_ref()
-                        .is_some_and(|(_, _, current)| owner == Some(*current))
+                        .is_some_and(|(_, _, current, _)| owner == Some(*current))
                 {
                     close_capture(&mut capture)
                 } else {
@@ -336,11 +352,15 @@ fn run_wake_word_worker(
     close_capture(&mut capture)
 }
 
-fn close_capture(capture: &mut Option<(Stream, WakeWordTasks, u64)>) -> Result<(), String> {
-    if let Some((stream, tasks, _)) = capture.take() {
+fn close_capture(
+    capture: &mut Option<(Stream, WakeWordTasks, u64, NativeCaptureLease)>,
+) -> Result<(), String> {
+    if let Some((stream, tasks, _, lease)) = capture.take() {
         tasks.cancel.cancel();
         drop(stream);
-        tasks.stop()?;
+        let cleanup = tasks.stop();
+        lease.finish(cleanup.is_ok());
+        cleanup?;
     }
     Ok(())
 }

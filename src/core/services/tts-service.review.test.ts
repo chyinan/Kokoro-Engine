@@ -10,6 +10,7 @@ const fakes = vi.hoisted(() => ({
   finishChatPlayback: vi.fn().mockResolvedValue(undefined),
   cancelTts: vi.fn().mockResolvedValue(undefined),
   player: {
+    cleanupConfirmed: true,
     clearQueue: vi.fn(), queueAudio: vi.fn(), finishStream: vi.fn(), stop: vi.fn(),
     onPlaybackError: vi.fn((callback: (error: string) => void) => {
       fakes.playbackErrorCallback = callback;
@@ -116,6 +117,51 @@ describe("review_r09 TTS event lifecycle", () => {
     fakes.handlers.get("tts:start")?.({ payload: { request_id: "oversize-pcm" } });
     await fakes.handlers.get("tts:audio")?.({ payload: { request_id: "oversize-pcm", data, format: { codec: "pcm_s16_le", channels: 1, sample_rate: 48000 } } });
     expect(fakes.cancelTts).toHaveBeenCalledWith("oversize-pcm");
+  });
+
+  it("acknowledges a stopped request only after fencing local playback", async () => {
+    fakes.handlers.get("tts:start")?.({ payload: { request_id: "local-stop" } });
+    fakes.player.stop.mockClear();
+    fakes.finishChatPlayback.mockClear();
+    await service.stopPlayback("local-stop");
+    expect(fakes.player.stop).toHaveBeenCalledOnce();
+    expect(fakes.finishChatPlayback).toHaveBeenCalledExactlyOnceWith("local-stop");
+    expect(fakes.player.stop.mock.invocationCallOrder[0]).toBeLessThan(
+      fakes.finishChatPlayback.mock.invocationCallOrder[0]);
+  });
+
+  it("acknowledges a replaced request only after stopping its local player", () => {
+    fakes.handlers.get("tts:start")?.({ payload: { request_id: "replaced" } });
+    fakes.player.clearQueue.mockClear();
+    fakes.finishChatPlayback.mockClear();
+    fakes.handlers.get("tts:start")?.({ payload: { request_id: "replacement" } });
+    expect(fakes.player.clearQueue).toHaveBeenCalledOnce();
+    expect(fakes.finishChatPlayback).toHaveBeenCalledExactlyOnceWith("replaced");
+    expect(fakes.player.clearQueue.mock.invocationCallOrder[0]).toBeLessThan(
+      fakes.finishChatPlayback.mock.invocationCallOrder[0]);
+  });
+
+  it("fences delayed Start/audio/End from a previous native epoch even if a request ID is reused", async () => {
+    // Caller-controlled request IDs are not media lease IDs.
+    const start = (epoch: string) => fakes.handlers.get("tts:start")?.({ payload: { request_id: "same", media_lease: epoch } });
+    const audio = (epoch: string, data: number[]) => fakes.handlers.get("tts:audio")?.({ payload: { request_id: "same", media_lease: epoch, data } });
+    start("20");
+    start("21");
+    fakes.player.clearQueue.mockClear();
+    await start("20");
+    expect(fakes.player.clearQueue).not.toHaveBeenCalled();
+    await audio("20", [1, 2]);
+    await fakes.handlers.get("tts:end")?.({ payload: { request_id: "same", media_lease: "20", status: "completed" } });
+    await fakes.handlers.get("tts:browser-delegate")?.({ payload: { request_id: "same", media_lease: "20", text: "stale" } });
+    await fakes.handlers.get("tts:error")?.({ payload: { request_id: "same", media_lease: "20", error: "old" } });
+    await fakes.handlers.get("tts:browser-delegate")?.({ payload: { request_id: "same", media_lease: "21", text: "current" } });
+    expect(speechQueue).toEqual(["current"]);
+    await audio("21", [3, 4]);
+    expect(fakes.player.queueAudio).toHaveBeenCalledTimes(1);
+    expect(fakes.player.queueAudio).toHaveBeenCalledWith([3, 4], undefined);
+    await service.stopPlayback("same");
+    expect(fakes.finishChatPlayback).toHaveBeenCalledWith("same", undefined, "20", true);
+    expect(fakes.finishChatPlayback).toHaveBeenCalledWith("same", undefined, "21", true);
   });
 
   it("subscribes only to its physical window's playback events", async () => {

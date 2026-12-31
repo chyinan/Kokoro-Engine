@@ -1,6 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { VoiceInterruptService } from "./voice-interrupt-service";
 
+const reservation = vi.hoisted(() => ({ reserve: vi.fn(), finish: vi.fn() }));
+vi.mock("@/lib/generated/ipc", () => ({ commands: {
+  reserveWebVoiceCapture: reservation.reserve,
+  finishWebVoiceCapture: reservation.finish,
+} }));
+
+
 function deferred<T>() {
   let resolve!: (value: T) => void;
   let reject!: (reason: Error) => void;
@@ -25,6 +32,7 @@ describe("VoiceInterruptService microphone lifecycle", () => {
   let close: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
+    vi.clearAllMocks();
     getUserMedia = vi.fn();
     createContext = vi.fn();
     createSource = vi.fn();
@@ -55,6 +63,36 @@ describe("VoiceInterruptService microphone lifecycle", () => {
     service.stop();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+  });
+
+  it("does not start OS microphone permission while another window owns Live media", async () => {
+    vi.stubGlobal("window", { __TAURI_INTERNALS__: {} });
+    reservation.reserve.mockRejectedValueOnce(new Error("voice media is busy"));
+    getUserMedia.mockResolvedValueOnce(microphone().stream);
+    await service.start();
+    expect(reservation.reserve).toHaveBeenCalledOnce();
+    expect(getUserMedia).not.toHaveBeenCalled();
+    expect(service.isActive).toBe(false);
+  });
+
+  it("keeps a pending microphone reservation until the late grant is locally stopped", async () => {
+    vi.stubGlobal("window", { __TAURI_INTERNALS__: {} });
+    reservation.reserve.mockResolvedValueOnce("101");
+    reservation.finish.mockResolvedValueOnce(true);
+    const pending = deferred<MediaStream>();
+    const mic = microphone();
+    getUserMedia.mockReturnValueOnce(pending.promise);
+    const starting = service.start();
+    await Promise.resolve();
+    await Promise.resolve();
+    service.stop();
+    expect(reservation.finish).not.toHaveBeenCalled();
+    pending.resolve(mic.stream);
+    await starting;
+    expect(mic.stop).toHaveBeenCalledOnce();
+    expect(reservation.finish).toHaveBeenCalledExactlyOnceWith("101", true);
+    expect(mic.stop.mock.invocationCallOrder[0]).toBeLessThan(reservation.finish.mock.invocationCallOrder[0]);
+    expect(service.isActive).toBe(false);
   });
 
   it("releases a microphone granted after stop without starting detection", async () => {

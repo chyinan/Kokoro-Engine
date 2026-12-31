@@ -15,6 +15,7 @@ import { stopBrowserSpeech, trackBrowserSpeech } from "./browser-speech-timing";
  */
 class BrowserSpeechSynthesis {
     private generation = 0;
+    private cleanupCertain = true;
     private synthesis: SpeechSynthesis | null;
 
     constructor() {
@@ -66,7 +67,16 @@ class BrowserSpeechSynthesis {
     cancel(): void {
         this.generation++;
         stopBrowserSpeech();
-        this.synthesis?.cancel();
+        try {
+            this.synthesis?.cancel();
+            if (this.synthesis?.speaking || this.synthesis?.pending) this.cleanupCertain = false;
+        } catch {
+            this.cleanupCertain = false;
+        }
+    }
+
+    get cleanupConfirmed(): boolean {
+        return this.cleanupCertain;
     }
 
     get isAvailable(): boolean {
@@ -111,7 +121,7 @@ export class TtsService {
 
     private activeChatScope: ChatPlaybackScope | null = null;
     private startSequence = 0;
-    private pendingStart: { requestId: string; ready: Promise<void>; audio: PendingAudio } | null = null;
+    private pendingStart: { requestId: string; lease: string | null; ready: Promise<void>; audio: PendingAudio } | null = null;
     private removeSelectionListener: (() => void) | null = null;
     private unlistenFunctions: (() => void)[] = [];
     private browserTTS = new BrowserSpeechSynthesis();
@@ -123,6 +133,8 @@ export class TtsService {
     private playbackGeneration = 0;
     private isStreamActive = false;
     private activeRequestId: string | null = null;
+    private activeMediaLease: string | null = null;
+    private latestMediaEpoch = 0n;
     private stoppedManualRequestId: string | null = null;
     private serverEnded = false;
     private browserPending = 0;
@@ -200,33 +212,51 @@ export class TtsService {
         const unlistenStart = await events.ttsStart(playbackWindow).listen((event) => {
             if (this.generation !== gen) return;
             const requestId = event.payload.request_id ?? getLatestTtsRequestId() ?? "legacy-tts-request";
+            const lease = event.payload.media_lease ?? null;
+            if (lease !== null) {
+                if (!/^[1-9]\d{0,19}$/.test(lease)) return;
+                // A replay of the current/pending Start must not clear or release
+                // the actual owner. Other old Starts can only ACK their own epoch.
+                if (lease === this.activeMediaLease || lease === this.pendingStart?.lease) return;
+                const epoch = BigInt(lease);
+                if (epoch <= this.latestMediaEpoch) {
+                    void this.ackPlayback(requestId, lease).catch(() => {});
+                    return;
+                }
+                this.latestMediaEpoch = epoch;
+            } else if (this.activeMediaLease || this.pendingStart?.lease) {
+                return; // an unstamped legacy event cannot replace a native lease
+            }
             const latestRequestId = getLatestTtsRequestId();
             if (requestId === this.stoppedManualRequestId ||
                 (!requestId.startsWith("chat_") && latestRequestId && requestId !== latestRequestId)) {
                 // Rust records playback before emitting Start. Release only an explicit ID.
-                if (event.payload.request_id) void finishChatPlayback(requestId).catch(() => {});
+                if (event.payload.request_id) void this.ackPlayback(requestId, lease).catch(() => {});
                 return;
             }
-            if (this.pendingStart && this.pendingStart.requestId !== requestId) this.rejectStart(this.pendingStart.requestId);
+            if (this.pendingStart && (this.pendingStart.requestId !== requestId || this.pendingStart.lease !== lease)) {
+                const pending = this.pendingStart;
+                this.rejectStart(pending.requestId, pending.lease, pending.requestId !== requestId);
+            }
             const sequence = ++this.startSequence;
             const scope = event.payload.chat_scope;
             if (!scope) {
                 this.pendingStart = null;
-                this.acceptStart(requestId, null);
+                this.acceptStart(requestId, null, lease);
                 return;
             }
             // Validate before replacing any current output. A late A start must
             // not clear a valid B/manual stream while its scope is being checked.
             const ready = this.chats.refresh().then(() => {
                 if (this.generation !== gen || sequence !== this.startSequence) return;
-                if (this.scopeMatchesView(scope)) this.acceptStart(requestId, scope);
-                else this.rejectStart(requestId);
+                if (this.scopeMatchesView(scope)) this.acceptStart(requestId, scope, lease);
+                else this.rejectStart(requestId, lease);
             }, () => {
-                if (sequence === this.startSequence) this.rejectStart(requestId);
+                if (sequence === this.startSequence) this.rejectStart(requestId, lease);
             }).finally(() => {
                 if (this.pendingStart?.ready === ready) this.pendingStart = null;
             });
-            this.pendingStart = { requestId, ready, audio: emptyPendingAudio() };
+            this.pendingStart = { requestId, lease, ready, audio: emptyPendingAudio() };
             return ready;
         });
         if (this.generation !== gen) { unlistenStart(); return; }
@@ -236,17 +266,18 @@ export class TtsService {
         const unlistenAudio = await events.ttsAudio(playbackWindow).listen(async (event) => {
             const { data, format } = event.payload;
             const budget = audioBudget(data, format);
-            if (this.pendingStart && this.pendingStart.requestId === event.payload.request_id) {
+            if (this.pendingStart && this.pendingStart.requestId === event.payload.request_id
+                && this.pendingStart.lease === (event.payload.media_lease ?? null)) {
                 const pending = this.pendingStart;
                 if (!reserveAudio(pending.audio, budget, data.length)) {
                     ++this.startSequence;
                     this.pendingStart = null;
-                    this.rejectStart(pending.requestId);
+                    this.rejectStart(pending.requestId, pending.lease);
                     return;
                 }
                 await pending.ready;
             }
-            if (this.generation !== gen || !this.isCurrentRequest(event.payload.request_id)) return;
+            if (this.generation !== gen || !this.isCurrentEvent(event.payload)) return;
             const playbackGeneration = this.playbackGeneration;
             if (!reserveAudio(this.pendingAudio, budget, data.length)) {
                 this.failPlayback(this.activeRequestId, playbackGeneration, "Buffered audio exceeded the playback limit.");
@@ -254,7 +285,7 @@ export class TtsService {
             }
             this.audioEventQueue = this.audioEventQueue
                 .then(async () => {
-                    if (!this.isCurrentRequest(event.payload.request_id)
+                    if (!this.isCurrentEvent(event.payload)
                         || playbackGeneration !== this.playbackGeneration) return;
                     await audioPlayer.queueAudio(data, format);
                 })
@@ -273,8 +304,9 @@ export class TtsService {
 
         // Listen for Browser Delegate (frontend handles TTS)
         const unlistenBrowserDelegate = await events.ttsBrowserDelegate(playbackWindow).listen(async (event) => {
-                if (this.pendingStart && this.pendingStart.requestId === event.payload.request_id) await this.pendingStart.ready;
-                if (this.generation !== gen || !this.isCurrentRequest(event.payload.request_id)) return;
+                if (this.pendingStart && this.pendingStart.requestId === event.payload.request_id
+                && this.pendingStart.lease === (event.payload.media_lease ?? null)) await this.pendingStart.ready;
+                if (this.generation !== gen || !this.isCurrentEvent(event.payload)) return;
                 const { text, voice, speed, pitch } = event.payload;
                 const requestId = this.activeRequestId;
                 const playbackGeneration = this.playbackGeneration;
@@ -303,17 +335,19 @@ export class TtsService {
 
         // Listen for End
         const unlistenError = await events.ttsError(playbackWindow).listen(async (event) => {
-            if (this.pendingStart && this.pendingStart.requestId === event.payload.request_id) await this.pendingStart.ready;
-            if (this.generation !== gen || !this.isCurrentRequest(event.payload.request_id)) return;
+            if (this.pendingStart && this.pendingStart.requestId === event.payload.request_id
+                && this.pendingStart.lease === (event.payload.media_lease ?? null)) await this.pendingStart.ready;
+            if (this.generation !== gen || !this.isCurrentEvent(event.payload)) return;
             console.warn("[TTS] Synthesis request failed:", event.payload.error);
         });
         if (this.generation !== gen) { unlistenError(); return; }
         this.unlistenFunctions.push(unlistenError);
 
         const unlistenEnd = await events.ttsEnd(playbackWindow).listen(async (event) => {
-            if (this.pendingStart && this.pendingStart.requestId === event.payload.request_id) await this.pendingStart.ready;
+            if (this.pendingStart && this.pendingStart.requestId === event.payload.request_id
+                && this.pendingStart.lease === (event.payload.media_lease ?? null)) await this.pendingStart.ready;
             if (this.generation !== gen) return;
-            if (!this.isCurrentRequest(event.payload.request_id)) return;
+            if (!this.isCurrentEvent(event.payload)) return;
             if (event.payload.status === "cancelled") {
                 // Invalidate pending audio before it can report an error for this cancelled request.
                 await this.stopPlayback(event.payload.request_id ?? this.activeRequestId);
@@ -321,7 +355,7 @@ export class TtsService {
             }
             const playbackGeneration = this.playbackGeneration;
             await this.audioEventQueue;
-            if (playbackGeneration !== this.playbackGeneration || !this.isCurrentRequest(event.payload.request_id)) return;
+            if (playbackGeneration !== this.playbackGeneration || !this.isCurrentEvent(event.payload)) return;
             this.serverEnded = true;
             audioPlayer.finishStream();
             this.finishIfDrained();
@@ -330,12 +364,12 @@ export class TtsService {
         this.unlistenFunctions.push(unlistenEnd);
     }
 
-    private acceptStart(requestId: string, scope: ChatPlaybackScope | null): void {
-        if (this.activeRequestId && this.activeRequestId !== requestId) {
-            void finishChatPlayback(this.activeRequestId).catch(() => {});
-        }
+    private acceptStart(requestId: string, scope: ChatPlaybackScope | null, lease: string | null): void {
+        const replaced = this.activeRequestId !== requestId || this.activeMediaLease !== lease ? this.activeRequestId : null;
+        const replacedLease = this.activeMediaLease;
         this.playbackGeneration++;
         this.activeRequestId = requestId;
+        this.activeMediaLease = lease;
         this.activeChatScope = scope;
         this.isStreamActive = true;
         this.serverEnded = false;
@@ -344,6 +378,9 @@ export class TtsService {
         this.pendingAudio = emptyPendingAudio();
         audioPlayer.clearQueue();
         this.browserTTS.cancel();
+        // Backend release now authorizes a future Live call in another window.
+        // Acknowledge only after both local output paths are stopped/fenced.
+        if (replaced) void this.ackPlayback(replaced, replacedLease, undefined, this.localPlaybackCleanupConfirmed()).catch(() => {});
         if (scope) {
             this.removeSelectionListener ??= this.chats.subscribe(() => {
                 if (this.activeChatScope && !this.scopeMatchesView()) void this.stopPlayback(this.activeRequestId);
@@ -351,14 +388,23 @@ export class TtsService {
         }
     }
 
-    private rejectStart(requestId: string): void {
-        void cancelTts(requestId).catch(() => {});
-        void finishChatPlayback(requestId).catch(() => {});
+    private localPlaybackCleanupConfirmed(): boolean {
+        return audioPlayer.cleanupConfirmed && this.browserTTS.cleanupConfirmed;
+    }
+
+    private ackPlayback(requestId: string, lease: string | null, error?: string, clean = true): Promise<void> {
+        return lease !== null ? finishChatPlayback(requestId, error, lease, clean)
+            : error === undefined ? finishChatPlayback(requestId) : finishChatPlayback(requestId, error);
+    }
+
+    private rejectStart(requestId: string, lease: string | null, cancel = true): void {
+        if (cancel) void cancelTts(requestId).catch(() => {});
+        void this.ackPlayback(requestId, lease).catch(() => {});
     }
 
     private cleanupListeners() {
         ++this.startSequence;
-        if (this.pendingStart) this.rejectStart(this.pendingStart.requestId);
+        if (this.pendingStart) this.rejectStart(this.pendingStart.requestId, this.pendingStart.lease);
         this.pendingStart = null;
         this.removeSelectionListener?.();
         this.removeSelectionListener = null;
@@ -395,7 +441,7 @@ export class TtsService {
         const stoppedPending = pending && (!requestId || pending.requestId === requestId);
         if (stoppedPending) {
             ++this.startSequence;
-            this.rejectStart(pending.requestId);
+            this.rejectStart(pending.requestId, pending.lease);
             this.pendingStart = null;
         }
         // Stop can precede delivery of a manual Start already emitted by Rust.
@@ -409,19 +455,14 @@ export class TtsService {
             if (!stoppedPending) await this.cancelPlaybackRequests([requestId]);
             return;
         }
-        if (this.activeRequestId) {
-            const finishing = error === undefined
-                ? finishChatPlayback(this.activeRequestId)
-                : finishChatPlayback(this.activeRequestId, error);
-            void finishing.catch(reportError => {
-                if (error) console.warn("[TTS] Failed to record playback error:", reportError);
-            });
-        }
+        const finishingId = this.activeRequestId;
+        const finishingLease = this.activeMediaLease;
         const requestIdsToCancel = requestId
             ? [requestId]
             : [...new Set([this.activeRequestId, latestManualId].filter((id): id is string => Boolean(id)))];
         this.playbackGeneration++;
         this.activeRequestId = null;
+        this.activeMediaLease = null;
         this.activeChatScope = null;
         this.isStreamActive = false;
         this.serverEnded = false;
@@ -431,6 +472,12 @@ export class TtsService {
         audioPlayer.stop();
         this.browserTTS.cancel();
         this.stopVoiceInterrupt();
+        if (finishingId) {
+            const finishing = this.ackPlayback(finishingId, finishingLease, error, this.localPlaybackCleanupConfirmed());
+            void finishing.catch(reportError => {
+                if (error) console.warn("[TTS] Failed to record playback error:", reportError);
+            });
+        }
         await this.cancelPlaybackRequests(requestIdsToCancel);
     }
 
@@ -485,6 +532,10 @@ export class TtsService {
         return view.generation === scope.selection_generation && chatEventMatchesView(view, scope);
     }
 
+    private isCurrentEvent(event: { request_id?: string | null; media_lease?: string | null }): boolean {
+        return (event.media_lease ?? null) === this.activeMediaLease && this.isCurrentRequest(event.request_id);
+    }
+
     private isCurrentRequest(requestId?: string | null): boolean {
         return this.isStreamActive
             && this.scopeMatchesView()
@@ -504,10 +555,11 @@ export class TtsService {
             || audioPlayer.hasPendingMediaPlayback || this.browserTTS.isSpeaking) {
             return;
         }
-        if (this.activeRequestId) void finishChatPlayback(this.activeRequestId).catch(() => {});
+        if (this.activeRequestId) void this.ackPlayback(this.activeRequestId, this.activeMediaLease, undefined, this.localPlaybackCleanupConfirmed()).catch(() => {});
         this.isStreamActive = false;
         this.serverEnded = false;
         this.activeRequestId = null;
+        this.activeMediaLease = null;
         this.activeChatScope = null;
         this.playbackGeneration++;
         this.stopVoiceInterrupt();

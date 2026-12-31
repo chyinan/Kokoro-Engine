@@ -1,3 +1,4 @@
+import { openWebVoiceCapture, WebVoiceReleaseError, type WebVoiceCapture } from "../../lib/web-voice-capture";
 import { commands, events, type TranscriptionResult_Serialize } from "@/lib/generated/ipc";
 import { useState, useRef, useCallback, useEffect } from "react";
 import type { UnlistenFn } from "@tauri-apps/api/event";
@@ -57,7 +58,7 @@ export function useVoiceInput(
     const committing = useRef<Promise<void> | null>(null);
 
     const audioContext = useRef<AudioContext | null>(null);
-    const mediaStream = useRef<MediaStream | null>(null);
+    const mediaStream = useRef<WebVoiceCapture | null>(null);
     const processor = useRef<ScriptProcessorNode | null>(null);
     const sourceNode = useRef<MediaStreamAudioSourceNode | null>(null);
     const nativeVolumeUnlisten = useRef<UnlistenFn | null>(null);
@@ -144,21 +145,22 @@ export function useVoiceInput(
     }, [handleSpeechActivity]);
 
     const cleanupWebCapture = useCallback(async () => {
-        const stream = mediaStream.current;
-        mediaStream.current = null;
-        if (stream) {
-            stream.getTracks().forEach(t => t.stop());
-        }
-        if (sourceNode.current) sourceNode.current.disconnect();
-        if (processor.current) processor.current.disconnect();
-        if (audioContext.current) {
-            await audioContext.current.close();
-        }
-
+        const capture = mediaStream.current;
+        const source = sourceNode.current, proc = processor.current, context = audioContext.current;
         mediaStream.current = null;
         sourceNode.current = null;
         processor.current = null;
         audioContext.current = null;
+        const stopping = capture?.stop();
+        // Do not leave an unobserved rejection while the AudioContext closes.
+        await Promise.all([
+            stopping,
+            (async () => {
+                source?.disconnect();
+                proc?.disconnect();
+                await context?.close();
+            })(),
+        ]);
     }, []);
 
     const cleanupNativeCapture = useCallback(async () => {
@@ -190,21 +192,23 @@ export function useVoiceInput(
         await cleanupWebCapture();
     }, [cleanupNativeCapture, cleanupWebCapture]);
 
-    const startWebCapture = useCallback(async () => {
+    const startWebCapture = useCallback(async (current: () => boolean) => {
         captureTransport.current = "web";
-        const stream = await navigator.mediaDevices.getUserMedia({
+        const capture = await openWebVoiceCapture({
             audio: {
                 channelCount: 1,
                 sampleRate: SAMPLE_RATE,
                 echoCancellation: true,
                 noiseSuppression: true
             }
-        });
-
-        mediaStream.current = stream;
+        }, current);
+        if (!capture) return;
+        if (!current()) { await capture.stop(); return; }
+        const stream = capture.stream;
+        mediaStream.current = capture;
         for (const track of stream.getAudioTracks()) {
             const onEnded = () => {
-                if (mediaStream.current === stream) handleDeviceLost();
+                if (mediaStream.current === capture) handleDeviceLost();
             };
             track.addEventListener("ended", onEnded, { once: true });
             if (track.readyState === "ended") onEnded();
@@ -218,7 +222,7 @@ export function useVoiceInput(
         // Use ScriptProcessor (buffer 4096 ~= 256ms)
         const proc = ctx.createScriptProcessor(4096, 1, 1);
         proc.onaudioprocess = (e) => {
-            if (!isRunning.current) return;
+            if (!isRunning.current || mediaStream.current !== capture) return;
             processAudioChunk(e.inputBuffer.getChannelData(0));
         };
 
@@ -350,10 +354,10 @@ export function useVoiceInput(
                         console.warn("[STT] Native mic start failed, falling back to WebRTC:", nativeError);
                         captureLost.current = false;
                         setDeviceLost(false);
-                        await startWebCapture();
+                        await startWebCapture(canStart);
                     }
                 } else {
-                    await startWebCapture();
+                    await startWebCapture(canStart);
                 }
             }
             if (!canStart()) {
@@ -390,7 +394,7 @@ export function useVoiceInput(
             console.error("Failed to start mic:", err);
             // Never retry an unconfirmed, ownerless native stop. A delayed stop
             // could affect another recording. The coordinator keeps wake paused.
-            if (releasing) throw err;
+            if (releasing || err instanceof WebVoiceReleaseError) throw err;
             await stopCapture();
             captureTransport.current = null;
             // Startup failure must leave the control retryable.  The old Error

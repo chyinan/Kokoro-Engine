@@ -141,6 +141,19 @@ describe("AudioStreamManager format routing", () => {
     0x57, 0x41, 0x56, 0x45,
   ]);
 
+  it("attempts disconnection even when source stop throws and does not claim a clean release later", async () => {
+    const { AudioStreamManager } = await import("./audio-player");
+    const manager = new AudioStreamManager();
+    await manager.queueAudio(wavChunk);
+    const source = env.sources[0];
+    vi.mocked(source.stop).mockImplementationOnce(() => { throw new Error("device stop failed"); });
+    manager.stop();
+    expect(manager.cleanupConfirmed).toBe(false);
+    expect(source.disconnect).toHaveBeenCalledOnce();
+    manager.stop();
+    expect(manager.cleanupConfirmed).toBe(false);
+  });
+
   function deferDecode() {
     let resolve!: (buffer: AudioBuffer) => void;
     let reject!: (error: Error) => void;

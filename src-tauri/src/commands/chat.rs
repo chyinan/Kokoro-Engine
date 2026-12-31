@@ -86,9 +86,22 @@ pub(crate) fn finish_chat_playback(
     window: tauri::Window,
     request_id: String,
     error: Option<String>,
+    media_lease: Option<String>,
+    media_clean: Option<bool>,
     events: State<'_, ChatEvents>,
+    media: State<'_, crate::voice_media::VoiceMediaRegistry>,
 ) {
-    events.finish_playback(&request_id, window.label(), error);
+    if let Some(token) = media_lease.as_deref() {
+        if !media.finish_playback(
+            window.label(),
+            &request_id,
+            token,
+            media_clean == Some(true),
+        ) {
+            return; // stale or foreign media ACK cannot release chat playback
+        }
+    }
+    events.finish_playback(&request_id, window.label(), media_lease.as_deref(), error);
 }
 
 #[tauri::command]

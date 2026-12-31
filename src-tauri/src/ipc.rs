@@ -165,6 +165,8 @@ pub(crate) fn builder() -> Builder<Wry> {
             commands::stt::get_stt_config,
             commands::stt::save_stt_config,
             commands::stt::transcribe_wake_word_audio,
+            commands::stt::reserve_web_voice_capture,
+            commands::stt::finish_web_voice_capture,
             commands::stt::start_native_mic,
             commands::stt::stop_native_mic,
             commands::stt::start_native_wake_word,
@@ -337,6 +339,7 @@ fn is_shutdown_control(command: &str) -> bool {
             | "finish_chat_playback"
             | "reject_tool_approval"
             | "cancel_tts"
+            | "finish_web_voice_capture"
             | "stop_native_mic"
             | "stop_native_wake_word"
             | "stop_vision_watcher"

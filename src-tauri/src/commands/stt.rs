@@ -72,6 +72,31 @@ pub async fn transcribe_wake_word_audio(
     Ok(result.text)
 }
 
+/// Reserve the ability to start a classic WebView microphone, before asking
+/// the OS/browser for permission. Identity comes from the invoking window.
+#[command]
+#[specta::specta]
+pub fn reserve_web_voice_capture(
+    window: tauri::Window,
+    state: State<'_, crate::voice_media::VoiceMediaRegistry>,
+) -> Result<String, KokoroError> {
+    state
+        .reserve_web_capture(window.label())
+        .map_err(KokoroError::Stt)
+}
+
+/// Acknowledge this exact capture only after local tracks have been stopped.
+#[command]
+#[specta::specta]
+pub fn finish_web_voice_capture(
+    window: tauri::Window,
+    state: State<'_, crate::voice_media::VoiceMediaRegistry>,
+    token: String,
+    stopped: bool,
+) -> bool {
+    state.finish_web_capture(window.label(), &token, stopped)
+}
+
 #[command]
 #[specta::specta]
 pub async fn start_native_mic(
