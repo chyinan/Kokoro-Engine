@@ -619,6 +619,7 @@ pub struct CompiledTemplate {
 struct BoundedJson<'a> {
     depth: u8,
     remaining: &'a std::cell::Cell<usize>,
+    max_string_bytes: usize,
 }
 
 impl<'de> serde::de::DeserializeSeed<'de> for BoundedJson<'_> {
@@ -684,7 +685,7 @@ impl<'de> serde::de::Visitor<'de> for BoundedJson<'_> {
     }
 
     fn visit_str<E: serde::de::Error>(self, value: &str) -> std::result::Result<Value, E> {
-        if value.len() > MAX_LITERAL_BYTES || value.contains('\0') {
+        if value.len() > self.max_string_bytes || value.contains('\0') {
             return Err(E::custom("Invalid literal"));
         }
         Ok(Value::String(value.into()))
@@ -724,23 +725,22 @@ impl<'de> serde::de::Visitor<'de> for BoundedJson<'_> {
     }
 }
 
-fn parse_value(bytes: &[u8]) -> Result<Value> {
+fn parse_value(bytes: &[u8], max_bytes: usize, max_string_bytes: usize) -> Result<Value> {
     use serde::de::DeserializeSeed as _;
     ensure(
-        !bytes.is_empty() && bytes.len() <= MAX_TEMPLATE_BYTES,
-        "Live template exceeds byte limit",
+        !bytes.is_empty() && bytes.len() <= max_bytes,
+        "Live JSON exceeds byte limit",
     )?;
     let budget = std::cell::Cell::new(512);
     let mut decoder = serde_json::Deserializer::from_slice(bytes);
     let result = BoundedJson {
         depth: 0,
         remaining: &budget,
+        max_string_bytes,
     }
     .deserialize(&mut decoder)
-    .map_err(|_| invalid("Invalid or unbounded Live template JSON"))?;
-    decoder
-        .end()
-        .map_err(|_| invalid("Trailing Live template JSON"))?;
+    .map_err(|_| invalid("Invalid or unbounded Live JSON"))?;
+    decoder.end().map_err(|_| invalid("Trailing Live JSON"))?;
     Ok(result)
 }
 
@@ -748,8 +748,9 @@ impl CompiledTemplate {
     /// The raw JSON is the authoritative import boundary. Do not validate via
     /// frontend-parsed JSON, which loses duplicate keys.
     pub fn parse_json(bytes: &[u8]) -> Result<Self> {
-        let spec: Template = serde_json::from_value(parse_value(bytes)?)
-            .map_err(|_| invalid("Invalid Live template fields"))?;
+        let spec: Template =
+            serde_json::from_value(parse_value(bytes, MAX_TEMPLATE_BYTES, MAX_LITERAL_BYTES)?)
+                .map_err(|_| invalid("Invalid Live template fields"))?;
         ensure(
             spec.schema_version == 1 && spec.driver == Driver::JsonPcm,
             "Unsupported Live template version",
@@ -995,3 +996,6 @@ impl CompiledTemplate {
 #[cfg(test)]
 #[path = "live_template_tests.rs"]
 mod tests;
+
+#[path = "live_wire.rs"]
+pub mod wire;
