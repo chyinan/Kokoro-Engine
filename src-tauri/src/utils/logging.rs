@@ -133,6 +133,17 @@ impl Visit for MessageVisitor {
     }
 }
 
+fn sensitive_sdk_target(target: &str) -> bool {
+    ["rmcp", "tungstenite", "tokio_tungstenite"]
+        .iter()
+        .any(|name| {
+            target == *name
+                || target
+                    .strip_prefix(name)
+                    .is_some_and(|suffix| suffix.starts_with("::"))
+        })
+}
+
 impl<S, N> FormatEvent<S, N> for LogLineFormatter
 where
     S: tracing::Subscriber + for<'a> LookupSpan<'a>,
@@ -148,14 +159,23 @@ where
         let level = meta.level().as_str();
         let target = meta.target();
 
-        // The SDK emits raw MCP session identifiers and HTTP errors that may
-        // carry URL credentials. Kokoro reports sanitized errors under "mcp".
-        if target == "rmcp" || target.starts_with("rmcp::") {
+        // Dependencies can put raw credentials, role text, or media in trace
+        // records (including raw HTTP handshakes/close frames). Only emit
+        // Kokoro's sanitized status, even with a verbose RUST_LOG.
+        if sensitive_sdk_target(target) {
             return Ok(());
         }
 
         let mut visitor = MessageVisitor::default();
         event.record(&mut visitor);
+        // tracing-log can bridge std log events through target "log".
+        if visitor
+            .extra
+            .iter()
+            .any(|(key, value)| key == "log.target" && sensitive_sdk_target(value))
+        {
+            return Ok(());
+        }
         let message = visitor.into_message();
 
         let line = format_log_line(level, target, &message, self.with_color);
@@ -266,10 +286,16 @@ mod tests {
         tracing::subscriber::with_default(subscriber, || {
             tracing::warn!(target: "rmcp::transport::streamable_http_client", session_id = "fixture-session", "HTTP fixture error");
             tracing::warn!(target: "mcp", "MCP connection lost");
+            tracing::warn!(target: "tungstenite::handshake::client", "Bearer synthetic-direct-secret");
+            tracing::event!(target: "log", tracing::Level::WARN, {"log.target" = "tungstenite::protocol", message = "synthetic-wire-payload"});
+            tracing::warn!(target: "tokio_tungstenite", "synthetic-close-description");
         });
         let output = String::from_utf8(captured.lock().unwrap().clone()).unwrap();
         assert!(output.contains("[WARN][mcp] MCP connection lost"));
         assert!(!output.contains("fixture-session"));
         assert!(!output.contains("HTTP fixture error"));
+        assert!(!output.contains("synthetic-direct-secret"));
+        assert!(!output.contains("synthetic-wire-payload"));
+        assert!(!output.contains("synthetic-close-description"));
     }
 }

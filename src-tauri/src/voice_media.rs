@@ -21,7 +21,7 @@ pub struct LiveMediaLease {
 
 #[derive(Debug, PartialEq, Eq)]
 enum LivePhase {
-    Active,
+    Active { transport_bound: bool },
     Closing,
 }
 
@@ -191,17 +191,37 @@ impl VoiceMediaRegistry {
             window: window.into(),
             epoch: state.next_epoch()?,
         };
-        state.live = Some((lease.clone(), LivePhase::Active));
+        state.live = Some((
+            lease.clone(),
+            LivePhase::Active {
+                transport_bound: false,
+            },
+        ));
         Ok(lease)
     }
 
     pub fn live_is_current(&self, lease: &LiveMediaLease) -> bool {
         self.0.lock().is_ok_and(|state| {
-            state
-                .live
-                .as_ref()
-                .is_some_and(|(current, phase)| current == lease && *phase == LivePhase::Active)
+            state.live.as_ref().is_some_and(|(current, phase)| {
+                current == lease && matches!(phase, LivePhase::Active { .. })
+            })
         })
+    }
+
+    /// Claim one physical socket for this lease, not just its reusable ID.
+    /// Failure never fences a different or already-bound owner.
+    pub(crate) fn claim_live_transport(&self, lease: &LiveMediaLease) -> bool {
+        let Ok(mut state) = self.0.lock() else {
+            return false;
+        };
+        let Some((current, LivePhase::Active { transport_bound })) = state.live.as_mut() else {
+            return false;
+        };
+        if current != lease || *transport_bound {
+            return false;
+        }
+        *transport_bound = true;
+        true
     }
 
     /// Invalidate local media admission immediately; keep both reservations
