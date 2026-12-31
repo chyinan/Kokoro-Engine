@@ -885,6 +885,101 @@ async fn memory_mutations_reject_a_different_character_owner() {
 }
 
 #[tokio::test]
+async fn content_edits_preserve_base_importance_and_explicit_tier() {
+    let pool = setup_test_pool().await;
+    seed_character(&pool, "alice").await;
+    let id = review_seed_memory(&pool, "alice").await;
+    let created_at = now_ts() - 30 * 86_400;
+    sqlx::query("UPDATE memories SET importance = 0.6, tier = 'ephemeral', created_at = ? WHERE id = ?")
+        .bind(created_at)
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let manager = MemoryManager::new(pool);
+    for content in ["first correction", "second correction"] {
+        manager
+            .update_memory(id, "alice", content, None::<f64>)
+            .await
+            .unwrap();
+        let rows = manager.list_memories("alice", 10, 0).await.unwrap();
+        assert_eq!(rows[0].content, content);
+        assert_eq!(rows[0].base_importance, 0.6);
+        assert!((rows[0].importance - 0.3).abs() < 0.0001);
+        assert_eq!(rows[0].tier, "ephemeral");
+    }
+
+    // A user can pin a low-weight memory without changing its weight.
+    manager.update_memory_tier(id, "alice", "core").await.unwrap();
+    manager
+        .update_memory(id, "alice", "pinned correction", None::<f64>)
+        .await
+        .unwrap();
+    let rows = manager.list_memories("alice", 10, 0).await.unwrap();
+    assert_eq!(rows[0].importance, 0.6);
+    assert_eq!(rows[0].base_importance, 0.6);
+    assert_eq!(rows[0].tier, "core");
+
+    manager.update_memory(id, "alice", "lower weight", 0.4).await.unwrap();
+    let rows = manager.list_memories("alice", 10, 0).await.unwrap();
+    assert_eq!(rows[0].base_importance, 0.4);
+    assert_eq!(rows[0].tier, "ephemeral");
+    manager.update_memory(id, "alice", "higher weight", 0.9).await.unwrap();
+    let rows = manager.list_memories("alice", 10, 0).await.unwrap();
+    assert_eq!(rows[0].base_importance, 0.9);
+    assert_eq!(rows[0].tier, "core");
+}
+
+#[tokio::test]
+async fn prune_checks_actual_weight_across_pages_and_preserves_other_rows() {
+    let pool = setup_test_pool().await;
+    seed_character(&pool, "alice").await;
+    seed_character(&pool, "bob").await;
+    let manager = MemoryManager::new(pool.clone());
+    let created_at = now_ts() - 30 * 86_400;
+    let mut expected_archived = Vec::new();
+    for index in 0..260 {
+        let ephemeral_low = index == 0 || index == 259;
+        let (owner, tier, status, importance) = match index {
+            1 => ("alice", "core", "active", 0.01),
+            2 => ("bob", "ephemeral", "active", 0.01),
+            3 => ("alice", "ephemeral", "archived", 0.01),
+            _ if ephemeral_low => ("alice", "ephemeral", "active", 0.08),
+            _ => ("alice", "ephemeral", "active", 0.2),
+        };
+        let id = sqlx::query(
+            "INSERT INTO memories \
+             (content, embedding, created_at, updated_at, importance, character_id, tier, status) \
+             VALUES (?, X'', ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(format!("memory {index}"))
+        .bind(created_at)
+        .bind(created_at)
+        .bind(importance)
+        .bind(owner)
+        .bind(tier)
+        .bind(status)
+        .execute(&pool)
+        .await
+        .unwrap()
+        .last_insert_rowid();
+        if ephemeral_low || index == 3 {
+            expected_archived.push(id);
+        }
+    }
+
+    assert_eq!(manager.prune_decayed_memories("alice", 0.05).await.unwrap(), 2);
+    let archived: Vec<i64> = sqlx::query_scalar(
+        "SELECT id FROM memories WHERE status = 'archived' ORDER BY id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(archived, expected_archived);
+    assert_eq!(manager.prune_decayed_memories("alice", 0.05).await.unwrap(), 0);
+}
+
+#[tokio::test]
 async fn prune_decayed_memories_archives_expired_ephemeral_memory() {
     let pool = setup_test_pool().await;
     let manager = MemoryManager::new(pool.clone());

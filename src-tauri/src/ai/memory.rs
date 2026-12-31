@@ -1176,6 +1176,7 @@ impl MemoryManager {
     // ── Memory CRUD (for viewer/editor UI) ────────────────
 
     /// List all memories for a character, paginated, ordered by creation time desc.
+    /// Keep the stored base importance separately from the decayed display importance.
     pub async fn list_memories(
         &self,
         character_id: &str,
@@ -1183,7 +1184,7 @@ impl MemoryManager {
         offset: i64,
     ) -> Result<Vec<MemoryRecord>> {
         let mut rows = sqlx::query_as::<_, MemoryRecord>(
-            "SELECT id, content, created_at, importance, tier, memory_type, entity_key, status, confidence, first_seen_at, last_seen_at, evidence_count \
+            "SELECT id, content, created_at, importance, importance AS base_importance, tier, memory_type, entity_key, status, confidence, first_seen_at, last_seen_at, evidence_count \
              FROM memories WHERE character_id = ? AND status = 'active' ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
         )
         .bind(character_id)
@@ -1211,15 +1212,16 @@ impl MemoryManager {
         Ok(row.0)
     }
 
-    /// Update a memory's content and importance. Re-embeds the content.
-    /// Automatically syncs tier based on new importance.
+    /// Update and re-embed a memory. An explicit importance also syncs its tier;
+    /// a content-only edit preserves both stored values, including a manually set tier.
     pub async fn update_memory(
         &self,
         id: i64,
         character_id: &str,
         content: &str,
-        importance: f64,
+        importance: impl Into<Option<f64>>,
     ) -> Result<()> {
+        let importance = importance.into();
         let database_operation_guard = acquire_database_operation_read_guard().await;
         Self::ensure_database_operation_current(&database_operation_guard)?;
         if character_id.trim().is_empty() {
@@ -1228,8 +1230,8 @@ impl MemoryManager {
         crate::moderation::review_text(content).await?;
         let embedding = self.embed(content).await?;
         let embedding_bytes: Vec<u8> = bincode::serialize(&embedding)?;
-        let clamped = importance.clamp(0.0, 1.0);
-        let tier = if clamped >= 0.8 { "core" } else { "ephemeral" };
+        let clamped = importance.map(|value| value.clamp(0.0, 1.0));
+        let tier = clamped.map(|value| if value >= 0.8 { "core" } else { "ephemeral" });
         let metadata = infer_memory_metadata(content);
         let hash = canonical_hash(metadata.canonical_content.as_deref().unwrap_or(content));
         let now = now_ts();
@@ -1246,7 +1248,8 @@ impl MemoryManager {
         .fetch_optional(&mut *tx)
         .await?;
         let result = sqlx::query(
-            "UPDATE memories SET content = ?, embedding = ?, importance = ?, tier = ?, memory_type = ?,
+            "UPDATE memories SET content = ?, embedding = ?, importance = COALESCE(?, importance),
+             tier = COALESCE(?, tier), memory_type = ?,
              entity_key = ?, canonical_hash = ?, updated_at = ?, last_seen_at = ?,
              original_content_hash = COALESCE(original_content_hash, ?)
              WHERE rowid = ? AND character_id = ? AND status = 'active'",
@@ -1330,50 +1333,53 @@ impl MemoryManager {
         let database_operation_guard = acquire_database_operation_read_guard().await;
         Self::ensure_database_operation_current(&database_operation_guard)?;
         let now = chrono::Utc::now().timestamp();
-        // Compute the minimum age (in seconds) at which a memory with max importance (1.0)
-        // would decay below the threshold:
-        //   threshold = importance * 0.5^(age_days / half_life)
-        // Worst case importance = 1.0, so:
-        //   age_days > half_life * log2(1 / threshold)
-        let min_age_days = MEMORY_HALF_LIFE_DAYS * (1.0_f64 / threshold).log2();
-        let cutoff_ts = now - (min_age_days * 86400.0) as i64;
-
-        // Among records old enough to potentially be below threshold, check each one.
-        // We do the exact per-row check in Rust to handle varying importance values.
-        let rows = sqlx::query(
-            "SELECT id, content, created_at, updated_at, importance FROM memories \
-             WHERE character_id = ? AND tier = 'ephemeral' AND status = 'active' AND created_at < ?",
-        )
-        .bind(character_id)
-        .bind(cutoff_ts)
-        .fetch_all(&self.db)
-        .await?;
-
+        // Even relatively recent memories can already be below the threshold:
+        // the initial weight varies. Visit active ephemeral rows in bounded ID
+        // order and use the exact decay calculation rather than a max-weight age cutoff.
         let mut deleted = 0u64;
-        for row in rows {
-            let id: i64 = row.get("id");
-            let content: String = row.get("content");
-            let created_at: i64 = row.get("created_at");
-            let updated_at: i64 = row.get("updated_at");
-            let importance: f64 = row.get("importance");
-            let decay = decay_factor(now, created_at);
-            if importance * decay < threshold {
-                let result = sqlx::query(
-                    "UPDATE memories SET status = 'archived', updated_at = ? \
-                     WHERE id = ? AND character_id = ? AND tier = 'ephemeral' AND status = 'active' \
-                       AND created_at = ? AND updated_at = ? AND importance = ? AND content = ?",
-                )
-                    .bind(now)
-                    .bind(id)
-                    .bind(character_id)
-                    .bind(created_at)
-                    .bind(updated_at)
-                    .bind(importance)
-                    .bind(content)
-                    .execute(&self.db)
-                    .await?;
-                deleted += u64::from(result.rows_affected() == 1);
+        let mut start_id = i64::MIN;
+        loop {
+            let rows = sqlx::query(
+                "SELECT id, content, created_at, updated_at, importance FROM memories \
+                 WHERE character_id = ? AND tier = 'ephemeral' AND status = 'active' \
+                   AND id >= ? ORDER BY id LIMIT 256",
+            )
+            .bind(character_id)
+            .bind(start_id)
+            .fetch_all(&self.db)
+            .await?;
+            let Some(last_id) = rows.last().map(|row| row.get::<i64, _>("id")) else {
+                break;
+            };
+            for row in rows {
+                let id: i64 = row.get("id");
+                let content: String = row.get("content");
+                let created_at: i64 = row.get("created_at");
+                let updated_at: i64 = row.get("updated_at");
+                let importance: f64 = row.get("importance");
+                let decay = decay_factor(now, created_at);
+                if importance * decay < threshold {
+                    let result = sqlx::query(
+                        "UPDATE memories SET status = 'archived', updated_at = ? \
+                         WHERE id = ? AND character_id = ? AND tier = 'ephemeral' AND status = 'active' \
+                           AND created_at = ? AND updated_at = ? AND importance = ? AND content = ?",
+                    )
+                        .bind(now)
+                        .bind(id)
+                        .bind(character_id)
+                        .bind(created_at)
+                        .bind(updated_at)
+                        .bind(importance)
+                        .bind(content)
+                        .execute(&self.db)
+                        .await?;
+                    deleted += u64::from(result.rows_affected() == 1);
+                }
             }
+            let Some(next_id) = last_id.checked_add(1) else {
+                break;
+            };
+            start_id = next_id;
         }
 
         if deleted > 0 {
@@ -1394,6 +1400,7 @@ pub struct MemoryRecord {
     pub content: String,
     pub created_at: i64,
     pub importance: f64,
+    pub base_importance: f64,
     pub tier: String,
     pub memory_type: String,
     pub entity_key: Option<String>,

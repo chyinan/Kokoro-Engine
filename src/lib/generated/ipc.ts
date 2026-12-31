@@ -117,7 +117,7 @@ export const commands = {
 	/**  Only the current day's confirmed labels cross into the idle-chat context. */
 	setTodayAnniversaries: (characterId: string, day: string, titles: string[], options?: InvokeOptions) => __TAURI_INVOKE<null>("set_today_anniversaries", { characterId, day, titles }, options),
 	listMemories: (request: ListMemoriesRequest_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<Response<ListMemoriesResponse_Serialize>>("list_memories", { request }, options),
-	updateMemory: (request: UpdateMemoryRequest, options?: InvokeOptions) => __TAURI_INVOKE<null>("update_memory", { request }, options),
+	updateMemory: (request: UpdateMemoryRequest_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<null>("update_memory", { request }, options),
 	deleteMemory: (request: DeleteMemoryRequest, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_memory", { request }, options),
 	updateMemoryTier: (request: UpdateMemoryTierRequest, options?: InvokeOptions) => __TAURI_INVOKE<null>("update_memory_tier", { request }, options),
 	runDreamNow: (request: DreamCharacterRequest, options?: InvokeOptions) => __TAURI_INVOKE<Response<MemoryDreamRunResult_Serialize>>("run_dream_now", { request }, options),
@@ -2323,6 +2323,7 @@ export type MemoryRecord_Deserialize = {
 	content: string,
 	created_at: number,
 	importance: number | null,
+	base_importance: number | null,
 	tier: string,
 	memory_type: string,
 	entity_key?: string | null,
@@ -2339,6 +2340,7 @@ export type MemoryRecord_Serialize = {
 	content: string,
 	created_at: number,
 	importance: number | null,
+	base_importance: number | null,
 	tier: string,
 	memory_type: string,
 	entity_key: string | null,
@@ -3443,7 +3445,16 @@ export type UpdateConversationStateRequest_Serialize = {
 	pinned_state: string | null,
 };
 
-export type UpdateMemoryRequest = {
+export type UpdateMemoryRequest = UpdateMemoryRequest_Serialize | UpdateMemoryRequest_Deserialize;
+
+export type UpdateMemoryRequest_Deserialize = {
+	character_id: string,
+	id: number,
+	content: string,
+	importance?: number | null,
+};
+
+export type UpdateMemoryRequest_Serialize = {
 	character_id: string,
 	id: number,
 	content: string,
