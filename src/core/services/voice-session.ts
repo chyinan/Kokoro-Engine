@@ -28,13 +28,38 @@ interface Transcript {
     readonly state: "partial" | "revision" | "final";
 }
 
+/** Normalized fixture, not a provider wire format or permission to run a tool.
+ * Some services announce a task id without its text. Never complete it from a transcript. */
+interface HostTaskNotice { readonly kind: "host-task"; readonly text?: string }
+export interface FakeHostTask {
+    readonly id: string;
+    readonly stamp: VoiceStamp;
+    readonly scope: VoiceScope;
+    readonly text: string;
+}
+type HostReceipt = "completed" | "denied" | "unavailable";
+
+// null = invalid; undefined = valid id-only notice. Only normalized JSON data
+// is admitted; a provider cannot select a tool, originating role or permission.
+function readHostTaskText(value: unknown): string | undefined | null {
+    if (!value || typeof value !== "object") return null;
+    const proto = Object.getPrototypeOf(value);
+    if (proto !== null && proto !== Object.prototype) return null;
+    if (Object.getOwnPropertyDescriptor(value, "kind")?.value !== "host-task"
+        || Reflect.ownKeys(value).some(key => key !== "kind" && key !== "text")) return null;
+    const field = Object.getOwnPropertyDescriptor(value, "text");
+    if (!field) return undefined;
+    const text: unknown = field.value;
+    return typeof text === "string" && text.length <= 2048 && text.trim().length > 0 ? text : null;
+}
+
 export type VoiceEvent = VoiceStamp & (
     | { kind: "closed" }
     | { kind: "error" }
     | { kind: "pcm"; output: number; seq: number; bytes: Uint8Array }
     | { kind: "track"; output: number; token: string }
     | ({ kind: "transcript" } & Transcript)
-    | { kind: "delegate"; id: string; payload: string }
+    | { kind: "delegate"; id: string; request: HostTaskNotice }
     | { kind: "cancel-delegate"; id: string }
 );
 
@@ -47,12 +72,13 @@ export type VoiceEvent = VoiceStamp & (
  */
 export interface VoiceSessionTransport {
     readonly simulation: true;
+    readonly delegation?: "host-task";
     readonly media: "pcm" | "track";
     open(stamp: VoiceStamp, emit: (event: VoiceEvent) => Promise<boolean>, signal: AbortSignal): Promise<void>;
     input(stamp: VoiceStamp, bytes: Uint8Array, signal: AbortSignal): Promise<void>;
     stopOutput(stamp: VoiceStamp, generation: number): void;
     close(stamp: VoiceStamp): void;
-    result?(stamp: VoiceStamp, id: string, result: string): void;
+    result?(stamp: VoiceStamp, id: string, result: HostReceipt): void;
 }
 export interface VoiceOutputSink {
     queue(bytes: Uint8Array, format: typeof PCM_FORMAT): Promise<void>;
@@ -61,8 +87,8 @@ export interface VoiceOutputSink {
     stop(): void;
 }
 export interface FakeDelegateHost {
-    approve(payload: string, signal: AbortSignal): Promise<boolean>;
-    execute(payload: string, signal: AbortSignal): Promise<string>;
+    approve(task: FakeHostTask, signal: AbortSignal): Promise<boolean>;
+    execute(task: FakeHostTask, signal: AbortSignal): Promise<void>;
 }
 // A false result denies both admission and subsequent activity. Production
 // integration must supply authoritative selection and policy; no caller exists here.
@@ -140,7 +166,7 @@ function release(pending: PendingMedia, bytes: number): void {
 }
 
 interface DelegateEntry {
-    readonly payload: string;
+    readonly text: string | undefined;
     readonly abort: AbortController;
     state: "pending" | "terminal" | "cancelled" | "unknown";
     executing: boolean;
@@ -157,11 +183,13 @@ export class VoiceSessions {
             !isIndex(scope.selection) || transport.simulation !== true ||
             (media !== "pcm" && media !== "track") ||
             (media === "track" && !sink.attachOpaqueTrack)) return null;
-        const frozen = Object.freeze({ ...scope });
+        const frozen = Object.freeze({ session: scope.session, window: scope.window, character: scope.character,
+            conversation: scope.conversation, selection: scope.selection });
         if (!selected(isSelected, frozen)) return null;
         const stamp = this.lease.acquire(frozen.session);
         if (!stamp) return null;
-        const session = new VoiceSession(frozen, stamp, this.lease, transport, media, sink, isSelected, host);
+        const session = new VoiceSession(frozen, stamp, this.lease, transport, media, sink, isSelected,
+            transport.delegation === "host-task" ? host : undefined);
         this.attempt = session;
         if (await session.connect()) return session;
         if (this.attempt === session) this.attempt = null;
@@ -340,7 +368,7 @@ class VoiceSession {
             // Display-only provisional metadata: no durable or synthetic final.
             return true;
         }
-        if (event.kind === "delegate") return this.delegate(event.id, event.payload);
+        if (event.kind === "delegate") return this.delegate(event.id, event.request);
         if (event.kind === "cancel-delegate") {
             const entry = this.delegates.get(event.id);
             return entry ? this.cancelDelegate(entry) : false;
@@ -401,31 +429,36 @@ class VoiceSession {
         entry.abort.abort();
         return true;
     }
-    private async delegate(id: string, payload: string): Promise<boolean> {
-        if (!isId(id) || typeof payload !== "string" || payload.length > 2048 ||
+    private async delegate(id: string, notice: HostTaskNotice): Promise<boolean> {
+        const text = readHostTaskText(notice);
+        if (!isId(id) || text === null ||
             !this.host || !this.transport.result) { this.close(); return false; }
         const previous = this.delegates.get(id);
         if (previous) {
-            if (previous.payload !== payload) this.close();
+            if (previous.text !== text) this.close();
             return false;
         }
         // Retain terminal identities for the session rather than allowing eviction/replay.
         if (this.delegates.size >= MAX_DELEGATES) { this.close(); return false; }
-        const entry: DelegateEntry = { payload, abort: new AbortController(), state: "pending", executing: false };
+        const entry: DelegateEntry = { text, abort: new AbortController(), state: "pending", executing: false };
         this.delegates.set(id, entry);
         const current = () => this.active() && entry.state === "pending";
         try {
-            const allowed = await bounded(() => this.host!.approve(payload, entry.abort.signal),
-                entry.abort.signal, DELEGATE_TIMEOUT_MS);
-            if (!current()) return false;
-            let result = "denied";
-            if (allowed === true) {
-                entry.executing = true;
-                result = await bounded(() => this.host!.execute(payload, entry.abort.signal),
+            let result: HostReceipt = "unavailable";
+            if (text !== undefined) {
+                const task = Object.freeze({ scope: this.scope, stamp: this.stamp, id, text });
+                const allowed = await bounded(() => this.host!.approve(task, entry.abort.signal),
                     entry.abort.signal, DELEGATE_TIMEOUT_MS);
+                if (!current()) return false;
+                result = "denied";
+                if (allowed === true) {
+                    entry.executing = true;
+                    await bounded(() => this.host!.execute(task, entry.abort.signal),
+                        entry.abort.signal, DELEGATE_TIMEOUT_MS);
+                    result = "completed";
+                }
             }
             if (!current()) return false;
-            if (typeof result !== "string" || result.length > 2048) throw new Error("Invalid fake delegate result");
             // Commit one local result attempt before delivery. Unknown receipts
             // are not retried; this is not end-to-end exactly-once execution.
             entry.state = "terminal";
