@@ -1,4 +1,4 @@
-import { commands, events, type TranscriptionSegment } from "@/lib/generated/ipc";
+import { commands, events, type TranscriptionResult_Serialize } from "@/lib/generated/ipc";
 import { useState, useRef, useCallback, useEffect } from "react";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { isTauriEnvironment } from "../../utils/env";
@@ -8,7 +8,7 @@ export type { TranscriptionSegment } from "@/lib/generated/ipc";
 
 const SNAPSHOT_INTERVAL = 2000; // 2s: ultra-fast provisional feedback
 const FLUSH_WINDOW = 25000;      // 25s: force commit
-const OVERLAP_SECONDS = 1.0;
+const RETAINED_TAIL_SECONDS = 1.0;
 const SAMPLE_RATE = 16000;
 const SILENCE_MS_TO_STOP = 2500;
 const SPEECH_RMS_THRESHOLD = 0.02;
@@ -22,16 +22,36 @@ export enum VoiceState {
     Error = "error"
 }
 
+function recognizedText(result: TranscriptionResult_Serialize): string {
+    // The provider's full transcript retains word spacing and punctuation that
+    // token/segment text may not preserve.
+    return result.text.trim() || result.segments.map(segment => segment.text).join("").trim();
+}
+
+function joinWindows(prefix: string, tail: string): string {
+    if (!prefix || !tail) return prefix || tail;
+    // Adjacent independently transcribed windows have already been trimmed.
+    // Restore a word separator for space-delimited scripts, without inserting
+    // spaces between Han/Kana characters in Chinese and Japanese.
+    const separator = /[\p{Script=Latin}\p{Script=Cyrillic}\p{Script=Hangul}\p{N}.!?,;:]$/u.test(prefix)
+        && /^[\p{Script=Latin}\p{Script=Cyrillic}\p{Script=Hangul}\p{N}]/u.test(tail) ? " " : "";
+    return prefix + separator + tail;
+}
+
 export function useVoiceInput(
-    onFinalTranscription: (text: string) => void,
+    onFinalTranscription: (text: string, incomplete?: true) => void,
     onPartialTranscription?: (text: string) => void,
+    enabled = true,
 ) {
     const [state, setState] = useState<VoiceState>(VoiceState.Idle);
     const [volume, setVolume] = useState(0);
     const [partialText, setPartialText] = useState("");
 
-    // Store confirmed segments (history) + current active segments
-    const segmentsRef = useRef<TranscriptionSegment[]>([]);
+    // Committed windows never overlap. Only the current uncommitted window is
+    // provisional and may be replaced by newer snapshots.
+    const committedText = useRef("");
+    const segmentPreview = useRef("");
+    const committing = useRef<Promise<void> | null>(null);
 
     const audioContext = useRef<AudioContext | null>(null);
     const mediaStream = useRef<MediaStream | null>(null);
@@ -49,12 +69,15 @@ export function useVoiceInput(
     const isRunning = useRef(false);
     const starting = useRef(false);
     const mounted = useRef(false);
+    const enabledRef = useRef(enabled);
+    enabledRef.current = enabled;
+    const cancelledGeneration = useRef(0);
 
     // VAD auto-stop state
     const autoStopRef = useRef(false);
     const speechDetected = useRef(false);
     const silenceSinceMsRef = useRef<number | null>(null);
-    const stopRef = useRef<(() => Promise<void>) | null>(null);
+    const stopRef = useRef<((discard?: boolean) => Promise<void>) | null>(null);
 
     // ── Audio Processing Loop ─────────────────────────────────────────
 
@@ -209,72 +232,50 @@ export function useVoiceInput(
     // ── Streaming Logic ───────────────────────────────────────────────
 
     const performSnapshot = useCallback(async () => {
-        if (!isRunning.current) return;
+        if (!isRunning.current || committing.current) return;
+        const generation = recordingGeneration.current;
+        const sequence = ++snapshotSequence.current;
+        const publish = (text: string) => {
+            if (!text || !isRunning.current) return;
+            setPartialText(text);
+            onPartialTranscription?.(text);
+        };
+
+        // Commit the exact recognized prefix, not the live buffer after a slow
+        // response. The backend holds the tail and audio captured during STT.
+        const now = Date.now();
+        if (now - lastFlushTime.current > FLUSH_WINDOW) {
+            appliedSnapshotSequence.current = sequence;
+            const task = (async () => {
+                try {
+                    const result = await commands.pruneAudioBuffer(RETAINED_TAIL_SECONDS);
+                    if (generation !== recordingGeneration.current) return;
+                    committedText.current = joinWindows(committedText.current, recognizedText(result));
+                    segmentPreview.current = "";
+                    lastFlushTime.current = now;
+                    publish(committedText.current);
+                } catch (error) {
+                    console.error("Committing transcription window failed:", error);
+                }
+            })();
+            committing.current = task;
+            await task;
+            if (committing.current === task) committing.current = null;
+            return;
+        }
 
         try {
-            // A new recording may already be running when this snapshot returns.
-            const generation = recordingGeneration.current;
-            const sequence = ++snapshotSequence.current;
             const result = await commands.snapshotAudioStream();
-            // Slow requests can also be overtaken within the same recording.
-            if (generation !== recordingGeneration.current || sequence <= appliedSnapshotSequence.current) return;
-            // An empty result didn't update the preview. An earlier request may
-            // still provide useful text if no newer transcript was applied.
-            if (result.segments.length > 0 || result.text.trim()) {
+            if (!isRunning.current || generation !== recordingGeneration.current
+                || sequence <= appliedSnapshotSequence.current) return;
+            const text = recognizedText(result);
+            if (text) {
                 appliedSnapshotSequence.current = sequence;
+                segmentPreview.current = result.segments.length > 0 ? text : "";
+                publish(joinWindows(committedText.current, text));
             }
-
-            // Merge logic:
-            // 1. We have existing `segmentsRef.current`.
-            // 2. We receive `result.segments` which has absolute timestamps (thanks to backend fix).
-            // 3. We identify where the new segments start relative to our history.
-            //    Since backend prunes, `result.segments` might start at t=50.0s.
-            //    Our history might have segments up to t=55.0s.
-            //    We should replace overlapping history with the new (likely more accurate) result.
-
-            if (result.segments.length > 0) {
-                const newSegments = result.segments;
-                const firstNewStart = newSegments[0].start ?? 0;
-
-                // Keep history that ends *before* the new segments start
-                // (Give a small margin for float precision / overlap adjustment if needed)
-                const keepHistory = segmentsRef.current.filter(s => (s.end ?? 0) < firstNewStart + 0.05);
-
-                // Concatenate
-                segmentsRef.current = [...keepHistory, ...newSegments];
-
-                // Reconstruct full text
-                const fullText = segmentsRef.current
-                    .map(s => s.text)
-                    .join("")
-                    .trim();
-
-                if (fullText) {
-                    setPartialText(fullText);
-                    if (onPartialTranscription) {
-                        onPartialTranscription(fullText);
-                    }
-                }
-            } else if (result.text.trim()) {
-                const fallbackText = result.text.trim();
-                setPartialText(fallbackText);
-                if (onPartialTranscription) {
-                    onPartialTranscription(fallbackText);
-                }
-            }
-
-            // Check if we need to flush (commit)
-            const now = Date.now();
-            if (now - lastFlushTime.current > FLUSH_WINDOW) {
-                // Time to prune backend!
-                // We DON'T clear our local segmentsRef, because we need to accumulate text.
-                // We just tell backend to discard old raw audio to save RAM.
-                await commands.pruneAudioBuffer(OVERLAP_SECONDS);
-                if (generation === recordingGeneration.current) lastFlushTime.current = now;
-            }
-
-        } catch (e) {
-            console.error("Snapshot failed:", e);
+        } catch (error) {
+            console.error("Snapshot failed:", error);
         }
     }, [onPartialTranscription]);
 
@@ -284,7 +285,9 @@ export function useVoiceInput(
         autoStopOnSilence?: boolean;
         voiceInterrupt?: { isAllowed: () => boolean; onStarted: () => void };
     }) => {
-        if (state !== VoiceState.Idle || starting.current || isRunning.current) return;
+        if (!enabledRef.current || state !== VoiceState.Idle || starting.current || isRunning.current) return;
+        const generation = cancelledGeneration.current;
+        const canStart = () => mounted.current && enabledRef.current && generation === cancelledGeneration.current;
         const interrupt = opts?.voiceInterrupt;
         starting.current = true;
         autoStopRef.current = opts?.autoStopOnSilence ?? false;
@@ -294,15 +297,15 @@ export function useVoiceInput(
                 // Desktop interrupt capture needs the backend admission check at
                 // stream start. WebRTC cannot share that lock.
                 if (!isTauriEnvironment() || !interrupt.isAllowed()
-                    || !await startNativeCapture(true, interrupt.isAllowed)) return;
+                    || !await startNativeCapture(true, () => canStart() && interrupt.isAllowed())) return;
             } else {
                 await commands.discardAudioStream();
-                if (!mounted.current) return;
+                if (!canStart()) return;
                 if (isTauriEnvironment()) {
                     try {
-                        if (!await startNativeCapture(false)) return;
+                        if (!await startNativeCapture(false, canStart)) return;
                     } catch (nativeError) {
-                        if (!mounted.current) return;
+                        if (!canStart()) return;
                         console.warn("[STT] Native mic start failed, falling back to WebRTC:", nativeError);
                         await startWebCapture();
                     }
@@ -310,8 +313,9 @@ export function useVoiceInput(
                     await startWebCapture();
                 }
             }
-            if (!mounted.current || (interrupt && !interrupt.isAllowed())) {
+            if (!canStart() || (interrupt && !interrupt.isAllowed())) {
                 await stopCapture();
+                if (!canStart()) await commands.discardAudioStream();
                 captureTransport.current = null;
                 return;
             }
@@ -324,7 +328,8 @@ export function useVoiceInput(
             silenceSinceMsRef.current = null;
             setState(VoiceState.Listening);
             setPartialText("");
-            segmentsRef.current = []; // Reset history
+            committedText.current = "";
+            segmentPreview.current = "";
 
             // Start Snapshot Loop
             snapshotTimer.current = window.setInterval(performSnapshot, SNAPSHOT_INTERVAL);
@@ -342,10 +347,11 @@ export function useVoiceInput(
         }
     }, [state, performSnapshot, startNativeCapture, startWebCapture, stopCapture]);
 
-    const stop = useCallback(async () => {
+    const stop = useCallback(async (discard = false) => {
         if (!isRunning.current) return; // Guard against double-stop
+        const generation = cancelledGeneration.current;
+        const mayFinalize = () => !discard && enabledRef.current && generation === cancelledGeneration.current;
         isRunning.current = false;
-        recordingGeneration.current++;
 
         // cleanup timers
         if (snapshotTimer.current) {
@@ -359,25 +365,25 @@ export function useVoiceInput(
             console.error("Failed to stop capture transport:", e);
         }
 
-        // Finalize: get last bit
+        // The commit may already have removed its prefix on the backend.
+        // Wait for its text before draining remaining audio unless disabled.
+        if (mayFinalize()) await committing.current;
+        recordingGeneration.current++;
+        committing.current = null;
         try {
-            const result = await commands.completeAudioStream();
-
-            // Same merge logic one last time
-            if (result.segments.length > 0) {
-                const newSegments = result.segments;
-                const firstNewStart = newSegments[0].start ?? 0;
-                const keepHistory = segmentsRef.current.filter(s => (s.end ?? 0) < firstNewStart + 0.05);
-                segmentsRef.current = [...keepHistory, ...newSegments];
+            if (!mayFinalize()) {
+                // Invalidate the abandoned commit's backend revision.
+                await commands.discardAudioStream();
+            } else {
+                const result = await commands.completeAudioStream();
+                const tail = recognizedText(result) || segmentPreview.current;
+                const fullText = joinWindows(committedText.current, tail);
+                if (fullText && mayFinalize()) onFinalTranscription(fullText);
             }
-
-            const fullText =
-                segmentsRef.current.map(s => s.text).join("").trim() || result.text.trim();
-            if (fullText) {
-                onFinalTranscription(fullText);
-            }
-        } catch (e) {
-            console.error("Final transcription failed:", e);
+        } catch (error) {
+            console.error("Final transcription failed:", error);
+            // Keep confirmed prefixes, but never send stale or incomplete audio.
+            if (committedText.current && mayFinalize()) onFinalTranscription(committedText.current, true);
         }
 
         captureTransport.current = null;
@@ -387,7 +393,8 @@ export function useVoiceInput(
         setState(VoiceState.Idle);
         setVolume(0);
         setPartialText("");
-        segmentsRef.current = [];
+        committedText.current = "";
+        segmentPreview.current = "";
 
     }, [onFinalTranscription, stopCapture]);
 
@@ -395,6 +402,15 @@ export function useVoiceInput(
     useEffect(() => {
         stopRef.current = stop;
     }, [stop]);
+
+    // Disabling STT is cancellation, not a request to transcribe/send the
+    // captured audio. A pending device start or final response is invalidated.
+    useEffect(() => {
+        if (!enabled) {
+            cancelledGeneration.current++;
+            void stopRef.current?.(true);
+        }
+    }, [enabled]);
 
     // Cleanup on unmount
     useEffect(() => {

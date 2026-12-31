@@ -195,3 +195,51 @@ it("delivers once and resumes once when continuous listening stays active", asyn
     expect(h.starts()[1][1]).toMatchObject({ owner: 2, triggerOnSpeech: true });
   } finally { await h.unmount(); }
 });
+
+it("releases failed native capture and recovers once after the default microphone changes", async () => {
+  const stop = deferred<null>();
+  const devices = new EventTarget();
+  vi.stubGlobal("navigator", { mediaDevices: devices });
+  vi.mocked(invoke).mockImplementation(async name => name === "stop_native_wake_word" ? stop.promise : null);
+  let state!: ReturnType<typeof useWakeWord>;
+  function Harness({ enabled }: { enabled: boolean }) {
+    state = useWakeWord({ enabled, mode: "speech", onWakeWordDetected: vi.fn() });
+    return null;
+  }
+  const root = createRoot(document.createElement("div"));
+  await act(async () => root.render(createElement(Harness, { enabled: true })));
+  const handler = vi.mocked(listen).mock.calls.find(([name]) => name === "stt:wake-word-error")![1];
+  await act(async () => handler({ event: "stt:wake-word-error", id: 1, payload: "Device not available" }));
+  expect(state.error).toBe("Device not available");
+  expect(invoke).toHaveBeenCalledWith("stop_native_wake_word", { owner: 1 }, undefined);
+  await act(async () => {
+    devices.dispatchEvent(new Event("devicechange"));
+    devices.dispatchEvent(new Event("devicechange"));
+  });
+  expect(vi.mocked(invoke).mock.calls.filter(([name]) => name === "start_native_wake_word")).toHaveLength(1);
+  await act(async () => stop.resolve(null));
+  expect(vi.mocked(invoke).mock.calls.filter(([name]) => name === "start_native_wake_word")).toHaveLength(2);
+  expect(state.error).toBeNull();
+  await act(async () => root.unmount());
+});
+
+it("surfaces startup failure and a manual retry opens a new owner", async () => {
+  vi.stubGlobal("navigator", { mediaDevices: { getUserMedia: vi.fn().mockRejectedValue(new Error("Microphone permission denied")) } });
+  let starts = 0;
+  vi.mocked(invoke).mockImplementation(async name => {
+    if (name === "start_native_wake_word" && ++starts === 1) throw new Error("Native mic unavailable");
+    return null;
+  });
+  let state!: ReturnType<typeof useWakeWord>;
+  function Harness() {
+    state = useWakeWord({ enabled: true, mode: "speech", onWakeWordDetected: vi.fn() });
+    return null;
+  }
+  const root = createRoot(document.createElement("div"));
+  await act(async () => root.render(createElement(Harness)));
+  expect(state.error).toBe("Microphone permission denied");
+  await act(async () => state.retry());
+  expect(starts).toBe(2);
+  expect(state.error).toBeNull();
+  await act(async () => root.unmount());
+});

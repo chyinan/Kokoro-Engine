@@ -87,5 +87,5 @@
       "pattern": "^[A-Za-z0-9_-]+$"
     }
   },
-  "$comment": "Runtime/import additionally checks numeric safety, UTF-8 byte bounds, field name collisions, total number of fields across maps, and exactly one utterance.text binding. Template imports limited to 16 KiB."
+  "$comment": "Runtime/import additionally checks numeric safety, UTF-8 byte bounds, field name collisions, names reserved by backup secret redaction, total number of fields across maps, and exactly one utterance.text binding. Template imports limited to 16 KiB."
 }

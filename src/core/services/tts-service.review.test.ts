@@ -22,7 +22,7 @@ const fakes = vi.hoisted(() => ({
     get isPlaying() { return fakes.playing; },
     get hasPendingMediaPlayback() { return fakes.pendingMedia; },
   },
-  interrupt: { callback: null as (() => void) | null },
+  interrupt: { callback: null as (() => void) | null, stop: vi.fn() },
 }));
 vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn(async (name: string, callback: (event: { payload: unknown }) => unknown) => {
@@ -48,7 +48,7 @@ vi.mock("../../lib/kokoro-bridge", () => ({
 vi.mock("./voice-interrupt-service", () => ({
   VoiceInterruptService: class {
     start = vi.fn().mockResolvedValue(undefined);
-    stop = vi.fn();
+    stop = fakes.interrupt.stop;
     onInterrupt(callback: () => void) { fakes.interrupt.callback = callback; return () => {}; }
   },
 }));
@@ -83,6 +83,41 @@ describe("review_r09 TTS event lifecycle", () => {
 
   afterEach(() => { service.cleanup(); vi.unstubAllGlobals(); });
 
+  it("allows a complete 11-second 48kHz mono WAV without raising the streaming limit", async () => {
+    const size = 44 + 11 * 48_000 * 2;
+    const data = new Uint8Array(size);
+    const header = new DataView(data.buffer);
+    data.set(new TextEncoder().encode("RIFF"), 0);
+    header.setUint32(4, size - 8, true);
+    data.set(new TextEncoder().encode("WAVEfmt "), 8);
+    header.setUint32(16, 16, true);
+    header.setUint16(20, 1, true);
+    header.setUint16(22, 1, true);
+    header.setUint32(24, 48_000, true);
+    header.setUint32(28, 96_000, true);
+    header.setUint16(32, 2, true);
+    header.setUint16(34, 16, true);
+    data.set(new TextEncoder().encode("data"), 36);
+    header.setUint32(40, size - 44, true);
+    fakes.handlers.get("tts:start")?.({ payload: { request_id: "long-wav" } });
+    await fakes.handlers.get("tts:audio")?.({ payload: { request_id: "long-wav", data } });
+    await fakes.handlers.get("tts:end")?.({ payload: { request_id: "long-wav", status: "completed" } });
+    // Vitest deep-matches every indexed property on a megabyte-sized TypedArray.
+    // Compare the bytes directly so this test measures admission, not the matcher.
+    expect(fakes.player.queueAudio).toHaveBeenCalledTimes(1);
+    const [queued, format] = fakes.player.queueAudio.mock.calls[0];
+    expect(queued).toBeInstanceOf(Uint8Array);
+    expect(queued.byteLength).toBe(data.byteLength);
+    expect(data.every((byte, index) => queued[index] === byte)).toBe(true);
+    expect(format).toBeUndefined();
+    expect(fakes.cancelTts).not.toHaveBeenCalled();
+
+    // Large ordinary streaming chunks are still rejected.
+    fakes.handlers.get("tts:start")?.({ payload: { request_id: "oversize-pcm" } });
+    await fakes.handlers.get("tts:audio")?.({ payload: { request_id: "oversize-pcm", data, format: { codec: "pcm_s16_le", channels: 1, sample_rate: 48000 } } });
+    expect(fakes.cancelTts).toHaveBeenCalledWith("oversize-pcm");
+  });
+
   it("subscribes only to its physical window's playback events", async () => {
     const { listen } = await import("@tauri-apps/api/event");
     expect(vi.mocked(listen).mock.calls).toHaveLength(5);
@@ -107,6 +142,20 @@ describe("review_r09 TTS event lifecycle", () => {
     await fakes.handlers.get("tts:audio")?.({ payload: { request_id: "req-interrupt", data: [1, 2, 3] } });
 
     expect(fakes.player.queueAudio).not.toHaveBeenCalled();
+  });
+
+  it("stops listening immediately when voice interruption is disabled without stopping TTS", () => {
+    let enabled = true;
+    vi.stubGlobal("localStorage", { getItem: (key: string) => key === "kokoro_voice_interrupt" && enabled ? "true" : "false" });
+    fakes.handlers.get("tts:start")?.({ payload: { request_id: "current" } });
+    fakes.playStateCallback?.(true);
+    const oldCallback = fakes.interrupt.callback!;
+    enabled = false;
+    window.dispatchEvent(new Event("kokoro-stt-settings-changed"));
+    expect(fakes.interrupt.stop).toHaveBeenCalledOnce();
+    oldCallback();
+    expect(fakes.player.stop).not.toHaveBeenCalled();
+    expect(fakes.cancelTts).not.toHaveBeenCalled();
   });
 
   it("ignores late audio and end events from a superseded request", () => {
