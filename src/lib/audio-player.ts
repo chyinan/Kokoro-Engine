@@ -104,24 +104,30 @@ export class AudioStreamManager {
         this.mediaElementSource.connect(this.analyser);
         this.analyser.connect(this.audioContext.destination);
 
+        // This element is reused across MPEG streams, but its queued events
+        // can arrive after stop() or after PCM/WAV has taken over the player.
+        const currentMpeg = () => this.objectUrl !== null
+            && this.audioElement.getAttribute("src") === this.objectUrl;
         this.audioElement.onplay = () => {
+            if (!currentMpeg() || this.audioElement.paused || this.audioElement.ended) return;
             this._isPlaying = true;
             this.broadcastPlayState(true);
             this.startAnalysis();
         };
 
         this.audioElement.onpause = () => {
-            if (this.audioElement.ended) return;
+            if (!currentMpeg() || !this.audioElement.paused || this.audioElement.ended) return;
             this._isPlaying = false;
             this.stopAnalysis();
             this.broadcastPlayState(false);
         };
 
         this.audioElement.onended = () => {
+            if (!currentMpeg() || !this.audioElement.ended) return;
             this.finishPlaybackState();
         };
         this.audioElement.onerror = () => {
-            if (!this.objectUrl || this.audioElement.getAttribute("src") !== this.objectUrl) return;
+            if (!currentMpeg() || !this.audioElement.error) return;
             this.failPlayback(this.audioElement.error?.message || "Failed to decode or play streaming audio.");
         };
     }

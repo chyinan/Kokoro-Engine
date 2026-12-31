@@ -2,6 +2,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 type SetupResult = {
+  mediaElement: () => HTMLAudioElement;
   decodeAudioDataMock: ReturnType<typeof vi.fn>;
   isTypeSupportedMock: ReturnType<typeof vi.fn>;
   playMock: ReturnType<typeof vi.fn>;
@@ -28,7 +29,11 @@ function setupAudioEnvironment(): SetupResult {
     getByteFrequencyData: vi.fn(),
   };
 
+  let element!: MockAudio;
   class MockAudio {
+    constructor() { element = this; }
+    paused = true;
+    getAttribute(name: string) { return name === "src" ? this.src : null; }
     preload = "";
     autoplay = false;
     crossOrigin = "";
@@ -119,6 +124,7 @@ function setupAudioEnvironment(): SetupResult {
   globalAny.cancelAnimationFrame = vi.fn();
 
   return {
+    mediaElement: () => element as unknown as HTMLAudioElement,
     decodeAudioDataMock,
     isTypeSupportedMock,
     playMock,
@@ -270,6 +276,45 @@ describe("AudioStreamManager format routing", () => {
     oldSource.onended?.call(oldSource, new Event("ended"));
     expect(manager.isPlaying).toBe(true);
     expect(env.sources[1].stop).not.toHaveBeenCalled();
+  });
+
+  it.each(["pause", "ended"] as const)("ignores a stale MPEG %s while the next PCM output is playing", async (kind) => {
+    const { AudioStreamManager } = await import("./audio-player");
+    const manager = new AudioStreamManager();
+    const element = env.mediaElement();
+    await manager.queueAudio(new Uint8Array([0xff, 0xfb, 0x00]));
+    env.openMediaSource();
+    manager.stop();
+    await manager.queueAudio(new Uint8Array([1, 0]), { codec: "pcm_s16_le", sample_rate: 24000, channels: 1 });
+    const states = vi.fn();
+    manager.onPlayStateChange(states);
+    element[`on${kind}`]?.call(element, new Event(kind));
+    expect(manager.isPlaying).toBe(true);
+    expect(states).not.toHaveBeenCalled();
+    expect(env.sources[0].stop).not.toHaveBeenCalled();
+  });
+
+  it("retains current MPEG play, pause and ended notifications, not stale events which contradict its state", async () => {
+    const { AudioStreamManager } = await import("./audio-player");
+    const manager = new AudioStreamManager();
+    await manager.queueAudio(new Uint8Array([0xff, 0xfb, 0x00]));
+    env.openMediaSource();
+    const el = env.mediaElement();
+    const states = vi.fn();
+    manager.onPlayStateChange(states);
+    Object.defineProperty(el, "paused", { value: false, configurable: true });
+    el.onplay?.call(el, new Event("play"));
+    el.onerror?.call(el, new Event("error")); // the current resource has no error
+    el.onpause?.call(el, new Event("pause")); // old event on the reused element
+    el.onended?.call(el, new Event("ended"));
+    expect(manager.isPlaying).toBe(true);
+    Object.defineProperty(el, "paused", { value: true });
+    el.onpause?.call(el, new Event("pause"));
+    el.onplay?.call(el, new Event("play"));
+    expect(manager.isPlaying).toBe(false);
+    Object.defineProperty(el, "ended", { value: true });
+    el.onended?.call(el, new Event("ended"));
+    expect(states.mock.calls).toEqual([[true], [false], [false]]);
   });
 
   it("detects WAV container from RIFF/WAVE header", async () => {
