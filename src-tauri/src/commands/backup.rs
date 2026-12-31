@@ -3089,10 +3089,12 @@ async fn open_readonly_pool(path: &Path) -> Result<SqlitePool, KokoroError> {
 
 async fn open_import_pool_without_orchestrator(app_data: &Path) -> Result<SqlitePool, KokoroError> {
     let db = db_path(app_data);
-    let db_url = format!("sqlite:///{}", db.to_string_lossy().replace('\\', "/"));
-    let orchestrator = AIOrchestrator::new(&db_url).await.map_err(|e| {
-        KokoroError::Internal(format!("Failed to init fallback orchestrator DB: {}", e))
-    })?;
+    let orchestrator =
+        AIOrchestrator::open_file_with_lifecycle(&db, crate::lifecycle::AppLifecycle::new())
+            .await
+            .map_err(|e| {
+                KokoroError::Internal(format!("Failed to init fallback orchestrator DB: {}", e))
+            })?;
     Ok(orchestrator.db)
 }
 
@@ -4655,6 +4657,26 @@ mod tests {
         assert_eq!(table_exists.as_deref(), Some("memories"));
 
         pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn fallback_import_pool_uses_literal_profile_path() {
+        let root = tempfile::tempdir().unwrap();
+        let profile = root.path().join("literal%20profile");
+        std::fs::create_dir_all(&profile).unwrap();
+        let pool = open_import_pool_without_orchestrator(&profile)
+            .await
+            .unwrap();
+        let table_exists: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'memories'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(table_exists, 1);
+        pool.close().await;
+        assert!(db_path(&profile).is_file());
+        assert!(!root.path().join("literal profile").exists());
     }
 
     #[tokio::test]
