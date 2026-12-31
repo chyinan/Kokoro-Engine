@@ -533,6 +533,7 @@ interface MemoryRecord {
   content: string;
   created_at: number;
   importance: number;
+  base_importance: number;
   tier: string;
   memory_type: string;
   entity_key: string | null;
@@ -543,6 +544,13 @@ interface MemoryRecord {
   evidence_count: number;
 }
 ```
+
+`importance` is the effective weight shown in the memory list (30-day half-life
+for non-core memories); `base_importance` is the stored weight used by the editor.
+An omitted or null importance in `update_memory` preserves the stored weight and
+tier. An explicit weight still updates the tier at the existing 0.8 boundary.
+Periodic cleanup archives active ephemeral memories whose effective importance
+is strictly below the cleanup threshold; core memories are never pruned.
 
 ### `ListMemoriesResponse`
 
@@ -970,7 +978,7 @@ The tables below list the current IPC commands. The `Bridge` column shows whethe
 | `load_mod` | `loadMod` | `modId: string` | `ModManifest` | Loads and activates a mod. |
 | `install_mod` | `installMod` | `filePath: string` | `ModManifest` | Installs a mod archive. |
 | `get_mod_theme` | `getModTheme` | none | `ModThemeJson \| null` | Returns the active mod theme override. |
-| `get_mod_layout` | `getModLayout` | none | `unknown \| null` | Returns the active mod layout override. |
+| `get_mod_layout` | `getModLayout` | none | `unknown \| null` | Returns the active MOD layout override, including the standalone timer configuration when enabled, for presentation recovery. |
 | `dispatch_mod_event` | `dispatchModEvent` | `event: string`, `payload: unknown` | `void` | Sends an event into the active mod. |
 | `unload_mod` | `unloadMod` | none | `void` | Unloads the active mod. |
 
@@ -1013,7 +1021,7 @@ The tables below list the current IPC commands. The `Bridge` column shows whethe
 | Command | Bridge | Request | Response | Notes |
 |---|---|---|---|---|
 | `list_memories` | `listMemories` | `request: { character_id: string; limit: number; offset: number }` | `ListMemoriesResponse` | Lists memories for one character. |
-| `update_memory` | `updateMemory` | `request: { id: number; content: string; importance: number }` | `void` | Updates a memory record. |
+| `update_memory` | `updateMemory` | `request: { character_id: string; id: number; content: string; importance?: number \| null }` | `void` | Updates a memory record; omit importance or send null for content-only edits. |
 | `delete_memory` | `deleteMemory` | `request: { id: number }` | `void` | Deletes a memory record. |
 | `update_memory_tier` | `updateMemoryTier` | `request: { id: number; tier: string }` | `void` | Updates the memory tier. |
 
@@ -1092,7 +1100,7 @@ The tables below list the current IPC commands. The `Bridge` column shows whethe
 |---|---|---|---|---|
 | `export_data` | `exportData` | `exportPath: string`, `charactersJson?: string` | `ExportResult` | Exports database and configs into a `.kokoro` archive. |
 | `preview_import` | `previewImport` | `filePath: string` | `ImportPreview` | Reads archive metadata without importing. |
-| `import_data` | `importData` | `filePath: string`, `options: ImportOptions` | `ImportResult` | Imports data from a `.kokoro` archive. |
+| `import_data` | `importData` | `filePath: string`, `options: ImportOptions` | `ImportResult` | Imports data from a `.kokoro` archive. When any configuration files are actually installed, Kokoro requests a graceful native exit after committing the restore. The caller must warn the user beforehand and reopen the application rather than reload the WebView. A data-only restore does not require a process exit. |
 | `get_auto_backup_config` | `getAutoBackupConfig` | none | `AutoBackupConfig` | Returns auto backup config. |
 | `save_auto_backup_config` | `saveAutoBackupConfig` | `config: AutoBackupConfig` | `void` | Saves auto backup config. |
 | `run_auto_backup_now` | `runAutoBackupNow` | none | `string` | Runs a backup immediately. |

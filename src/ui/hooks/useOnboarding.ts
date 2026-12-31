@@ -1,8 +1,9 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { connectionHint } from "@/features/onboarding/connection-feedback";
 import { useTranslation } from "react-i18next";
 import { APP_SETTING_KEYS, readStringSetting } from "@/lib/app-settings";
-import { getLlmConfig, type LlmConfig, type LlmConnectionTestResult } from "@/lib/kokoro-bridge";
+import { getLlmConfig, testLlmConnection, type LlmConfig, type LlmConnectionTestResult } from "@/lib/kokoro-bridge";
+import { isLlmConfigDirty } from "../widgets/settings-dirty-check";
 import { chatApplication } from "@/lib/chat/application";
 import { OnboardingChat } from "@/features/onboarding/onboarding-chat";
 import {
@@ -17,7 +18,7 @@ import {
 import {
   discoverProviderModels,
   saveProviderSetup,
-  testProviderSetup,
+  providerToSetup,
   type ProviderSetup,
 } from "@/features/onboarding/provider-setup";
 import type { OnboardingLanguageCode, OnboardingOverlayProps } from "../widgets/OnboardingOverlay";
@@ -56,6 +57,8 @@ export function useOnboarding({ llmConfig, setLlmConfig, activateCharacter, appl
   const [chat] = useState(() => new OnboardingChat(chatApplication));
   const edited = useRef(false);
   const testRevision = useRef(0);
+  const committedConfig = useRef<LlmConfig | null>(null);
+  const verifiedConfig = useRef<LlmConfig | null>(null);
 
   function dispatchOnboardingEvent(event: OnboardingFlowEvent): void {
     setOnboardingDraft((previous) => {
@@ -64,6 +67,42 @@ export function useOnboarding({ llmConfig, setLlmConfig, activateCharacter, appl
       return next;
     });
   }
+
+  function syncPersistedProvider(config: LlmConfig) {
+    committedConfig.current = config;
+    const provider = config.providers.find(item => item.id === config.active_provider);
+    if (provider) setOnboardingProviderSetup(providerToSetup(provider));
+    if (isLlmConfigDirty(llmConfig, config)) setLlmConfig(config);
+    return provider;
+  }
+
+  function needsConnectionTest(config: LlmConfig) {
+    const provider = syncPersistedProvider(config);
+    verifiedConfig.current = null;
+    setOnboardingConnectionResult(null);
+    dispatchOnboardingEvent(provider
+      ? { type: "configure-provider", providerId: provider.id }
+      : { type: "edit-provider" });
+  }
+
+  // Settings may save a new configuration while setup is paused. Do not
+  // replace an unsaved editor, but invalidate a previously verified config.
+  useEffect(() => {
+    if (!llmConfig || !isLlmConfigDirty(committedConfig.current, llmConfig)) return;
+    const previous = committedConfig.current;
+    committedConfig.current = llmConfig;
+    if (edited.current) return;
+    const provider = llmConfig.providers.find(item => item.id === llmConfig.active_provider) ?? llmConfig.providers[0];
+    if (provider) setOnboardingProviderSetup(providerToSetup(provider));
+    const status = localStorage.getItem(ONBOARDING_STATUS_KEY);
+    if (!previous || !onboardingDraft.providerId || onboardingDraft.step === "provider"
+      || onboardingDraft.completed || status === "skipped" || status === "completed") return;
+    testRevision.current++;
+    chat.dismiss();
+    setOnboardingTestingConnection(false);
+    setOnboardingSubmittingChat(false);
+    needsConnectionTest(llmConfig);
+  }, [llmConfig]);
 
   const previewOnboardingLanguage = (language: OnboardingLanguageCode) => {
     dispatchOnboardingEvent({ type: "select-language", language });
@@ -88,9 +127,9 @@ export function useOnboarding({ llmConfig, setLlmConfig, activateCharacter, appl
     // A pending save outlives the setup overlay if the user closes it.
     setOnboardingSavingProvider(true);
     try {
-      const saved = await saveProviderSetup(llmConfig ?? await getLlmConfig(), onboardingProviderSetup);
-      setLlmConfig(saved);
-      dispatchOnboardingEvent({ type: "configure-provider", providerId: saved.active_provider });
+      const saved = await saveProviderSetup(await getLlmConfig(), onboardingProviderSetup);
+      edited.current = false;
+      needsConnectionTest(saved);
     } finally {
       setOnboardingSavingProvider(false);
     }
@@ -101,9 +140,21 @@ export function useOnboarding({ llmConfig, setLlmConfig, activateCharacter, appl
     dispatchOnboardingEvent({ type: "connection-test-started" });
     setOnboardingTestingConnection(true);
     setOnboardingConnectionResult(null);
+    verifiedConfig.current = null;
     try {
-      const result = await testProviderSetup(llmConfig ?? await getLlmConfig(), onboardingProviderSetup);
+      // The first reply runs on the persisted backend configuration. Test
+      // that snapshot verbatim, never a transformation of unsaved form values.
+      const persisted = await getLlmConfig();
       if (revision !== testRevision.current) return;
+      const provider = syncPersistedProvider(persisted);
+      if (!provider) throw new Error("No active LLM provider");
+      if (provider.id !== onboardingDraft.providerId) {
+        dispatchOnboardingEvent({ type: "configure-provider", providerId: provider.id });
+        dispatchOnboardingEvent({ type: "connection-test-started" });
+      }
+      const result = await testLlmConnection(persisted);
+      if (revision !== testRevision.current) return;
+      verifiedConfig.current = persisted;
       setOnboardingConnectionResult(result);
       dispatchOnboardingEvent({ type: "connection-test-succeeded" });
     } catch (error) {
@@ -121,10 +172,26 @@ export function useOnboarding({ llmConfig, setLlmConfig, activateCharacter, appl
   };
 
   const handleOnboardingChatSubmit = async (message: string): Promise<string> => {
-    dispatchOnboardingEvent({ type: "chat-started" });
+    const revision = testRevision.current;
     setOnboardingSubmittingChat(true);
-    try { return await chat.start(message, readStringSetting(APP_SETTING_KEYS.activeCharacterId, "") || undefined); }
-    finally { setOnboardingSubmittingChat(false); }
+    try {
+      // Also covers restored drafts and backend changes without a Settings
+      // event. Recheck before spending tokens on a different configuration.
+      const persisted = await getLlmConfig();
+      if (revision !== testRevision.current) return "";
+      if (isLlmConfigDirty(verifiedConfig.current, persisted)) {
+        needsConnectionTest(persisted);
+        return "";
+      }
+      dispatchOnboardingEvent({ type: "chat-started" });
+      const reply = await chat.start(message, readStringSetting(APP_SETTING_KEYS.activeCharacterId, "") || undefined);
+      return revision === testRevision.current ? reply : "";
+    } catch (error) {
+      if (revision !== testRevision.current) return "";
+      throw error;
+    } finally {
+      if (revision === testRevision.current) setOnboardingSubmittingChat(false);
+    }
   };
 
   const handleOnboardingFirstReplySucceeded = (reply: string): void => {
@@ -148,6 +215,7 @@ export function useOnboarding({ llmConfig, setLlmConfig, activateCharacter, appl
     onProviderChange(setup: ProviderSetup) {
       edited.current = true;
       testRevision.current++;
+      verifiedConfig.current = null;
       setOnboardingTestingConnection(false);
       setOnboardingConnectionResult(null);
       setOnboardingProviderSetup(setup);
@@ -158,6 +226,7 @@ export function useOnboarding({ llmConfig, setLlmConfig, activateCharacter, appl
     onChatSubmit: handleOnboardingChatSubmit,
     onFirstReplySucceeded: handleOnboardingFirstReplySucceeded,
     onSkipChat() {
+      testRevision.current++;
       chat.dismiss();
       setOnboardingSubmittingChat(false);
       localStorage.removeItem(ONBOARDING_DRAFT_KEY);
@@ -175,7 +244,5 @@ export function useOnboarding({ llmConfig, setLlmConfig, activateCharacter, appl
     onResume: show,
   } satisfies Omit<OnboardingOverlayProps, "characters">;
 
-  return { open: onboardingOpen, show, overlay, setProviderSetup(setup: ProviderSetup) {
-    if (!edited.current) setOnboardingProviderSetup(setup);
-  } };
+  return { open: onboardingOpen, show, overlay };
 }

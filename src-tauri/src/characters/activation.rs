@@ -1177,7 +1177,10 @@ fn resolve_owned_package_directory(
     let installed = CharacterTemplateManifest::from_json(&installed_raw).map_err(|error| {
         KokoroError::Validation(format!("installed character manifest is invalid: {error}"))
     })?;
-    if &installed != expected_manifest {
+    if &installed != expected_manifest
+        && &installed.localized_for_language(expected_manifest.locale.as_deref())
+            != expected_manifest
+    {
         return Err(KokoroError::Validation(
             "installed character package does not match the instance template snapshot".to_string(),
         ));

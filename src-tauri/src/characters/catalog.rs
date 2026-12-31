@@ -141,6 +141,50 @@ impl CharacterCatalog {
         self.validate_installed_directory(&target).ok()
     }
 
+    /// Resolve only the package's declared avatar, whose path and containment
+    /// have already been validated by exact catalog lookup.
+    pub(crate) fn template_avatar_path(&self, id: &str, version: &str) -> Option<PathBuf> {
+        let entry = self.find_exact(id, version)?;
+        Some(entry.package_dir.join(entry.manifest.avatar?))
+    }
+
+    /// Restore a deleted shared-library copy when selecting an installed
+    /// package's own model, without introducing dependencies on external files.
+    /// Callers reserve the character database for writing before this operation
+    /// so library deletion cannot race the subsequent character update.
+    pub(crate) fn ensure_packaged_vrm_available(
+        &self,
+        entry: &CatalogEntry,
+        selected: Option<&str>,
+    ) -> Result<(), CatalogError> {
+        let Some(profile) = self.model_library_profile.as_deref() else {
+            return Ok(());
+        };
+        let Some(id) = selected.filter(|id| {
+            entry
+                .manifest
+                .runtime
+                .as_ref()
+                .and_then(|runtime| runtime.vrm_model.as_deref())
+                == Some(*id)
+        }) else {
+            return Ok(());
+        };
+        if !entry
+            .package_dir
+            .join(crate::vrm::MODEL_FILE)
+            .try_exists()?
+        {
+            return Ok(()); // Externally linked models keep their existing behavior.
+        }
+        let available = crate::vrm::list_models(profile)
+            .map_err(|error| CatalogError::InvalidPackagedVrm(error.to_string()))?;
+        if available.iter().any(|model| model.id == id) {
+            return Ok(());
+        }
+        prepare_packaged_vrm(&entry.package_dir, &entry.manifest, Some(profile))
+    }
+
     /// Return a usable presentation directory, or `None` so callers can use
     /// the built-in Live2D/background fallback when an archived version is
     /// unavailable.
@@ -365,7 +409,9 @@ impl CharacterCatalog {
         if let Some(parent) = target.parent() {
             create_directory_chain(parent)?;
         }
-        if let Err(error) = prepare_packaged_vrm(&staging, &manifest, self.model_library_profile.as_deref()) {
+        if let Err(error) =
+            prepare_packaged_vrm(&staging, &manifest, self.model_library_profile.as_deref())
+        {
             remove_non_redirected_directory(&staging).ok();
             return Err(error);
         }
@@ -636,9 +682,12 @@ pub(crate) fn prepare_packaged_vrm(
         return Ok(());
     }
     let id = manifest
-        .runtime.as_ref()
+        .runtime
+        .as_ref()
         .and_then(|runtime| runtime.vrm_model.as_deref())
-        .ok_or_else(|| CatalogError::InvalidPackagedVrm("missing runtime.vrm_model content ID".into()))?;
+        .ok_or_else(|| {
+            CatalogError::InvalidPackagedVrm("missing runtime.vrm_model content ID".into())
+        })?;
     match profile {
         Some(profile) => crate::vrm::import_model_matching(profile, &file, Some(id)).map(|_| ()),
         None => crate::vrm::verify_packaged_model(&file, id),

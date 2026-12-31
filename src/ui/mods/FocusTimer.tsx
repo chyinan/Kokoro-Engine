@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { Select } from "@/components/ui/select";
 import { Pause, Play, RotateCcw, SkipForward, X } from "lucide-react";
 import { createEventSubscriptions } from "@/lib/event-subscriptions";
-import { disableMod, onModLayoutOverride } from "@/lib/kokoro-bridge";
+import { disableMod, getModLayout, onModLayoutOverride } from "@/lib/kokoro-bridge";
 
 export function readFocusTimer(layout: unknown) {
   if (!layout || typeof layout !== "object" || !("focusTimer" in layout)) return null;
@@ -19,11 +19,37 @@ export function FocusTimer() {
   const [layout, setLayout] = useState<unknown>(null);
   useEffect(() => {
     const subscriptions = createEventSubscriptions();
-    subscriptions.listen(onModLayoutOverride, value => {
-      if (value === null) setLayout(null);
-      else if (readFocusTimer(value)) setLayout(value);
+    let disposed = false;
+    let revision = 0;
+    const subscription = subscriptions.listen(onModLayoutOverride, value => {
+      if (value === null) {
+        ++revision;
+        clearTimerSnapshot();
+        setLayout(null);
+      } else if (readFocusTimer(value)) {
+        ++revision;
+        setLayout(value);
+      }
     });
-    return subscriptions.dispose;
+    // Request the retained layout only after subscribing. A subsequent timer
+    // event wins over any earlier in-flight snapshot.
+    void subscription.then(async () => {
+      if (disposed) return;
+      const requested = revision;
+      const value = await getModLayout();
+      if (disposed || requested !== revision) return;
+      if (readFocusTimer(value)) setLayout(value);
+      else {
+        clearTimerSnapshot();
+        setLayout(null);
+      }
+    }).catch(error => {
+      if (!disposed) console.warn("[Mod] Failed to recover focus timer:", error);
+    });
+    return () => {
+      disposed = true;
+      subscriptions.dispose();
+    };
   }, []);
   const durations = readFocusTimer(layout);
   if (!durations) return null;
@@ -31,23 +57,85 @@ export function FocusTimer() {
   const presets = Array.isArray(timer.presets)
     ? timer.presets.slice(0, 12).map(focusTimer => readFocusTimer({ focusTimer })).filter(item => item !== null)
     : [];
-  return <TimerPresets key={JSON.stringify([durations, presets])} initial={durations} presets={presets} close={() => timerModId ? void disableMod(timerModId).catch(console.error) : setLayout(null)} />;
+  const configuration = JSON.stringify([durations, presets]);
+  const owner = timerModId ? JSON.stringify([timerModId, configuration]) : undefined;
+  return <TimerPresets key={owner ?? configuration} initial={durations} presets={presets} owner={owner}
+    close={() => timerModId ? void disableMod(timerModId).catch(console.error) : setLayout(null)} />;
 }
 
 type Durations = { focus: number; rest: number };
+type TimerPhase = "focus" | "rest";
+type TimerSnapshot = {
+  owner: string;
+  durations: Durations;
+  phase: TimerPhase;
+  remaining: number;
+  deadline: number | null;
+};
 
-function TimerPresets({ initial, presets, close }: { initial: Durations; presets: Durations[]; close: () => void }) {
-  const [selected, setSelected] = useState(initial);
-  return <Countdown key={selected.focus} durations={selected} close={close} presets={presets} onSelect={setSelected} />;
+// Session storage survives a page reload, but the native manager decides
+// whether this timer is still active. Never restore a timer merely because a
+// saved countdown exists.
+const TIMER_SESSION_KEY = "kokoro.focusTimer";
+const sameDurations = (a: Durations, b: Durations) => a.focus === b.focus && a.rest === b.rest;
+
+function readTimerSnapshot(owner?: string): TimerSnapshot | null {
+  if (!owner) return null;
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(TIMER_SESSION_KEY) ?? "null") as TimerSnapshot | null;
+    if (!saved || saved.owner !== owner || !saved.durations
+      || (saved.phase !== "focus" && saved.phase !== "rest")
+      || !Number.isInteger(saved.durations.focus) || saved.durations.focus <= 0
+      || !Number.isInteger(saved.durations.rest) || saved.durations.rest <= 0
+      || !Number.isInteger(saved.remaining) || saved.remaining < 0
+      || saved.remaining > saved.durations[saved.phase]
+      || (saved.deadline !== null && !Number.isFinite(saved.deadline))) return null;
+    return saved;
+  } catch {
+    return null;
+  }
 }
 
-export function Countdown({ durations, close, presets = [], onSelect }: {
-  durations: Durations; close: () => void; presets?: Durations[]; onSelect?: (value: Durations) => void;
+function clearTimerSnapshot() {
+  try { sessionStorage.removeItem(TIMER_SESSION_KEY); } catch { /* unavailable storage */ }
+}
+
+function TimerPresets({ initial, presets, close, owner }: {
+  initial: Durations; presets: Durations[]; close: () => void; owner?: string;
+}) {
+  const [selected, setSelected] = useState(() => {
+    const saved = readTimerSnapshot(owner);
+    return saved && [initial, ...presets].some(item => sameDurations(item, saved.durations)) ? saved.durations : initial;
+  });
+  return <Countdown key={JSON.stringify(selected)} durations={selected} close={close} presets={presets} owner={owner}
+    onSelect={next => {
+      if (sameDurations(next, selected)) return;
+      if (owner) clearTimerSnapshot();
+      setSelected(next);
+    }} />;
+}
+
+export function Countdown({ durations, close, presets = [], onSelect, owner }: {
+  durations: Durations; close: () => void; presets?: Durations[]; onSelect?: (value: Durations) => void; owner?: string;
 }) {
   const { t } = useTranslation();
-  const [phase, setPhase] = useState<"focus" | "rest">("focus");
-  const [remaining, setRemaining] = useState(durations.focus);
-  const [deadline, setDeadline] = useState<number | null>(null);
+  const [initialState] = useState(() => {
+    const saved = readTimerSnapshot(owner);
+    if (!saved || !sameDurations(saved.durations, durations))
+      return { phase: "focus" as TimerPhase, remaining: durations.focus, deadline: null as number | null };
+    const remaining = saved.deadline === null ? saved.remaining
+      : Math.max(0, Math.min(durations[saved.phase], Math.ceil((saved.deadline - Date.now()) / 1000)));
+    return { phase: saved.phase, remaining,
+      deadline: remaining && saved.deadline !== null ? Math.min(saved.deadline, Date.now() + remaining * 1000) : null };
+  });
+  const [phase, setPhase] = useState<TimerPhase>(initialState.phase);
+  const [remaining, setRemaining] = useState(initialState.remaining);
+  const [deadline, setDeadline] = useState<number | null>(initialState.deadline);
+  useEffect(() => {
+    if (!owner) return;
+    const snapshot: TimerSnapshot = { owner, durations, phase, remaining, deadline };
+    try { sessionStorage.setItem(TIMER_SESSION_KEY, JSON.stringify(snapshot)); } catch { /* optional recovery */ }
+  }, [owner, durations, phase, remaining, deadline]);
   useEffect(() => {
     if (deadline === null) return;
     const tick = () => {

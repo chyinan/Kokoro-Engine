@@ -146,7 +146,7 @@ it.each([
   };
   const select = async ({ title }: Conversation) => {
     await act(async () => container.querySelector<HTMLButtonElement>("[data-chat-history-toggle]")!.click());
-    const entry = [...container.querySelectorAll<HTMLDivElement>("div")].find(div => div.textContent === title);
+    const entry = [...container.querySelectorAll<HTMLButtonElement>("button")].find(button => button.firstElementChild?.textContent === title);
     expect(entry).toBeDefined();
     await act(async () => entry!.click());
   };

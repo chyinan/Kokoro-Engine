@@ -268,17 +268,18 @@ impl OfficialRegistryPackageResolver {
         else {
             return Ok(None);
         };
-        let bytes = match crate::commands::registry::fetch_character_bytes(&entry.download_url).await {
-            Ok(bytes) => bytes,
-            Err(error) => {
-                tracing::warn!(
-                    target: "backup",
-                    package = %format!("{template_id}@{template_version}"),
-                    "official character package unavailable: {error}"
-                );
-                return Ok(None);
-            }
-        };
+        let bytes =
+            match crate::commands::registry::fetch_character_bytes(&entry.download_url).await {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    tracing::warn!(
+                        target: "backup",
+                        package = %format!("{template_id}@{template_version}"),
+                        "official character package unavailable: {error}"
+                    );
+                    return Ok(None);
+                }
+            };
         stage_verified_official_package(&self.root, &bytes, entry)
             .map(Some)
             .map_err(|error| format!("failed to validate official character package: {error}"))
@@ -1041,6 +1042,9 @@ fn replace_configs_atomically(
         );
     ensure_non_redirected_parent_chain(app_data, app_data)?;
     create_non_redirected_directory_chain(app_data)?;
+    let write_freeze = crate::config::ConfigWriteFreeze::begin(
+        configs.clone().map(|(filename, _)| app_data.join(filename)),
+    )?;
     for (filename, _) in configs.clone() {
         let target = app_data.join(filename);
         if let Ok(metadata) = fs::symlink_metadata(&target) {
@@ -1120,6 +1124,7 @@ fn replace_configs_atomically(
         plans,
         bot_commit,
         is_armed: true,
+        write_freeze: Some(write_freeze),
     })
 }
 
@@ -1127,6 +1132,7 @@ struct ConfigReplacementGuard {
     plans: Vec<(PathBuf, PathBuf, PathBuf, bool, bool)>,
     bot_commit: Option<PreparedBotConfigCommit>,
     is_armed: bool,
+    write_freeze: Option<crate::config::ConfigWriteFreeze>,
 }
 
 impl ConfigReplacementGuard {
@@ -1144,8 +1150,30 @@ impl ConfigReplacementGuard {
             }
         }
         self.is_armed = false;
+        // Release a rollback/test freeze before unlocking the bot owner.
+        // A production exit freeze remains active until the process ends.
+        drop(self.write_freeze.take());
         if let Some(commit) = self.bot_commit.take() {
             commit.publish();
+        }
+    }
+
+    /// Settings restore changes disk configuration for multiple process-owned
+    /// services. A WebView reload does not reload those services. Keep stale
+    /// writers frozen and use the existing graceful native exit path.
+    fn commit_and_request_exit(&mut self, app: Option<&AppHandle>) {
+        if !self.is_armed {
+            return;
+        }
+        let exit = app.filter(|_| self.imported_count() > 0);
+        if exit.is_some() {
+            if let Some(freeze) = self.write_freeze.as_mut() {
+                freeze.keep_until_exit();
+            }
+        }
+        self.disarm();
+        if let Some(app) = exit {
+            app.exit(0);
         }
     }
 }
@@ -1165,6 +1193,9 @@ impl Drop for ConfigReplacementGuard {
                 let _ = fs::rename(backup, target);
             }
         }
+        // Rollback is complete; a queued Bot writer may safely proceed after
+        // its owner lock is subsequently released.
+        drop(self.write_freeze.take());
     }
 }
 
@@ -2161,7 +2192,7 @@ async fn prepare_import_message_metadata(
             if !matches!(
                 (role.as_str(), kind),
                 ("system", Some("failure_event" | "invalid_failure_event"))
-                    | ("assistant", Some("assistant_tool_calls"))
+                    | ("assistant", Some("assistant_tool_calls" | "assistant_reply"))
                     | ("tool", Some("tool_result"))
             ) {
                 continue;
@@ -2348,13 +2379,51 @@ async fn restore_optional_backup_tables(
     connection: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     overwrite: bool,
 ) -> Result<(), KokoroError> {
-    restore_optional_table(
-        connection,
-        "session_summaries",
-        &["id", "character_id", "summary", "created_at"],
-        overwrite,
+    if overwrite {
+        restore_optional_table(
+            connection,
+            "session_summaries",
+            &["id", "character_id", "summary", "created_at"],
+            true,
+        )
+        .await?;
+    } else if sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM import_db.sqlite_master
+         WHERE type = 'table' AND name = 'session_summaries')",
     )
-    .await?;
+    .fetch_one(&mut **connection)
+    .await?
+    {
+        // Session summary row IDs are allocated independently on each device.
+        // After ownership routing, retain the larger number of occurrences
+        // of each (character, complete summary, timestamp) on either side.
+        // Allocate fresh local IDs for missing occurrences so repeated restores
+        // are idempotent without dropping another device's unrelated summary.
+        sqlx::query(
+            "WITH local_counts AS (
+                SELECT character_id, summary, created_at, COUNT(*) AS copies
+                FROM main.session_summaries GROUP BY character_id, summary, created_at
+             ), imported AS (
+                SELECT id, character_id, summary, created_at,
+                       ROW_NUMBER() OVER (
+                           PARTITION BY character_id, summary, created_at ORDER BY id
+                       ) AS occurrence
+                FROM import_db.session_summaries
+             )
+             INSERT OR IGNORE INTO main.session_summaries (character_id, summary, created_at)
+             SELECT imported.character_id, imported.summary, imported.created_at
+             FROM imported
+             LEFT JOIN local_counts local ON local.character_id = imported.character_id
+                AND local.summary = imported.summary AND local.created_at = imported.created_at
+             WHERE imported.occurrence > COALESCE(local.copies, 0)
+             ORDER BY imported.id",
+        )
+        .execute(&mut **connection)
+        .await
+        .map_err(|error| {
+            KokoroError::Database(format!("failed to restore session_summaries: {error}"))
+        })?;
+    }
     // `conversation_summaries` is handled by the caller instead: a skip import
     // must only accept summaries for conversations that are new locally, and has
     // to shift their message id range together with the imported messages.
@@ -2567,7 +2636,7 @@ async fn insert_skip_conversation_messages(
                 CASE WHEN EXISTS (SELECT 1 FROM temp.backup_import_json_messages parsed WHERE parsed.id = message.id) THEN \
                     CASE WHEN json_type(message.metadata, '$.user_message_id') = 'integer' \
                               AND ((message.role = 'system' AND json_extract(message.metadata, '$.type') IN ('failure_event', 'invalid_failure_event')) \
-                                OR (message.role = 'assistant' AND json_extract(message.metadata, '$.type') = 'assistant_tool_calls') \
+                                OR (message.role = 'assistant' AND json_extract(message.metadata, '$.type') IN ('assistant_tool_calls', 'assistant_reply')) \
                                 OR (message.role = 'tool' AND json_extract(message.metadata, '$.type') = 'tool_result')) THEN \
                         json_set(message.metadata, '$.user_message_id', ( \
                             SELECT prompt.id + ids.offset FROM import_db.conversation_messages prompt \
@@ -3051,10 +3120,12 @@ async fn open_readonly_pool(path: &Path) -> Result<SqlitePool, KokoroError> {
 
 async fn open_import_pool_without_orchestrator(app_data: &Path) -> Result<SqlitePool, KokoroError> {
     let db = db_path(app_data);
-    let db_url = format!("sqlite:///{}", db.to_string_lossy().replace('\\', "/"));
-    let orchestrator = AIOrchestrator::new(&db_url).await.map_err(|e| {
-        KokoroError::Internal(format!("Failed to init fallback orchestrator DB: {}", e))
-    })?;
+    let orchestrator =
+        AIOrchestrator::open_file_with_lifecycle(&db, crate::lifecycle::AppLifecycle::new())
+            .await
+            .map_err(|e| {
+                KokoroError::Internal(format!("Failed to init fallback orchestrator DB: {}", e))
+            })?;
     Ok(orchestrator.db)
 }
 
@@ -3559,21 +3630,33 @@ async fn import_backup(
         let local_resolver = LocalCatalogPackageResolver::new(catalog_root.clone());
         let official_resolver = OfficialRegistryPackageResolver::new(catalog_root);
         for (template_id, template_version) in references {
-            let local = local_resolver.resolve_exact(&template_id, &template_version)
+            let local = local_resolver
+                .resolve_exact(&template_id, &template_version)
                 .map_err(KokoroError::Validation)?;
             let resolved = match local {
                 Some(package) => Some(package),
-                None => official_resolver.hydrate_exact(&template_id, &template_version)
-                    .await.map_err(KokoroError::Validation)?,
+                None => official_resolver
+                    .hydrate_exact(&template_id, &template_version)
+                    .await
+                    .map_err(KokoroError::Validation)?,
             };
             if let Some(package) = resolved {
-                if package.package_dir.join(crate::vrm::MODEL_FILE).try_exists()? {
+                if package
+                    .package_dir
+                    .join(crate::vrm::MODEL_FILE)
+                    .try_exists()?
+                {
                     let manifest = validate_catalog_package_directory(
-                        &package.package_dir, &crate::commands::registry::engine_version(),
-                    ).map_err(|error| KokoroError::Validation(error.to_string()))?;
+                        &package.package_dir,
+                        &crate::commands::registry::engine_version(),
+                    )
+                    .map_err(|error| KokoroError::Validation(error.to_string()))?;
                     crate::characters::catalog::prepare_packaged_vrm(
-                        &package.package_dir, &manifest, Some(app_data),
-                    ).map_err(|error| KokoroError::Validation(error.to_string()))?;
+                        &package.package_dir,
+                        &manifest,
+                        Some(app_data),
+                    )
+                    .map_err(|error| KokoroError::Validation(error.to_string()))?;
                 }
             }
         }
@@ -3615,7 +3698,7 @@ async fn import_backup(
         // The committed rows now reference the imported files. Publish the bot
         // configuration before any further awaits can interrupt the import.
         promoted_resources.disarm();
-        config_replacement.disarm();
+        config_replacement.commit_and_request_exit(app);
 
         // Still under the exclusive database gate: no chat worker or view read
         // can associate the replacement rows with the old process journal.
@@ -3649,7 +3732,7 @@ async fn import_backup(
 
     // Imports without a database have no committed rows to coordinate with.
     promoted_resources.disarm();
-    config_replacement.disarm();
+    config_replacement.commit_and_request_exit(app);
 
     // tmp_dir 由 _tmp_guard 自动清理
 
@@ -4036,6 +4119,7 @@ mod tests {
             (2, "system", "failure_event"),
             (3, "assistant", "assistant_tool_calls"),
             (4, "tool", "tool_result"),
+            (5, "assistant", "assistant_reply"),
         ] {
             let raw = format!("{{\"type\":\"other\",\"type\":\"{kind}\",\"user_message_id\":999,\"user_message_id\":1,\"keep_through_message_id\":999,\"keep_through_message_id\":1}}");
             sqlx::query("INSERT INTO import_db.conversation_messages VALUES (?, 'imported', ?, 'technical row', ?, '1')")
@@ -4044,7 +4128,7 @@ mod tests {
         let untouched = ["invalid json", "null", "{}"];
         for (index, raw) in untouched.iter().enumerate() {
             sqlx::query("INSERT INTO import_db.conversation_messages VALUES (?, 'imported', 'system', 'legacy', ?, '1')")
-                .bind(index as i64 + 5).bind(raw).execute(&mut *connection).await.unwrap();
+                .bind(index as i64 + 6).bind(raw).execute(&mut *connection).await.unwrap();
         }
         let invalid_references = ["999", "18446744073709551615", "-9223372036854775809", "1.0"];
         for (index, reference) in invalid_references.iter().enumerate() {
@@ -4062,7 +4146,7 @@ mod tests {
             .unwrap();
         insert_skip_conversation_messages(&mut tx).await.unwrap();
         tx.commit().await.unwrap();
-        for id in 102..=104 {
+        for id in 102..=105 {
             let raw: String =
                 sqlx::query_scalar("SELECT metadata FROM conversation_messages WHERE id = ?")
                     .bind(id)
@@ -4082,7 +4166,7 @@ mod tests {
         for (index, expected) in untouched.iter().enumerate() {
             let raw: String =
                 sqlx::query_scalar("SELECT metadata FROM conversation_messages WHERE id = ?")
-                    .bind(index as i64 + 105)
+                    .bind(index as i64 + 106)
                     .fetch_one(&mut *connection)
                     .await
                     .unwrap();
@@ -4584,6 +4668,26 @@ mod tests {
         assert_eq!(table_exists.as_deref(), Some("memories"));
 
         pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn fallback_import_pool_uses_literal_profile_path() {
+        let root = tempfile::tempdir().unwrap();
+        let profile = root.path().join("literal%20profile");
+        std::fs::create_dir_all(&profile).unwrap();
+        let pool = open_import_pool_without_orchestrator(&profile)
+            .await
+            .unwrap();
+        let table_exists: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'memories'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(table_exists, 1);
+        pool.close().await;
+        assert!(db_path(&profile).is_file());
+        assert!(!root.path().join("literal profile").exists());
     }
 
     #[tokio::test]
@@ -5135,6 +5239,12 @@ mod tests {
         let configs = vec![("llm_config.json".to_string(), r#"{"new":true}"#.to_string())];
 
         let guard = replace_configs_atomically(temp.path(), &configs, None).unwrap();
+        assert!(crate::config::save_json_config(
+            &temp.path().join(&configs[0].0),
+            &serde_json::json!({"value":"stale"}),
+            "TEST",
+        )
+        .is_err());
         assert_eq!(fs::read_to_string(&target).unwrap(), r#"{"new":true}"#);
         drop(guard);
         assert_eq!(fs::read_to_string(&target).unwrap(), r#"{"old":true}"#);
@@ -7095,6 +7205,87 @@ mod tests {
                 .unwrap();
 
         assert_eq!(summary, "restored summary");
+    }
+
+    #[tokio::test]
+    async fn skip_session_summaries_preserve_cross_device_rows_and_are_idempotent() {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+        let mut connection = pool.acquire().await.unwrap();
+        sqlx::query("ATTACH DATABASE ':memory:' AS import_db")
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE TABLE import_db.session_summaries (id INTEGER PRIMARY KEY, character_id TEXT NOT NULL, summary TEXT NOT NULL, created_at INTEGER NOT NULL)",
+        )
+        .execute(&mut *connection)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO session_summaries (id, character_id, summary, created_at) VALUES
+             (1, 'local', 'local summary', 1),
+             (2, 'merged', 'shared summary', 1)",
+        )
+        .execute(&mut *connection)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO import_db.session_summaries (id, character_id, summary, created_at) VALUES
+             (1, 'remote', 'remote summary', 1),
+             (2, 'merged', 'different summary', 1),
+             (3, 'merged', 'shared summary', 1),
+             (4, 'merged', 'shared summary', 1)",
+        )
+        .execute(&mut *connection)
+        .await
+        .unwrap();
+
+        for _ in 0..2 {
+            let mut transaction = connection.begin().await.unwrap();
+            restore_optional_backup_tables(&mut transaction, false)
+                .await
+                .unwrap();
+            transaction.commit().await.unwrap();
+            let stored = sqlx::query_as::<_, (String, String, i64)>(
+                "SELECT character_id, summary, COUNT(*) FROM session_summaries GROUP BY character_id, summary ORDER BY character_id, summary",
+            )
+            .fetch_all(&mut *connection)
+            .await
+            .unwrap();
+            assert_eq!(
+                stored,
+                vec![
+                    ("local".to_string(), "local summary".to_string(), 1),
+                    ("merged".to_string(), "different summary".to_string(), 1),
+                    ("merged".to_string(), "shared summary".to_string(), 2),
+                    ("remote".to_string(), "remote summary".to_string(), 1),
+                ],
+            );
+        }
+
+        let mut transaction = connection.begin().await.unwrap();
+        restore_optional_backup_tables(&mut transaction, true)
+            .await
+            .unwrap();
+        transaction.commit().await.unwrap();
+        let restored = sqlx::query_as::<_, (i64, String, String, i64)>(
+            "SELECT id, character_id, summary, created_at FROM session_summaries ORDER BY id",
+        )
+        .fetch_all(&mut *connection)
+        .await
+        .unwrap();
+        let original = sqlx::query_as::<_, (i64, String, String, i64)>(
+            "SELECT id, character_id, summary, created_at FROM import_db.session_summaries ORDER BY id",
+        )
+        .fetch_all(&mut *connection)
+        .await
+        .unwrap();
+        assert_eq!(restored, original);
     }
 
     #[tokio::test]

@@ -145,6 +145,22 @@ describe("content library state", () => {
     expect(state.installedVersions).toEqual({ "character:valid": "2.1.0" });
   });
 
+
+  it("does not downgrade the market badge on an older manually installed version or exact removal", () => {
+    let state = createContentLibraryState({ kokoro: "2.0.0" });
+    state = reduceContentLibraryState(state, {
+      type: "operation-succeeded", operation: "install", contentType: "character",
+      entryId: "kokoro", version: "1.0.0",
+    });
+    expect(state.installedVersions["character:kokoro"]).toBe("2.0.0");
+    expect(state.characterPackages.map(pkg => pkg.version)).toEqual(["2.0.0", "1.0.0"]);
+    state = reduceContentLibraryState(state, {
+      type: "operation-succeeded", operation: "remove", contentType: "character",
+      entryId: "kokoro", version: "2.0.0",
+    });
+    expect(state.installedVersions["character:kokoro"]).toBe("1.0.0");
+    expect(state.characterPackages.map(pkg => pkg.version)).toEqual(["1.0.0"]);
+  });
   it("keeps same IDs isolated between Character and MOD packages", () => {
     let state = createContentLibraryState();
     state = reduceContentLibraryState(state, {

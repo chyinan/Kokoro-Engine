@@ -3,7 +3,9 @@ use super::{
     history::load_history_window, is_memory_candidate_message, AIOrchestrator, IntoHistoryMessage,
     Message, MAX_IN_MEMORY_HISTORY_MESSAGES,
 };
-use crate::chat::persistence::{self, ConversationTarget, MessageWrite, SavedMessage};
+use crate::chat::persistence::{
+    self, ConversationTarget, HistoryReplacement, MessageWrite, SaveCondition, SavedMessage,
+};
 use crate::error::KokoroError;
 use crate::llm::provider::LlmProvider;
 use std::sync::Arc;
@@ -21,12 +23,26 @@ impl AIOrchestrator {
         target: &ConversationTarget,
         n: usize,
     ) -> Vec<Message> {
+        self.memory_history_through(target, n, None).await
+    }
+
+    pub(crate) async fn memory_history_through(
+        &self,
+        target: &ConversationTarget,
+        n: usize,
+        through_message_id: Option<i64>,
+    ) -> Vec<Message> {
         let (_, first) = self.memory_progress_for(target).await;
         let Some(first) = first else {
             return Vec::new();
         };
         let mut history = match self
-            .saved_history_range(target, first, i64::MAX, Some(ChatMessageOrigin::Desktop))
+            .saved_history_range(
+                target,
+                first,
+                through_message_id.unwrap_or(i64::MAX),
+                Some(ChatMessageOrigin::Desktop),
+            )
             .await
         {
             Ok(history) => history,
@@ -136,7 +152,27 @@ impl AIOrchestrator {
             messages,
             select_on_commit,
             summary_provider,
-            expected_revision,
+            SaveCondition::revision(expected_revision),
+            ChatMessageOrigin::Desktop,
+        )
+        .await
+    }
+
+    /// Atomically replace a confirmed history suffix. The supplied cancellation
+    /// receiver is checked again at the transaction's commit boundary.
+    pub(crate) async fn save_messages_replacing_locked(
+        &self,
+        target: &ConversationTarget,
+        messages: &[MessageWrite],
+        replacement: HistoryReplacement,
+        cancellation: Option<&tokio::sync::watch::Receiver<bool>>,
+    ) -> Result<Vec<SavedMessage>, KokoroError> {
+        self.save_messages_for_origin_locked(
+            target,
+            messages,
+            false,
+            None,
+            SaveCondition::replacement(replacement, cancellation),
             ChatMessageOrigin::Desktop,
         )
         .await
@@ -156,7 +192,7 @@ impl AIOrchestrator {
             messages,
             select_on_commit,
             None,
-            expected_revision,
+            SaveCondition::revision(expected_revision),
             ChatMessageOrigin::External,
         )
         .await
@@ -168,14 +204,32 @@ impl AIOrchestrator {
         messages: &[MessageWrite],
         select_on_commit: bool,
         summary_provider: Option<Arc<dyn LlmProvider>>,
-        expected_revision: Option<i64>,
+        condition: SaveCondition<'_>,
         origin: ChatMessageOrigin,
     ) -> Result<Vec<SavedMessage>, KokoroError> {
         for message in messages.iter().filter(|message| message.role == "user") {
             persistence::validate_user_input(&message.content)?;
         }
-        let saved =
-            persistence::save_expected(&self.db, target, messages, expected_revision).await?;
+        // Read the retained prefix before committing. The transaction's
+        // revision guard prevents publishing a prefix sampled from changed rows.
+        // No fallible database read is needed after a successful commit.
+        let replacement_prefix = if let Some(replacement) = condition.replacement {
+            let mut rows: Vec<(String, String, Option<String>)> = sqlx::query_as(
+                "SELECT role, content, metadata FROM conversation_messages
+                 WHERE conversation_id = ? AND id <= ? ORDER BY id DESC LIMIT ?",
+            )
+            .bind(&target.conversation_id)
+            .bind(replacement.keep_through_message_id)
+            .bind(MAX_IN_MEMORY_HISTORY_MESSAGES as i64)
+            .fetch_all(&self.db)
+            .await
+            .map_err(KokoroError::chat_persistence)?;
+            rows.reverse();
+            Some(rows)
+        } else {
+            None
+        };
+        let saved = persistence::save_guarded(&self.db, target, messages, condition).await?;
         let mut committed_users = messages
             .iter()
             .zip(&saved)
@@ -224,6 +278,12 @@ impl AIOrchestrator {
             .as_deref()
             == Some(&target.conversation_id)
         {
+            if let Some(prefix) = replacement_prefix {
+                let max_chars = *self.max_message_chars.lock().await;
+                let mut history = self.selection.history.lock().await;
+                let mut boundary = self.selection.memory_history_boundary.lock().await;
+                *boundary = super::sync_history_window(&mut history, prefix, max_chars);
+            }
             let committed = messages
                 .iter()
                 .zip(&saved)

@@ -132,6 +132,36 @@ pub struct CharacterRecommendations {
 }
 
 impl CharacterTemplateManifest {
+    /// Apply only the manifest's declared localized copy. Keep all assets and
+    /// persona data identical to the immutable source package.
+    pub fn localized_for_language(&self, language: Option<&str>) -> Self {
+        let mut localized = self.clone();
+        if let Some(language) = language {
+            let tag = language.replace('_', "-");
+            let base = tag.split('-').next().unwrap_or_default();
+            if let Some((key, copy)) = [tag.as_str(), base].into_iter().find_map(|candidate| {
+                self.locales
+                    .iter()
+                    .find(|(key, _)| key.eq_ignore_ascii_case(candidate))
+            }) {
+                localized.name.clone_from(&copy.name);
+                localized.description.clone_from(&copy.description);
+                if let Some(greeting) = &copy.greeting {
+                    localized.greeting.clone_from(greeting);
+                }
+                if let Some(runtime) = localized.runtime.as_mut() {
+                    if runtime.response_language.is_some()
+                        && runtime.response_language == self.locale
+                    {
+                        runtime.response_language = Some(key.clone());
+                    }
+                }
+                localized.locale = Some(key.clone());
+            };
+        }
+        localized
+    }
+
     pub fn from_json(json: &str) -> Result<Self, ManifestError> {
         let manifest: Self = serde_json::from_str(json)?;
         manifest.validate()?;

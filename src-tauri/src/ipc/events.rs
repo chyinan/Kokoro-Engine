@@ -58,6 +58,7 @@ event!(SttWakeWordError, "stt:wake-word-error", String);
 signal!(PetWindowClosed, "pet-window-closed");
 signal!(ShowMainWindow, "show-main-window");
 signal!(SttMicAutoStop, "stt:mic-auto-stop");
+signal!(SttMicDeviceLost, "stt:mic-device-lost");
 signal!(ToggleChatInput, "toggle-chat-input");
 signal!(ModUnload, "mod:unload");
 

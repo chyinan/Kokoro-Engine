@@ -26,6 +26,8 @@ Tauri 启动入口会在当前 PATH 找不到 Cargo 时，自动查找 `CARGO_HO
 
 两版启动时在创建窗口及服务之前显示 [共同协议](../src-tauri/resources/EULA.txt)。确定后在当前系统用户的 Kokoro 数据目录保存协议摘要、时间与版本。取消或关闭退出，原数据保留。相同协议跨版本共用记录，正文变更会重新询问。安装资源中的 `EULA.txt` 可随时查阅。Steam 发行前需在 App Admin → Installation → EULA 中同步经审核的最终文本，并确认分销商条款。
 
+Linux 的 DEB/RPM 发行包会在应用资源目录中提供 `runtime/libonnxruntime.so`，不需要用户另行安装 ONNX Runtime 才能加载本地记忆模型。开发环境仍支持从可执行文件或工作目录旁加载，也允许用 `ORT_DYLIB_PATH` 显式指定兼容的运行库。缺少或不兼容的运行库会在下载、初始化记忆模型之前报告，而不是要求用户反复下载模型。Linux 包同时附带官方 [ONNX Runtime 1.23.0](https://github.com/microsoft/onnxruntime/releases/tag/v1.23.0) 的原样 LICENSE 与 ThirdPartyNotices.txt；更新运行库时同步更新此目录的许可文件。
+
 ## 构建发行版
 
 ```bash
@@ -37,6 +39,8 @@ npm run build:steam
 ```
 
 两个渠道共用代码、数据库迁移和 `.kokoro` 备份格式。切换渠道前请退出正在使用同一份数据的程序。两版均可导入 VRM。Steam 版的 Live2D 仅使用随包的 Hiyori，导入旧备份时跳过破限提示词配置。切回社区版后可继续使用原有 Live2D 选择和提示词。
+
+macOS 社区版将与目标架构对应的 ONNX Runtime 1.23.0 库放入 `Kokoro Engine.app/Contents/Frameworks/libonnxruntime.dylib` 并签名，附带官方许可与第三方声明。发行工作流通过固定的官方归档校验值准备运行库，验证 APP 和 DMG 中的库（架构、代码签名和原生 API 加载），无须用户单独安装。开发构建仍可从工作目录或可执行文件旁加载，显式的 `ORT_DYLIB_PATH` 优先。切换本地构建架构或版本时，请先移除旧的生成文件 `src-tauri/libonnxruntime.dylib`；更新版本时同步更新 [.github/scripts/prepare-macos-ort.sh](../.github/scripts/prepare-macos-ort.sh) 中的校验值与许可文件。
 
 Steam 构建命令同时启用 Cargo 的 `steam` 特性、Tauri 资源配置和前端 Steam 模式。默认输出为 `src-tauri/target/steam-windows/`，测试时请使用整个目录。也可手动运行 Windows 工作流并勾选 `build_steam` 获取测试包。发布到 Steam 和接入 Steamworks 服务另行处理。
 

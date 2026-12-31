@@ -14,7 +14,7 @@ const BUBBLE_GAP: i32 = 8;
 
 #[derive(Default)]
 pub struct PetShortcutState {
-    registered_shortcut: std::sync::Mutex<Option<String>>,
+    registered_shortcut: std::sync::Mutex<Option<Shortcut>>,
 }
 
 fn pet_scope(app: &tauri::AppHandle) -> TaskScope {
@@ -25,7 +25,6 @@ pub(crate) fn release_pet_shortcut(app: &tauri::AppHandle) -> Result<(), String>
     let state = app.state::<PetShortcutState>();
     let previous = state.registered_shortcut.lock().unwrap().take();
     if let Some(shortcut) = previous {
-        let shortcut = parse_pet_shortcut(&shortcut).map_err(|error| error.to_string())?;
         app.global_shortcut()
             .unregister(shortcut)
             .map_err(|error| error.to_string())?;
@@ -33,7 +32,7 @@ pub(crate) fn release_pet_shortcut(app: &tauri::AppHandle) -> Result<(), String>
     Ok(())
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, specta::Type)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, specta::Type)]
 pub struct PetConfig {
     pub enabled: bool,
     pub position_x: i32,
@@ -83,20 +82,12 @@ fn pet_window_position(config: &PetConfig) -> tauri::PhysicalPosition<i32> {
 
 pub fn load_pet_config() -> PetConfig {
     let path = crate::utils::paths::app_data_dir().join("pet_config.json");
-    if let Ok(content) = std::fs::read_to_string(&path) {
-        if let Ok(cfg) = serde_json::from_str::<PetConfig>(&content) {
-            return cfg;
-        }
-    }
-    PetConfig::default()
+    crate::config::load_json_config(&path, "PET")
 }
 
 fn save_pet_config_to_disk(config: &PetConfig) -> Result<(), KokoroError> {
-    let dir = crate::utils::paths::app_data_dir();
-    std::fs::create_dir_all(&dir).map_err(KokoroError::from)?;
-    let path = dir.join("pet_config.json");
-    let content = serde_json::to_string_pretty(config).map_err(KokoroError::from)?;
-    std::fs::write(&path, content).map_err(KokoroError::from)
+    let path = crate::utils::paths::app_data_dir().join("pet_config.json");
+    crate::config::save_json_config(&path, config, "PET")
 }
 
 fn save_pet_config_and_emit(app: &tauri::AppHandle, config: &PetConfig) -> Result<(), KokoroError> {
@@ -107,6 +98,10 @@ fn save_pet_config_and_emit(app: &tauri::AppHandle, config: &PetConfig) -> Resul
 }
 
 fn set_pet_enabled(app: &tauri::AppHandle, enabled: bool) -> Result<(), KokoroError> {
+    // Serialize native visibility saves with shortcut replacement so a
+    // visibility update cannot republish the previous shortcut mid-commit.
+    let state = app.state::<PetShortcutState>();
+    let _registration = state.registered_shortcut.lock().unwrap();
     let mut cfg = load_pet_config();
     cfg.enabled = enabled;
     save_pet_config_and_emit(app, &cfg)
@@ -125,96 +120,157 @@ fn parse_pet_shortcut(shortcut: &str) -> Result<Shortcut, KokoroError> {
         .map_err(|e| KokoroError::Validation(format!("Invalid pet shortcut '{}': {}", shortcut, e)))
 }
 
+// The registration and persistence steps form one transaction. The callback
+// accepts a physical hotkey (parsed synonyms compare equal).
+fn replace_pet_shortcut<K: Copy + Eq>(
+    current: &mut Option<K>,
+    requested: K,
+    register: impl Fn(K) -> Result<(), KokoroError>,
+    unregister: impl Fn(K) -> Result<(), KokoroError>,
+    persist: impl FnOnce() -> Result<(), KokoroError>,
+) -> Result<(), KokoroError> {
+    if *current == Some(requested) {
+        return persist();
+    }
+    // Try the requested key with the working registration still alive.
+    // A key already owned by another application must not touch disk or the
+    // previous registration.
+    register(requested)?;
+    let previous = *current;
+    if let Some(previous) = previous {
+        if let Err(error) = unregister(previous) {
+            unregister(requested).map_err(|cleanup| {
+                KokoroError::Internal(format!(
+                    "{error}; could not release replacement shortcut: {cleanup}"
+                ))
+            })?;
+            return Err(error);
+        }
+    }
+    if let Err(error) = persist() {
+        // The new registration worked, but the atomic config save did not.
+        // Restore the old registration before giving up the new one.
+        if let Some(previous) = previous {
+            if let Err(rollback) = register(previous) {
+                *current = Some(requested);
+                return Err(KokoroError::Internal(format!(
+                    "{error}; could not restore previous shortcut: {rollback}"
+                )));
+            }
+        }
+        unregister(requested).map_err(|cleanup| {
+            KokoroError::Internal(format!(
+                "{error}; could not release replacement shortcut: {cleanup}"
+            ))
+        })?;
+        return Err(error);
+    }
+    *current = Some(requested);
+    Ok(())
+}
+
 pub fn register_pet_shortcut(
     app: &tauri::AppHandle,
     shortcut_str: &str,
 ) -> Result<(), KokoroError> {
+    apply_pet_shortcut(app, shortcut_str, None)
+}
+
+fn apply_pet_shortcut(
+    app: &tauri::AppHandle,
+    shortcut_str: &str,
+    config: Option<&PetConfig>,
+) -> Result<(), KokoroError> {
+    let shortcut = parse_pet_shortcut(shortcut_str)?;
     let scope = pet_scope(app);
     let _register = scope
         .lease("register-shortcut")
         .map_err(|error| KokoroError::Internal(error.to_string()))?;
-    let shortcut_str = shortcut_str.trim().to_string();
-    let shortcut = parse_pet_shortcut(&shortcut_str)?;
     let state = app.try_state::<PetShortcutState>().ok_or_else(|| {
         KokoroError::Internal("Pet shortcut state was not initialized".to_string())
     })?;
-
-    let registered_shortcut = state
+    let mut current = state
         .registered_shortcut
         .lock()
-        .map_err(|e| KokoroError::Internal(format!("Pet shortcut state lock failed: {}", e)))?
-        .clone();
-
-    if registered_shortcut.as_deref() == Some(shortcut_str.as_str())
-        && app.global_shortcut().is_registered(shortcut)
-    {
-        return Ok(());
+        .map_err(|e| KokoroError::Internal(format!("Pet shortcut state lock failed: {}", e)))?;
+    if current.is_some_and(|old| !app.global_shortcut().is_registered(old)) {
+        *current = None;
     }
-
-    if let Some(old_shortcut_str) = registered_shortcut.as_deref() {
-        if old_shortcut_str != shortcut_str {
-            match parse_pet_shortcut(old_shortcut_str) {
-                Ok(old_shortcut) if app.global_shortcut().is_registered(old_shortcut) => {
-                    if let Err(error) = app.global_shortcut().unregister(old_shortcut) {
-                        tracing::warn!(
-                            target: "pet",
-                            "failed to unregister old pet shortcut '{}': {}",
-                            old_shortcut_str,
-                            error
-                        );
-                    }
-                }
-                Ok(_) => {}
-                Err(error) => {
-                    tracing::warn!(
-                        target: "pet",
-                        "stored pet shortcut '{}' is invalid: {}",
-                        old_shortcut_str,
-                        error
-                    );
-                }
+    if current.is_none() {
+        if let Some(config) = config {
+            let previous = load_pet_config();
+            if previous.shortcut == config.shortcut && previous != *config {
+                // An unavailable startup shortcut must not block unrelated
+                // position, scale or FPS edits. A shortcut-only save still
+                // retries registration and reports any conflict.
+                return save_pet_config_and_emit(app, config);
             }
         }
     }
+    let register = |shortcut| {
+        let shortcut_app = app.clone();
+        let scope = scope.clone();
+        app.global_shortcut()
+            .on_shortcut(shortcut, move |_app, _shortcut, event| {
+                if event.state() != ShortcutState::Pressed {
+                    return;
+                }
 
-    if app.global_shortcut().is_registered(shortcut) {
+                let app = shortcut_app.clone();
+                if let Err(error) = scope.spawn_durable("shortcut-toggle", async move {
+                    if let Err(error) = toggle_pet_window(app).await {
+                        tracing::error!(target: "pet", "global shortcut toggle failed: {}", error);
+                    }
+                }) {
+                    tracing::debug!(target: "pet", %error, "ignored shortcut during exit");
+                }
+            })
+            .map_err(|e| KokoroError::Internal(e.to_string()))
+    };
+    let unregister = |shortcut| {
         app.global_shortcut()
             .unregister(shortcut)
+            .map_err(|e| KokoroError::Internal(e.to_string()))
+    };
+
+    replace_pet_shortcut(&mut current, shortcut, register, unregister, || {
+        config.map_or(Ok(()), save_pet_config_to_disk)
+    })?;
+    if let Some(config) = config {
+        emit(app, PetConfigUpdated(config.clone()))
             .map_err(|e| KokoroError::Internal(e.to_string()))?;
     }
-
-    let shortcut_app = app.clone();
-    app.global_shortcut()
-        .on_shortcut(shortcut, move |_app, _shortcut, event| {
-            if event.state() != ShortcutState::Pressed {
-                return;
-            }
-
-            let app = shortcut_app.clone();
-            if let Err(error) = scope.spawn_durable("shortcut-toggle", async move {
-                if let Err(error) = toggle_pet_window(app).await {
-                    tracing::error!(target: "pet", "global shortcut toggle failed: {}", error);
-                }
-            }) {
-                tracing::debug!(target: "pet", %error, "ignored shortcut during exit");
-            }
-        })
-        .map_err(|e| KokoroError::Internal(e.to_string()))?;
-
-    *state
-        .registered_shortcut
-        .lock()
-        .map_err(|e| KokoroError::Internal(format!("Pet shortcut state lock failed: {}", e)))? =
-        Some(shortcut_str.clone());
-
     tracing::info!(target: "pet", "registered pet shortcut '{}'", shortcut_str);
     Ok(())
 }
 
-fn bubble_position_for_pet_bounds(pet_x: i32, pet_y: i32, pet_width: u32) -> (i32, i32) {
-    let x = pet_x + (pet_width as i32 - BUBBLE_WIDTH) / 2;
-    let y = pet_y - BUBBLE_HEIGHT - BUBBLE_GAP;
-    (x, y)
+fn bubble_position_for_pet_bounds(
+    (pet_x, pet_y, pet_width, pet_height): (i32, i32, u32, u32),
+    scale: f64,
+    work_area: Option<(i32, i32, u32, u32)>,
+) -> (i32, i32) {
+    // Pet bounds and monitor work area are physical pixels; our bubble
+    // window's declared size and gap are logical pixels.
+    let width = (f64::from(BUBBLE_WIDTH) * scale).round() as i64;
+    let height = (f64::from(BUBBLE_HEIGHT) * scale).round() as i64;
+    let gap = (f64::from(BUBBLE_GAP) * scale).round() as i64;
+    let mut x = i64::from(pet_x) + (i64::from(pet_width) - width) / 2;
+    let mut y = i64::from(pet_y) - height - gap;
+    if let Some((left, top, work_width, work_height)) = work_area {
+        let (left, top) = (i64::from(left), i64::from(top));
+        let right = left + i64::from(work_width);
+        let bottom = top + i64::from(work_height);
+        let below = i64::from(pet_y) + i64::from(pet_height) + gap;
+        if y < top && below + height <= bottom {
+            y = below;
+        }
+        x = x.clamp(left, (right - width).max(left));
+        y = y.clamp(top, (bottom - height).max(top));
+    }
+    (
+        x.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32,
+        y.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32,
+    )
 }
 
 fn bubble_position_from_pet_window(
@@ -235,8 +291,31 @@ fn bubble_position_from_pet_window(
         .inner_size()
         .map_err(|e| KokoroError::Internal(e.to_string()))?;
 
+    let monitor = pet
+        .current_monitor()
+        .map_err(|e| KokoroError::Internal(e.to_string()))?;
+    let (scale, work_area) = if let Some(monitor) = monitor {
+        let area = monitor.work_area();
+        (
+            monitor.scale_factor(),
+            Some((
+                area.position.x,
+                area.position.y,
+                area.size.width,
+                area.size.height,
+            )),
+        )
+    } else {
+        (
+            pet.scale_factor()
+                .map_err(|e| KokoroError::Internal(e.to_string()))?,
+            None,
+        )
+    };
     Ok(Some(bubble_position_for_pet_bounds(
-        pos.x, pos.y, size.width,
+        (pos.x, pos.y, size.width, size.height),
+        scale,
+        work_area,
     )))
 }
 
@@ -397,9 +476,7 @@ pub async fn get_pet_config(_app: tauri::AppHandle) -> Result<PetConfig, KokoroE
 #[tauri::command]
 #[specta::specta]
 pub async fn save_pet_config(app: tauri::AppHandle, config: PetConfig) -> Result<(), KokoroError> {
-    parse_pet_shortcut(&config.shortcut)?;
-    save_pet_config_and_emit(&app, &config)?;
-    register_pet_shortcut(&app, &config.shortcut)
+    apply_pet_shortcut(&app, &config.shortcut, Some(&config))
 }
 
 #[tauri::command]
@@ -528,6 +605,97 @@ mod tests {
         BUBBLE_WIDTH,
     };
 
+    use super::replace_pet_shortcut;
+    use crate::error::KokoroError;
+    use std::{
+        cell::{Cell, RefCell},
+        collections::BTreeSet,
+    };
+
+    #[test]
+    fn occupied_pet_shortcut_leaves_previous_registration_and_disk_value() {
+        let mut current = Some(1);
+        let registered = RefCell::new(BTreeSet::from([1]));
+        let disk = Cell::new(1);
+        let failed = replace_pet_shortcut(
+            &mut current,
+            2,
+            |_| Err(KokoroError::Internal("occupied".into())),
+            |key| {
+                registered.borrow_mut().remove(&key);
+                Ok(())
+            },
+            || {
+                disk.set(2);
+                Ok(())
+            },
+        );
+        assert!(failed.is_err());
+        assert_eq!((current, disk.get()), (Some(1), 1));
+        assert_eq!(*registered.borrow(), BTreeSet::from([1]));
+    }
+
+    #[test]
+    fn failed_pet_config_save_keeps_previous_registration() {
+        let mut current = Some(1);
+        let registered = RefCell::new(BTreeSet::from([1]));
+        let failed = replace_pet_shortcut(
+            &mut current,
+            2,
+            |key| {
+                registered.borrow_mut().insert(key);
+                Ok(())
+            },
+            |key| {
+                registered.borrow_mut().remove(&key);
+                Ok(())
+            },
+            || Err(KokoroError::Config("disk unavailable".into())),
+        );
+        assert!(failed.is_err());
+        assert_eq!(current, Some(1));
+        assert_eq!(*registered.borrow(), BTreeSet::from([1]));
+    }
+
+    #[test]
+    fn successful_pet_shortcut_replacement_and_unchanged_saves() {
+        let mut current = Some(1);
+        let registered = RefCell::new(BTreeSet::from([1]));
+        let disk = Cell::new(1);
+        replace_pet_shortcut(
+            &mut current,
+            2,
+            |key| {
+                assert!(
+                    registered.borrow().contains(&1),
+                    "old key released too soon"
+                );
+                registered.borrow_mut().insert(key);
+                Ok(())
+            },
+            |key| {
+                registered.borrow_mut().remove(&key);
+                Ok(())
+            },
+            || {
+                disk.set(2);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(current, Some(2));
+        assert_eq!(disk.get(), 2);
+        assert_eq!(*registered.borrow(), BTreeSet::from([2]));
+        replace_pet_shortcut(
+            &mut current,
+            2,
+            |_| panic!("unchanged shortcut re-registered"),
+            |_| panic!("unchanged shortcut unregistered"),
+            || Ok(()),
+        )
+        .unwrap();
+    }
+
     #[test]
     fn pet_position_preserves_saved_screen_edges() {
         for (x, y) in [(0, 320), (480, 0), (0, 0), (-640, 120), (128, 256)] {
@@ -546,7 +714,7 @@ mod tests {
 
     #[test]
     fn bubble_position_is_centered_above_pet_window() {
-        let (x, y) = bubble_position_for_pet_bounds(100, 400, 500);
+        let (x, y) = bubble_position_for_pet_bounds((100, 400, 500, 600), 1.0, None);
 
         assert_eq!(x, 100 + (500 - BUBBLE_WIDTH) / 2);
         assert_eq!(y, 400 - BUBBLE_HEIGHT - BUBBLE_GAP);
@@ -554,8 +722,35 @@ mod tests {
 
     #[test]
     fn bubble_position_supports_windows_narrower_than_bubble() {
-        let (x, _) = bubble_position_for_pet_bounds(50, 200, 200);
+        let (x, _) = bubble_position_for_pet_bounds((50, 200, 200, 600), 1.0, None);
 
         assert_eq!(x, 50 + (200 - BUBBLE_WIDTH) / 2);
+    }
+
+    #[test]
+    fn default_top_left_pet_keeps_the_bubble_on_screen() {
+        assert_eq!(
+            bubble_position_for_pet_bounds((100, 100, 400, 600), 1.0, Some((0, 0, 1920, 1040))),
+            (140, 708),
+        );
+    }
+
+    #[test]
+    fn bubble_uses_physical_size_and_stays_in_monitor_work_area() {
+        // 2x, negative coordinate monitor, pet close to the left edge.
+        assert_eq!(
+            bubble_position_for_pet_bounds(
+                (-1920, 700, 400, 600),
+                2.0,
+                Some((-1920, 0, 1920, 1400))
+            ),
+            (-1920, 204),
+        );
+        // Neither above nor below has enough space. Keep the whole bubble
+        // accessible even if it must overlap the pet.
+        assert_eq!(
+            bubble_position_for_pet_bounds((50, 100, 800, 1000), 2.0, Some((0, 0, 1280, 1080))),
+            (130, 0),
+        );
     }
 }

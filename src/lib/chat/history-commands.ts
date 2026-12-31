@@ -48,11 +48,51 @@ export function getExpectedTailMessageId(
 }
 
 function rowMetadata(row: ConversationMessage): { client_request_id?: string; turn_id?: string; type?: string;
-    event?: { turn_id?: string }; streaming_draft?: boolean; user_message_id?: number | null } | null {
+    event?: { turn_id?: string }; streaming_draft?: boolean; user_message_id?: number | null; attachment_count?: number } | null {
     try {
         return row.metadata ? JSON.parse(row.metadata) : null;
     } catch {
         return null;
+    }
+}
+
+/**
+ * A successful visible reply can have no visible prompt (e.g. a proactive
+ * check-in). Do not mistake its nearest user row for its original instruction.
+ * Retain the old text-history fallback only when provenance is unavailable.
+ */
+export function regenerationPrompt(view: ChatViewSnapshot, saved: ReadonlyArray<ChatPanelMessage>, index: number): ChatPanelMessage | undefined {
+    const selected = saved[index];
+    const row = view.messages.find(row => row.id === selected.id);
+    const metadata = row && rowMetadata(row);
+    const matchingTurn = view.turns.find(turn => turn.character_id === view.character_id
+        && turn.conversation_id === view.conversation_id && turn.assistant_message_id === selected.id
+        && (!metadata?.turn_id || turn.turn_id === metadata.turn_id));
+    const prompt = saved.slice(0, index).reverse().find(message => message.role === "user");
+    const owner = metadata?.type === "assistant_reply"
+        ? metadata.user_message_id
+        : matchingTurn ? (matchingTurn.hidden ? null : matchingTurn.user_message_id) : undefined;
+    // The existing suffix boundary assumes this is the immediately preceding
+    // visible prompt. Refuse interleaved turns rather than altering the boundary.
+    if ((metadata?.type === "assistant_reply" || matchingTurn) && (owner == null || owner !== prompt?.id)) {
+        throw new Error("regeneration_prompt_unavailable");
+    }
+    return prompt;
+}
+
+/** Attachment contents stay transient. The durable count proves when a
+ * seemingly text-only saved row would actually replay an incomplete prompt. */
+export function requireRegenerationAttachments(view: ChatViewSnapshot, prompt: ChatPanelMessage): void {
+    const row = view.messages.find(row => row.id === prompt.id);
+    const count = row && rowMetadata(row)?.attachment_count;
+    // Old builds used the literal placeholder for an image-only request.
+    // It is ambiguous (someone could have typed it), so never claim an
+    // attachment count, but refuse to replay it when no image survives.
+    if (count === undefined && prompt.text === "(image attached)" && !prompt.images?.length) {
+        throw new Error("regeneration_attachments_unavailable");
+    }
+    if (count !== undefined && (!Number.isSafeInteger(count) || count < 0 || count !== (prompt.images?.length ?? 0))) {
+        throw new Error("regeneration_attachments_unavailable");
     }
 }
 

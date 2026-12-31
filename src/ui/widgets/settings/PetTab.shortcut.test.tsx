@@ -78,7 +78,7 @@ it("does not announce a failed shortcut as saved and allows a new recording", as
     expect(saved()).toBe(true);
 });
 
-it("reports native apply failure even if the configuration was already broadcast", async () => {
+it("reports native apply failure while preserving an independently broadcast configuration", async () => {
     const attempt = deferred<null>();
     vi.mocked(commands.savePetConfig).mockReturnValueOnce(attempt.promise);
     await render();

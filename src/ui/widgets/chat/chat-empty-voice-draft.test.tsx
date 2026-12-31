@@ -4,6 +4,7 @@ import { act, createElement, forwardRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
+import { listen, type EventCallback } from "@tauri-apps/api/event";
 import { chatViewFixture as chat } from "../../../lib/chat/view-test-fixture";
 import ChatPanel from "../ChatPanel";
 import { loadSavedCharacterDraft, saveCharacterDraft } from "./chat-draft-layout";
@@ -56,6 +57,7 @@ describe("chat manual dictation draft rollback", () => {
     beforeEach(async () => {
         vi.useFakeTimers();
         vi.clearAllMocks();
+        vi.mocked(listen).mockImplementation(async () => () => {});
         vi.spyOn(console, "error").mockImplementation(() => {});
         chat.reset();
         localStorage.clear();
@@ -176,6 +178,32 @@ describe("chat manual dictation draft rollback", () => {
         await mic("listening"); await tick(350);
         expect(chat.send).not.toHaveBeenCalled();
         expect(area().value).toBe("Use 15 apples for the recipe");
+    });
+
+    it("keeps captured words as a draft instead of auto-sending after microphone disconnection", async () => {
+        const listeners = new Map<string, EventCallback<unknown>>();
+        vi.mocked(listen).mockImplementation(async (name, handler) => {
+            listeners.set(name, handler as EventCallback<unknown>);
+            return () => { listeners.delete(name); };
+        });
+        vi.mocked(invoke).mockImplementation(async command => {
+            if (command === "start_native_mic") return true;
+            if (command === "snapshot_audio_stream" || command === "complete_audio_stream")
+                return { text: "retained words", segments: [{ start: 0, end: 1, text: "retained words" }] };
+            return null;
+        });
+        await mic("idle");
+        await tick(2000);
+        expect(area().value).toBe("original draft retained words");
+        await type("newer work");
+        await act(async () => {
+            listeners.get("stt:mic-device-lost")?.({ event: "stt:mic-device-lost", id: 0, payload: null });
+        });
+        expect(area().value).toBe("newer work retained words");
+        expect(loadSavedCharacterDraft("char-1")).toBe("newer work retained words");
+        expect(chat.send).not.toHaveBeenCalled();
+        expect(host.querySelector('button[aria-label="chat.input.mic.title.idle"]')).not.toBeNull();
+        expect(host.querySelector('[role="alert"]')?.textContent).toContain("chat.input.mic.device_lost");
     });
 
     it.each(["new work typed while recording", ""])("keeps the user's newer input (%j) after silent capture", async value => {

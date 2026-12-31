@@ -4,10 +4,11 @@ import { useTranslation } from "react-i18next";
 import { moderationMessage } from "@/lib/moderation";
 import { APP_SETTING_KEYS, readJsonSetting } from "@/lib/app-settings";
 import { chatApplication, type ChatMessageTarget } from "@/lib/chat/application";
-import { projectMessages, isActiveTurn, chatEventMatchesView } from "@/lib/chat/projection";
+import { projectMessages, projectSavedMessages, findFailurePromptIndex, isActiveTurn, chatEventMatchesView } from "@/lib/chat/projection";
 import { canSubmitApproval, getApprovalRequestId, type ChatPanelMessage } from "@/lib/chat/turn-state";
 import type { ChatViewSnapshot, ToolTraceItem } from "@/lib/kokoro-bridge";
 import { ChatMessage, type ChatMessageEditResult } from "../ChatMessage";
+import { useActionDialog } from "../ActionDialog";
 import { shouldRenderTypingIndicator } from "../chat-streaming-state";
 import { getAsyncErrorMessage, useFailureAnnouncement, type useChatErrors } from "./use-chat-errors";
 import { useChatScroll } from "./use-chat-scroll";
@@ -61,6 +62,7 @@ const ChatMessageRow = memo(function ChatMessageRow({
   onToggleTranslation, onPreviewImage, reportError, reportRequestError,
 }: ChatMessageRowProps) {
   const { t } = useTranslation();
+  const { ask, dialog } = useActionDialog();
   const isPresent = useIsPresent();
   const target = isPresent && conversationId !== null && message.id !== undefined
     ? { characterId, conversationId, generation, messageId: message.id }
@@ -76,6 +78,24 @@ const ChatMessageRow = memo(function ChatMessageRow({
 
   const regenerate = async () => {
     if (!retryTarget) return;
+    const current = chatApplication.getSnapshot();
+    const saved = projectSavedMessages(current);
+    const index = saved.findIndex(row => row.id === retryTarget.messageId);
+    const promptIndex = message.failureScope ? findFailurePromptIndex(current, saved, index) : index;
+    const hasLaterHistory = promptIndex >= 0 && saved.slice(promptIndex + 1).some(row =>
+      row.id !== undefined && (!message.failureScope || (!row.failureScope && !row.unfinished)));
+    if (hasLaterHistory) {
+      const answer = await ask({
+        title: t("chat.actions.regenerate_confirm_title"),
+        description: t("chat.actions.regenerate_confirm_description"),
+        confirmLabel: t("chat.actions.regenerate"),
+        cancelLabel: t("common.actions.cancel"),
+        danger: true,
+      });
+      if (answer === null) return;
+    }
+    // continueFrom revalidates the captured conversation and revision after
+    // the confirmation; a late answer cannot rewrite newly displayed history.
     const requestId = `req_${crypto.randomUUID()}`;
     try {
       await chatApplication.continueFrom(retryTarget, true, {
@@ -83,7 +103,11 @@ const ChatMessageRow = memo(function ChatMessageRow({
         allow_image_gen: readJsonSetting<{ mode?: string }>(APP_SETTING_KEYS.bgConfig, {}).mode === "generated",
       });
     } catch (error) {
-      reportRequestError(error, requestId, retryTarget);
+      const message = getAsyncErrorMessage(error);
+      reportRequestError(message === "regeneration_prompt_unavailable"
+        ? t("chat.errors.regeneration_prompt_unavailable")
+        : message === "regeneration_attachments_unavailable"
+          ? t("chat.errors.regeneration_attachments_unavailable") : error, requestId, retryTarget);
     }
   };
 
@@ -107,6 +131,7 @@ const ChatMessageRow = memo(function ChatMessageRow({
   };
 
   return (
+    <>
     <ChatMessage
       message={message.failureScope ? {
         ...message,
@@ -131,6 +156,8 @@ const ChatMessageRow = memo(function ChatMessageRow({
       onRejectTool={tool => decideTool(tool, false)}
       onPreviewImage={onPreviewImage}
     />
+    {dialog}
+    </>
   );
 });
 

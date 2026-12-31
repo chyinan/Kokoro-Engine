@@ -17,7 +17,10 @@ vi.mock("react-i18next", () => {
   return { useTranslation: () => ({ t, i18n: { language: "en", t, exists: () => false } }) };
 });
 vi.mock("./ui/layout/LayoutRenderer", () => ({ LayoutRenderer: ({ overlayLayer }: { overlayLayer: React.ReactNode }) => overlayLayer }));
-vi.mock("./ui/widgets/SettingsPanel", () => ({ default: () => null, normalizeSettingsTabId: () => "general" }));
+vi.mock("./ui/widgets/SettingsPanel", () => ({
+  default: ({ isOpen }: { isOpen: boolean }) => isOpen ? <div data-testid="test-settings-panel" /> : null,
+  normalizeSettingsTabId: () => "general",
+}));
 vi.mock("./ui/widgets/WindowTitleBar", () => ({ default: () => null }));
 vi.mock("./features/camera/CameraWatcher", () => ({ CameraWatcher: () => null }));
 vi.mock("./core/init", () => ({ registerCoreComponents: () => {} }));
@@ -78,6 +81,36 @@ it("shows provider settings even when another startup request fails and others a
     expect(vi.mocked(invoke).mock.calls.map(([name]) => name)).not.toContain("get_memory_embedding_model_status");
   } finally {
     act(() => root.unmount());
+  }
+});
+
+it("pauses first-reply setup when ordinary Settings opens", async () => {
+  localStorage.setItem("kokoro_onboarding_draft", serializeOnboardingDraft({
+    ...createOnboardingDraft(), step: "provider", characterId: "kai", language: "en",
+  }));
+  vi.mocked(invoke).mockImplementation(async command => {
+    if (command === "list_characters" || command === "list_character_templates") return [];
+    if (command === "get_committed_character_runtime" || command === "get_user_profile_settings") return null;
+    if (command === "get_llm_config") return { active_provider: "test", providers: [{
+      id: "test", provider_type: "ollama", base_url: "http://127.0.0.1:11434", model: "saved-model",
+    }] };
+    return new Promise(() => {});
+  });
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(<App />));
+    await act(async () => vi.dynamicImportSettled());
+    expect(host.querySelector("[data-onboarding-id=provider-setup]")).not.toBeNull();
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-onboarding-id="settings-button"]')!.click());
+    await act(async () => vi.dynamicImportSettled());
+    expect(host.querySelector('[data-testid="test-settings-panel"]')).not.toBeNull();
+    expect(host.querySelector("[data-onboarding-id=provider-setup]")).toBeNull();
+    expect(JSON.parse(localStorage.getItem("kokoro_onboarding_draft")!).dismissed).toBe(true);
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
   }
 });
 

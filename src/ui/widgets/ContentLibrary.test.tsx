@@ -392,6 +392,84 @@ describe("ContentLibrary", () => {
     act(() => root.unmount());
   });
 
+
+  it("removes the exact installed version and keeps older installed versions visible", async () => {
+    let installed = [
+      { content_type: "character" as const, id: "echo", version: "2.0.0" },
+      { content_type: "character" as const, id: "echo", version: "1.0.0" },
+    ];
+    const removeCharacter = vi.fn(async (entry: Pick<RegistryEntry, "id" | "version">) => {
+      installed = installed.filter(pkg => pkg.id !== entry.id || pkg.version !== entry.version);
+    });
+    const { container, root } = renderLibrary({ dependencies: deps({
+      listInstalled: async () => installed, removeCharacter,
+    }) });
+    try {
+      await act(async () => {});
+      click(container, '[data-content-action="remove:echo"]');
+      click(container, '[data-content-action="confirm-remove"]');
+      await act(async () => {});
+      expect(removeCharacter).toHaveBeenCalledExactlyOnceWith({ id: "echo", version: "2.0.0" });
+      expect(installed.map(pkg => pkg.version)).toEqual(["1.0.0"]);
+      expect(container.querySelector('[data-content-action="remove:echo"]')).not.toBeNull();
+      click(container, '[data-content-view="installed"]');
+      expect(container.querySelector('[data-content-action="remove-character:echo:1.0.0"]')).not.toBeNull();
+      expect(container.querySelector('[data-content-action="remove-character:echo:2.0.0"]')).toBeNull();
+    } finally { act(() => root.unmount()); }
+  });
+
+  it("manages a community URL character package without a registry entry", async () => {
+    const installCharacterFromUrl = vi.fn(async () => ({
+      id: "local-art", version: "1.0.0", name: "Local Art", trust: "community", package_dir: "/fixture/local-art",
+    }));
+    const removeCharacter = vi.fn(async () => undefined);
+    const callback = vi.fn(async () => undefined);
+    const { container, root } = renderLibrary({ dependencies: deps({ installCharacterFromUrl, removeCharacter }),
+      onCharacterCatalogChanged: callback });
+    try {
+      await act(async () => {});
+      const input = container.querySelector<HTMLInputElement>("[data-content-url-input]")!;
+      act(() => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "https://community.example/local-art.zip");
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        input.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+      click(container, '[data-content-action="install-url"]');
+      click(container, '[data-content-action="confirm-url"]');
+      await act(async () => {});
+      click(container, '[data-content-view="installed"]');
+      const action = '[data-content-action="remove-character:local-art:1.0.0"]';
+      expect(container.textContent).toContain("Local Art");
+      click(container, action);
+      click(container, '[data-content-action="cancel-remove"]');
+      expect(removeCharacter).not.toHaveBeenCalled();
+      click(container, action);
+      click(container, '[data-content-action="confirm-remove"]');
+      await act(async () => {});
+      expect(removeCharacter).toHaveBeenCalledExactlyOnceWith({ id: "local-art", version: "1.0.0" });
+      expect(container.querySelector(action)).toBeNull();
+      expect(callback.mock.calls).toEqual([["local-art"], [undefined]]);
+    } finally { act(() => root.unmount()); }
+  });
+
+  it("lists installed character versions even when the remote registry is unavailable", async () => {
+    const { container, root } = renderLibrary({ dependencies: deps({
+      listRegistry: async () => { throw new Error("network timeout"); },
+      listInstalled: async () => [
+        { content_type: "character", id: "local-art", version: "1.0.0", name: "Installed Art" },
+        { content_type: "character", id: "local-art", version: "0.9.0", name: "Installed Art" },
+        { content_type: "character", id: "kokoro", version: "1.0.0", name: "Built-in" },
+      ],
+    }) });
+    try {
+      await act(async () => {});
+      click(container, '[data-content-view="installed"]');
+      expect(container.textContent).toContain("Installed Art");
+      expect(container.querySelector('[data-content-action="remove-character:local-art:1.0.0"]')).not.toBeNull();
+      expect(container.querySelector('[data-content-action="remove-character:local-art:0.9.0"]')).not.toBeNull();
+      expect(container.querySelector('[data-content-action="remove-character:kokoro:1.0.0"]')).toBeNull();
+    } finally { act(() => root.unmount()); }
+  });
   it("updates and removes characters through character package operations", async () => {
     const installCharacter = vi.fn(async () => ({ id: "echo", version: "1.1.0", name: "Echo", trust: "official", package_dir: "" }));
     const removeCharacter = vi.fn(async () => undefined);
@@ -412,8 +490,9 @@ describe("ContentLibrary", () => {
     expect(update).not.toHaveBeenCalled();
 
     click(container, '[data-content-action="remove:echo"]');
+    click(container, '[data-content-action="confirm-remove"]');
     await act(async () => { await Promise.resolve(); });
-    expect(removeCharacter).toHaveBeenCalledWith(character);
+    expect(removeCharacter).toHaveBeenCalledWith({ id: character.id, version: "1.1.0" });
     expect(dependencies.removeMod).not.toHaveBeenCalled();
     act(() => root.unmount());
   });

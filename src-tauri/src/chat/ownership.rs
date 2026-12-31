@@ -44,6 +44,8 @@ impl TurnIdentity {
 pub(crate) struct PromptSnapshot {
     /// The implicit webhook default can carry history without owning memory.
     pub skip_memory: bool,
+    /// An early regeneration must not inject a future conversation summary.
+    pub history_through_message_id: Option<i64>,
     pub idle_check_in: bool,
     pub cue_map: Option<std::collections::HashMap<String, crate::live2d::Live2dCueBinding>>,
     pub system_prompt: String,

@@ -68,8 +68,8 @@ export default function PetTab({ isActive }: { isActive: boolean }) {
             setSaved(true);
             savedTimer.current = setTimeout(() => setSaved(false), 2000);
         } catch (error) {
-            // The command can persist/emit the config before registration fails.
-            // Keep observed state and report that applying the shortcut failed.
+            // Registration conflicts keep the previous shortcut. Retain any
+            // independently observed settings and report the failed change.
             if (mounted.current) setShortcutError(getKokoroErrorMessage(error));
         } finally {
             if (mounted.current) setShortcutBusy(false);

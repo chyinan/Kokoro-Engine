@@ -208,8 +208,9 @@ fn persist_runtime_backend_snapshot(
 use crate::characters::activation::allowlisted_local_tts_presets;
 
 use super::character_instance_core::{
-    build_reconcile_preview, create_request_from_manifest, parse_template_defaults,
-    validate_create_request, validate_duplicate_request, validate_update_request,
+    build_reconcile_preview, create_request_from_manifest, localized_reconciliation_manifest,
+    parse_template_defaults, validate_create_request, validate_duplicate_request,
+    validate_update_request,
 };
 pub use super::character_instance_core::{
     ApplyCharacterTemplateReconciliationRequest, CharacterRecord, CreateCharacterRequest,
@@ -540,7 +541,7 @@ pub(crate) async fn instantiate_character_template_in_pool(
     let entry = find_catalog_entry(catalog, &request.template_id, &request.template_version)?;
     let create_request =
         create_request_from_manifest(&entry.manifest, &request).map_err(KokoroError::Validation)?;
-    insert_character(pool, create_request, true).await
+    insert_character(pool, create_request, Some((catalog, &entry))).await
 }
 
 pub(crate) async fn reconcile_character_template_from_pool(
@@ -596,7 +597,9 @@ pub(crate) async fn apply_character_template_reconciliation_in_pool(
         KokoroError::Validation("character is not linked to a template".to_string())
     })?;
     let entry = find_catalog_entry(catalog, template_id, &request.expected_new_template_version)?;
-    let snapshot = serde_json::to_string(&entry.manifest).map_err(|error| {
+    let localized = localized_reconciliation_manifest(&current, &entry.manifest)
+        .map_err(KokoroError::Validation)?;
+    let snapshot = serde_json::to_string(&localized).map_err(|error| {
         KokoroError::Internal(format!("failed to serialize template snapshot: {error}"))
     })?;
     let runtime = serde_json::to_string(&request.selected.runtime.clone().unwrap_or_default())
@@ -604,7 +607,7 @@ pub(crate) async fn apply_character_template_reconciliation_in_pool(
             KokoroError::Validation(format!("failed to serialize selected runtime: {error}"))
         })?;
 
-    let mut transaction = pool.begin().await?;
+    let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
     let live_version: Option<String> = sqlx::query_scalar(
         "SELECT template_version FROM characters WHERE id = ? AND template_id = ?",
     )
@@ -618,6 +621,17 @@ pub(crate) async fn apply_character_template_reconciliation_in_pool(
             "character template version changed; preview reconciliation again".to_string(),
         ));
     }
+
+    catalog
+        .ensure_packaged_vrm_available(
+            &entry,
+            request
+                .selected
+                .runtime
+                .as_ref()
+                .and_then(|p| p.vrm_model.as_deref()),
+        )
+        .map_err(|error| KokoroError::Validation(error.to_string()))?;
 
     let result = sqlx::query(
         "UPDATE characters SET name = ?, description = ?, avatar_path = ?, persona = ?, \
@@ -680,15 +694,16 @@ pub(crate) async fn create_character_in_pool(
     pool: &SqlitePool,
     request: CreateCharacterRequest,
 ) -> Result<(), KokoroError> {
-    insert_character(pool, request, false).await
+    insert_character(pool, request, None).await
 }
 
 async fn insert_character(
     pool: &SqlitePool,
     request: CreateCharacterRequest,
-    reuse_template: bool,
+    template: Option<(&CharacterCatalog, &CatalogEntry)>,
 ) -> Result<(), KokoroError> {
     validate_create_request(&request).map_err(KokoroError::Validation)?;
+    let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
     let result = sqlx::query(
         "INSERT INTO characters (\
             id, name, persona, user_nickname, source_format, created_at, updated_at, \
@@ -712,22 +727,36 @@ async fn insert_character(
     .bind(&request.example_dialogue)
     .bind(&request.runtime_profile_json)
     .bind(request.user_modified_at)
-    .execute(pool)
+    .execute(&mut *transaction)
     .await?;
     if result.rows_affected() == 0 {
         // Startup and a catalog refresh can provision the same template concurrently.
-        if reuse_template && sqlx::query_scalar::<_, bool>(
+        if template.is_some() && sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS(SELECT 1 FROM characters WHERE id = ? AND source_format = 'template' AND template_id = ? AND template_version = ?)",
         )
         .bind(&request.id)
         .bind(&request.template_id)
         .bind(&request.template_version)
-        .fetch_one(pool)
+        .fetch_one(&mut *transaction)
         .await? {
+            transaction.commit().await?;
             return Ok(());
         }
-        return Err(KokoroError::Validation("Character ID already in use".into()));
+        return Err(KokoroError::Validation(
+            "Character ID already in use".into(),
+        ));
     }
+    if let Some((catalog, entry)) = template {
+        let selected = entry
+            .manifest
+            .runtime
+            .as_ref()
+            .and_then(|p| p.vrm_model.as_deref());
+        catalog
+            .ensure_packaged_vrm_available(entry, selected)
+            .map_err(|error| KokoroError::Validation(error.to_string()))?;
+    }
+    transaction.commit().await?;
     Ok(())
 }
 
@@ -1023,6 +1052,7 @@ pub(crate) async fn duplicate_character_with_resources_in_pool(
 
 pub(crate) async fn restore_character_defaults_in_pool(
     pool: &SqlitePool,
+    catalog: Option<&CharacterCatalog>,
     request: RestoreCharacterDefaultsRequest,
 ) -> Result<(), KokoroError> {
     if request.id.trim().is_empty() {
@@ -1035,6 +1065,24 @@ pub(crate) async fn restore_character_defaults_in_pool(
         .ok_or_else(|| KokoroError::NotFound(format!("character '{}' not found", request.id)))?;
     let defaults = parse_template_defaults(character.template_snapshot_json.as_deref())
         .map_err(KokoroError::Validation)?;
+    let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await?;
+    if let (Some(catalog), Some(template_id), Some(template_version)) = (
+        catalog,
+        character.template_id.as_deref(),
+        character.template_version.as_deref(),
+    ) {
+        if let Some(entry) = catalog.find_exact(template_id, template_version) {
+            let runtime: serde_json::Value =
+                serde_json::from_str(&defaults.runtime_profile_json)
+                    .map_err(|error| KokoroError::Validation(error.to_string()))?;
+            catalog
+                .ensure_packaged_vrm_available(
+                    &entry,
+                    runtime.get("vrm_model").and_then(serde_json::Value::as_str),
+                )
+                .map_err(|error| KokoroError::Validation(error.to_string()))?;
+        }
+    }
     let result = sqlx::query(
         "UPDATE characters SET \
             name = ?, description = ?, avatar_path = ?, persona = ?, greeting = ?, \
@@ -1050,9 +1098,11 @@ pub(crate) async fn restore_character_defaults_in_pool(
     .bind(defaults.runtime_profile_json)
     .bind(request.updated_at)
     .bind(&request.id)
-    .execute(pool)
+    .execute(&mut *transaction)
     .await?;
-    require_affected_character(result.rows_affected(), &request.id)
+    require_affected_character(result.rows_affected(), &request.id)?;
+    transaction.commit().await?;
+    Ok(())
 }
 
 pub(crate) async fn restore_character_defaults_with_resources_in_pool(
@@ -1067,7 +1117,8 @@ pub(crate) async fn restore_character_defaults_with_resources_in_pool(
         .map_err(KokoroError::Validation)?;
     let mut removal =
         stage_owned_avatar_if_replaced(app_data, &current, defaults.avatar_path.as_deref())?;
-    if let Err(error) = restore_character_defaults_in_pool(pool, request).await {
+    let catalog = CharacterCatalog::for_profile(app_data, super::registry::engine_version());
+    if let Err(error) = restore_character_defaults_in_pool(pool, Some(&catalog), request).await {
         return Err(recover_managed_avatar_failure(&mut removal, error, Ok(())));
     }
     removal.finalize()?;

@@ -171,6 +171,67 @@ enum SaveError {
     Database(#[from] sqlx::Error),
     #[error("The conversation changed before the failed save could be retried.")]
     HistoryChanged,
+    #[error("Turn cancelled by user")]
+    Cancelled,
+}
+
+/// The saved branch remains authoritative until its replacement is committed.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct HistoryReplacement {
+    pub expected_revision: i64,
+    pub keep_through_message_id: i64,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct SaveCondition<'a> {
+    expected_revision: Option<i64>,
+    pub replacement: Option<HistoryReplacement>,
+    cancellation: Option<&'a tokio::sync::watch::Receiver<bool>>,
+}
+
+impl<'a> SaveCondition<'a> {
+    pub(crate) fn revision(expected_revision: Option<i64>) -> Self {
+        Self {
+            expected_revision,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn replacement(
+        replacement: HistoryReplacement,
+        cancellation: Option<&'a tokio::sync::watch::Receiver<bool>>,
+    ) -> Self {
+        Self {
+            expected_revision: Some(replacement.expected_revision),
+            replacement: Some(replacement),
+            cancellation,
+        }
+    }
+
+    fn ensure_not_cancelled(self) -> Result<(), SaveError> {
+        if self.cancellation.is_some_and(|signal| *signal.borrow()) {
+            return Err(SaveError::Cancelled);
+        }
+        Ok(())
+    }
+}
+
+/// Summary windows are ordered by message id. Rebuild the affected suffix,
+/// including pending/running compression tasks; independent character memory
+/// and summaries for other conversations are not touched.
+pub(crate) async fn invalidate_conversation_summaries_from(
+    tx: &mut sqlx::SqliteConnection,
+    conversation_id: &str,
+    first_changed_message_id: i64,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "DELETE FROM conversation_summaries WHERE conversation_id = ? AND end_message_id >= ?",
+    )
+    .bind(conversation_id)
+    .bind(first_changed_message_id)
+    .execute(tx)
+    .await?;
+    Ok(())
 }
 
 fn is_transient_lock(error: &sqlx::Error) -> bool {
@@ -195,8 +256,23 @@ pub(crate) async fn save_expected(
     messages: &[MessageWrite],
     expected_revision: Option<i64>,
 ) -> Result<Vec<SavedMessage>, KokoroError> {
+    save_guarded(
+        db,
+        target,
+        messages,
+        SaveCondition::revision(expected_revision),
+    )
+    .await
+}
+
+pub(crate) async fn save_guarded(
+    db: &SqlitePool,
+    target: &ConversationTarget,
+    messages: &[MessageWrite],
+    condition: SaveCondition<'_>,
+) -> Result<Vec<SavedMessage>, KokoroError> {
     for delay in [Some(25), Some(75), None] {
-        match save_once(db, target, messages, expected_revision).await {
+        match save_once(db, target, messages, condition).await {
             Err(SaveError::Database(error)) if delay.is_some() && is_transient_lock(&error) => {
                 tokio::time::sleep(std::time::Duration::from_millis(delay.unwrap_or(0))).await;
             }
@@ -204,6 +280,9 @@ pub(crate) async fn save_expected(
                 return result.map_err(|error| match error {
                     SaveError::Database(error) => KokoroError::chat_persistence(error),
                     SaveError::HistoryChanged => KokoroError::Validation(error.to_string()),
+                    SaveError::Cancelled => {
+                        KokoroError::Chat(super::application::TURN_CANCELLED_BY_USER_MESSAGE.into())
+                    }
                 })
             }
         }
@@ -215,8 +294,10 @@ async fn save_once(
     db: &SqlitePool,
     target: &ConversationTarget,
     messages: &[MessageWrite],
-    expected_revision: Option<i64>,
+    condition: SaveCondition<'_>,
 ) -> Result<Vec<SavedMessage>, SaveError> {
+    condition.ensure_not_cancelled()?;
+    let expected_revision = condition.expected_revision;
     let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
     let now = chrono::Utc::now().to_rfc3339();
     let conversation = &target.conversation_id;
@@ -252,6 +333,29 @@ async fn save_once(
         Ok(_) => {}
     }
 
+    if let Some(replacement) = condition.replacement {
+        // No successful replacement may discard history without writing a
+        // replacement batch in the very same transaction.
+        if target.create || messages.is_empty() {
+            return Err(SaveError::HistoryChanged);
+        }
+        let deleted =
+            sqlx::query("DELETE FROM conversation_messages WHERE conversation_id = ? AND id > ?")
+                .bind(conversation)
+                .bind(replacement.keep_through_message_id)
+                .execute(&mut *tx)
+                .await?
+                .rows_affected();
+        if deleted > 0 {
+            invalidate_conversation_summaries_from(
+                &mut tx,
+                conversation,
+                replacement.keep_through_message_id.saturating_add(1),
+            )
+            .await?;
+        }
+    }
+
     let mut saved = Vec::with_capacity(messages.len());
     for message in messages {
         saved.push(write_message(&mut tx, conversation, message, &now).await?);
@@ -282,6 +386,7 @@ async fn save_once(
             return Err(sqlx::Error::RowNotFound.into());
         }
     }
+    condition.ensure_not_cancelled()?;
     tx.commit().await?;
     Ok(saved)
 }
@@ -404,6 +509,19 @@ pub(crate) async fn save_draft(
     turn_id: &str,
     text: &str,
 ) -> Result<i64, KokoroError> {
+    save_draft_at_revision(db, target, row_id, turn_id, text, None)
+        .await
+        .map(|(id, _)| id)
+}
+
+pub(crate) async fn save_draft_at_revision(
+    db: &SqlitePool,
+    target: &ConversationTarget,
+    row_id: Option<i64>,
+    turn_id: &str,
+    text: &str,
+    expected_revision: Option<i64>,
+) -> Result<(i64, i64), KokoroError> {
     let mut draft = MessageWrite::new(
         "assistant",
         text,
@@ -416,9 +534,14 @@ pub(crate) async fn save_draft(
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(KokoroError::chat_persistence)?;
-    check_owner(&mut tx, target)
+    let revision = check_owner(&mut tx, target)
         .await
         .map_err(KokoroError::chat_persistence)?;
+    if expected_revision.is_some_and(|expected| expected != revision) {
+        return Err(KokoroError::Validation(
+            SaveError::HistoryChanged.to_string(),
+        ));
+    }
     let saved = write_message(
         &mut tx,
         &target.conversation_id,
@@ -427,8 +550,11 @@ pub(crate) async fn save_draft(
     )
     .await
     .map_err(KokoroError::chat_persistence)?;
+    let revision = check_owner(&mut tx, target)
+        .await
+        .map_err(KokoroError::chat_persistence)?;
     tx.commit().await.map_err(KokoroError::chat_persistence)?;
-    Ok(saved.id)
+    Ok((saved.id, revision))
 }
 
 #[derive(Clone)]
@@ -446,6 +572,7 @@ pub(crate) struct PendingChatSave {
     pub target: ConversationTarget,
     pub messages: Vec<MessageWrite>,
     pub expected_revision: i64,
+    pub replace_after_message_id: Option<i64>,
     pub turn_id: String,
     pub user_message_id: Option<i64>,
     pub creation_generation: Option<u64>,
@@ -1225,6 +1352,216 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn regeneration_replaces_history_only_with_a_successful_guarded_save() {
+        let state = state().await;
+        let destination = target("regenerate", true);
+        let saved = save(
+            &state.db,
+            &destination,
+            &[
+                MessageWrite::new("user", "first question", None),
+                MessageWrite::new("assistant", "valuable answer", None),
+                MessageWrite::new("user", "later question", None),
+                MessageWrite::new("assistant", "later answer", None),
+            ],
+        )
+        .await
+        .unwrap();
+        let destination = target("regenerate", false);
+        let cutoff = saved[0].id;
+        let revision = current_revision(&state.db, &destination)
+            .await
+            .unwrap()
+            .unwrap();
+        let (draft, revision) = save_draft_at_revision(
+            &state.db,
+            &destination,
+            None,
+            "replacement",
+            "partial",
+            Some(revision),
+        )
+        .await
+        .unwrap();
+        let replacement = HistoryReplacement {
+            expected_revision: revision,
+            keep_through_message_id: cutoff,
+        };
+        let output = [
+            MessageWrite::new(
+                "assistant",
+                "",
+                Some(r#"{"type":"assistant_tool_calls","turn_id":"replacement"}"#.into()),
+            ),
+            MessageWrite::new(
+                "tool",
+                "result",
+                Some(r#"{"type":"tool_result","turn_id":"replacement"}"#.into()),
+            ),
+            MessageWrite::new(
+                "assistant",
+                "replacement",
+                Some(r#"{"turn_id":"replacement"}"#.into()),
+            ),
+        ];
+        let rows = || async {
+            sqlx::query_as::<_, (i64,String)>(
+            "SELECT id, content FROM conversation_messages WHERE conversation_id='regenerate' ORDER BY id"
+        ).fetch_all(&state.db).await.unwrap()
+        };
+        let original = rows().await;
+        assert_eq!(original.len(), 5);
+        assert_eq!(original.last().unwrap().0, draft);
+        sqlx::query("INSERT INTO conversation_summaries(conversation_id,character_id,version,start_message_id,end_message_id,summary,status,created_at,updated_at)
+          VALUES('regenerate','default',1,?,?, 'old suffix','ready',1,1)")
+          .bind(saved[1].id).bind(saved[3].id).execute(&state.db).await.unwrap();
+        let manager = crate::ai::memory::MemoryManager::new(state.db.clone());
+        assert!(manager
+            .get_latest_conversation_summary("regenerate")
+            .await
+            .unwrap()
+            .is_some());
+        assert!(manager
+            .get_latest_conversation_summary_through("regenerate", Some(cutoff))
+            .await
+            .unwrap()
+            .is_none());
+
+        let (_sender, cancelled) = tokio::sync::watch::channel(true);
+        assert!(matches!(
+            save_guarded(
+                &state.db,
+                &destination,
+                &output,
+                SaveCondition::replacement(replacement, Some(&cancelled))
+            )
+            .await,
+            Err(KokoroError::Chat(_))
+        ));
+        assert_eq!(rows().await, original);
+
+        // Force a failure after the DELETE to prove SQLite rolls back both
+        // old messages and their derived summary, not just the new write.
+        sqlx::raw_sql(
+            "CREATE TRIGGER reject_regeneration BEFORE INSERT ON conversation_messages
+            WHEN NEW.content = 'replacement' BEGIN SELECT RAISE(ABORT, 'fixture'); END",
+        )
+        .execute(&state.db)
+        .await
+        .unwrap();
+        assert!(matches!(
+            save_guarded(
+                &state.db,
+                &destination,
+                &output,
+                SaveCondition::replacement(replacement, None)
+            )
+            .await,
+            Err(KokoroError::ChatPersistence(_))
+        ));
+        assert_eq!(rows().await, original);
+        assert!(manager
+            .get_latest_conversation_summary("regenerate")
+            .await
+            .unwrap()
+            .is_some());
+        sqlx::query("DROP TRIGGER reject_regeneration")
+            .execute(&state.db)
+            .await
+            .unwrap();
+
+        let committed = save_guarded(
+            &state.db,
+            &destination,
+            &output,
+            SaveCondition::replacement(replacement, None),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            rows().await,
+            vec![
+                original[0].clone(),
+                (committed[0].id, String::new()),
+                (committed[1].id, "result".into()),
+                (committed[2].id, "replacement".into())
+            ]
+        );
+        assert!(manager
+            .get_latest_conversation_summary("regenerate")
+            .await
+            .unwrap()
+            .is_none());
+        assert!(matches!(
+            save_guarded(
+                &state.db,
+                &destination,
+                &output,
+                SaveCondition::replacement(replacement, None)
+            )
+            .await,
+            Err(KokoroError::Validation(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn unrelated_history_change_cannot_be_absorbed_into_regeneration_draft_revision() {
+        let state = state().await;
+        let destination = target("regenerate", true);
+        let saved = save(
+            &state.db,
+            &destination,
+            &[
+                MessageWrite::new("user", "question", None),
+                MessageWrite::new("assistant", "old reply", None),
+            ],
+        )
+        .await
+        .unwrap();
+        let destination = target("regenerate", false);
+        let revision = current_revision(&state.db, &destination)
+            .await
+            .unwrap()
+            .unwrap();
+        sqlx::query("UPDATE conversation_messages SET content = 'edited' WHERE id=?")
+            .bind(saved[1].id)
+            .execute(&state.db)
+            .await
+            .unwrap();
+        assert!(matches!(
+            save_draft_at_revision(
+                &state.db,
+                &destination,
+                None,
+                "attempt",
+                "partial",
+                Some(revision)
+            )
+            .await,
+            Err(KokoroError::Validation(_))
+        ));
+        assert!(matches!(
+            save_guarded(
+                &state.db,
+                &destination,
+                &[MessageWrite::new("assistant", "new", None)],
+                SaveCondition::replacement(
+                    HistoryReplacement {
+                        expected_revision: revision,
+                        keep_through_message_id: saved[0].id
+                    },
+                    None
+                )
+            )
+            .await,
+            Err(KokoroError::Validation(_))
+        ));
+        let rows: Vec<String> = sqlx::query_scalar("SELECT content FROM conversation_messages WHERE conversation_id='regenerate' ORDER BY id")
+            .fetch_all(&state.db).await.unwrap();
+        assert_eq!(rows, ["question", "edited"]);
+    }
+
+    #[tokio::test]
     async fn save_id_collisions_are_scoped_to_conversation_and_role() {
         let state = state().await;
         let local = target("write-scope", true);
@@ -1257,7 +1594,7 @@ mod tests {
             write("user", "different input", None),
             write("tool", "result", Some(r#"{"changed":true}"#.into())),
         ] {
-            let result = save_once(&state.db, &local, &[collision], None).await;
+            let result = save_once(&state.db, &local, &[collision], SaveCondition::default()).await;
             assert!(
                 matches!(result, Err(SaveError::Database(sqlx::Error::Protocol(error)))
                 if error == "Chat save identity was reused with different content")

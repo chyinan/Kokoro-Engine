@@ -85,7 +85,6 @@ import {
   selectCharacterForEditing,
   type CharacterRuntimeOverrides,
 } from "./features/characters/character-runtime-overrides";
-import { providerToSetup } from "./features/onboarding/provider-setup";
 import {
   createModActionDispatcher,
   getModActionFromEvent,
@@ -716,6 +715,10 @@ function App({ revealApp }: { revealApp?: () => void }) {
     },
     applyLanguage: applyOnboardingLanguage,
   });
+  const openSettings = () => {
+    if (onboarding.open) onboarding.overlay.onDismiss();
+    setSettingsOpen(true);
+  };
   useEffect(() => {
     if (!runtimeReady || !revealApp) return;
     // Onboarding is usable before a model loads. Missing models and custom
@@ -784,11 +787,7 @@ function App({ revealApp }: { revealApp?: () => void }) {
       void read().then(value => { if (active) apply(value); })
         .catch(() => console.warn("[App] Could not load", domain));
     }
-    load("llm", getLlmConfig, llm => {
-      setLlmConfig(llm);
-      const provider = llm.providers.find(item => item.id === llm.active_provider) ?? llm.providers[0];
-      if (provider) onboarding.setProviderSetup(providerToSetup(provider));
-    });
+    load("llm", getLlmConfig, setLlmConfig);
     load("tts", getTtsConfig, setTtsConfig);
     load("stt", getSttConfig, setSttConfig);
     load("vision", getVisionConfig, setVisionConfig);
@@ -1568,7 +1567,7 @@ function App({ revealApp }: { revealApp?: () => void }) {
       selectCharacterForEditing(characters, characterId);
       setCharacterToEditId(characterId);
       setActiveSettingsTab("persona");
-      setSettingsOpen(true);
+      openSettings();
     },
     duplicateCharacter: async (characterId) => {
       const source = characters.find((candidate) => candidate.id === characterId);
@@ -1653,10 +1652,15 @@ function App({ revealApp }: { revealApp?: () => void }) {
     });
   };
 
-  const activeBackgroundUrl = bgSlideshow.config.mode === "generated" && generatedImage
-    ? generatedImage
-    : characterBackground ?? bgSlideshow.currentUrl;
-  const renderedBackgroundUrl = mapBackgroundAssetUrl(activeBackgroundUrl, convertFileSrc);
+  const generatedBackground = bgSlideshow.config.mode === "generated" ? generatedImage : null;
+  const activeBackgroundUrl = bgSlideshow.config.enabled
+    ? generatedBackground ?? characterBackground ?? bgSlideshow.currentUrl
+    : null;
+  const packageBackground = generatedBackground === null && characterBackground !== null
+    && readStringSetting(APP_SETTING_KEYS.characterBackgroundSource, "") === "package";
+  const renderedBackgroundUrl = mapBackgroundAssetUrl(
+    activeBackgroundUrl, convertFileSrc, packageBackground ? "package" : undefined,
+  );
 
   if (!runtimeReady) {
     // A fallback character may need confirmation before startup completes.
@@ -1727,7 +1731,7 @@ function App({ revealApp }: { revealApp?: () => void }) {
         whileHover="hover"
         whileTap={{ scale: 0.97 }}
         transition={{ type: "spring", stiffness: 360, damping: 26 }}
-        onClick={() => setSettingsOpen(true)}
+        onClick={openSettings}
         data-onboarding-id="settings-button"
         className="fixed top-[52px] right-[35px] z-50 p-3 rounded-full bg-[var(--color-bg-surface)] backdrop-blur-[var(--glass-blur)] border border-[var(--color-border)] text-[var(--color-text-secondary)] shadow-lg transition-[color,border-color,box-shadow] duration-200 ease-out hover:border-[var(--color-border-accent)] hover:text-[var(--color-accent)] hover:shadow-[0_0_18px_rgba(0,240,255,0.18)]"
         aria-label="Open settings"
@@ -1850,25 +1854,25 @@ function App({ revealApp }: { revealApp?: () => void }) {
           {t("onboarding.workflow.resume", { defaultValue: "Resume setup" })}
         </button>
       )}
-      {onboarding.open && (
+      {onboarding.open && !settingsOpen && (
         <Suspense fallback={null}>
           <OnboardingOverlay
             {...onboarding.overlay}
             onSettingsTour={registry.isModComponent("SettingsPanel") ? undefined : () => {
-              onboarding.overlay.onDismiss();
               setActiveSettingsTab("persona");
               setTourFromWelcome(true);
-              setSettingsOpen(true);
+              openSettings();
             }}
             onInstallMemoryModel={memoryModelDialog.installOptional}
-            characters={characters.map<OnboardingCharacter>((character) => ({
-              id: character.id,
-              name: character.name,
-              description: character.description?.trim() || character.persona,
-              avatarPath: character.avatar_path
-                ? mapCharacterAvatarUrl(character.avatar_path, convertFileSrc)
-                : characterAvatarPath(character),
-            }))}
+            characters={characters.map<OnboardingCharacter>((character) => {
+              const path = characterAvatarPath(character);
+              return {
+                id: character.id,
+                name: character.name,
+                description: character.description?.trim() || character.persona,
+                avatarPath: path ? mapCharacterAvatarUrl(path, convertFileSrc) : null,
+              };
+            })}
           />
         </Suspense>
       )}

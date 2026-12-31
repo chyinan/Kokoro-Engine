@@ -3,6 +3,7 @@
 import { useState, useEffect, useCallback, useRef, useMemo } from "react";
 import { db } from "../../lib/db";
 import { isBackgroundImage } from "../../lib/background-images";
+import { DEFAULT_BACKGROUND_URL } from "../widgets/background-asset-url";
 
 export type RotationMode = "sequential" | "random";
 export type BackgroundMode = "slideshow" | "generated" | "static";
@@ -25,7 +26,6 @@ export const DEFAULT_BACKGROUND_CONFIG: BackgroundConfig = {
     mode: "static",
 };
 
-const DEFAULT_BACKGROUND_URL = "/backgrounds/default-cozy-room.png";
 type StoredBackgroundImage = { id: number; url: string };
 
 export function normalizeBackgroundConfigForImageCount(config: BackgroundConfig, imageCount: number | null): BackgroundConfig {

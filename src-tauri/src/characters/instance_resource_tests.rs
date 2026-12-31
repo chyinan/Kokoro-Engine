@@ -43,3 +43,26 @@ fn rejects_traversal_and_unknown_hosts() {
         None
     );
 }
+
+#[test]
+fn template_avatar_route_preserves_identity_without_shadowing_instance_avatars() {
+    use super::instance_resource::parse_template_avatar_request;
+    assert_eq!(
+        parse_template_avatar_request(Some("template-avatar"), "/spring/1.0.0"),
+        Some(("spring", "1.0.0"))
+    );
+    for host in ["localhost", "character-instance-resource.localhost"] {
+        assert_eq!(
+            parse_template_avatar_request(Some(host), "/template-avatar/winter/1.0.0+build"),
+            Some(("winter", "1.0.0+build"))
+        );
+    }
+    assert!(parse_template_avatar_request(Some("template-avatar"), "/avatar.png").is_none());
+    assert!(
+        parse_template_avatar_request(Some("localhost"), "/template-avatar/avatar.png").is_none()
+    );
+    assert_eq!(
+        parse_instance_avatar_request(Some("template-avatar"), "/avatar.png"),
+        Some(("template-avatar".to_string(), "avatar.png".to_string()))
+    );
+}

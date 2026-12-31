@@ -267,6 +267,10 @@ pub fn install_mod_archive(
         remove_staging_directory(&staging_dir);
         return Err(error);
     }
+    if let Err(error) = crate::mods::manager::read_mod_presentation(&staging_dir, &manifest) {
+        remove_staging_directory(&staging_dir);
+        return Err(KokoroError::Validation(format!("MOD presentation validation failed: {error}")));
+    }
     let target = mods_dir.join(&manifest.id);
     if let Err(error) = reject_case_folded_sibling(&target, "MOD id") {
         remove_staging_directory(&staging_dir);
@@ -605,7 +609,7 @@ pub async fn get_mod_layout(
 ) -> Result<Response<Option<JsonPayload>>, KokoroError> {
     let manager = mod_manager.lock().await;
     Ok(Response(
-        manager.get_active_layout().cloned().map(JsonPayload),
+        manager.get_active_layout().map(JsonPayload),
     ))
 }
 

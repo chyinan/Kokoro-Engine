@@ -2,7 +2,7 @@
 // This module has no React, DOM, localStorage, or display-component dependency.
 import * as bridge from "../kokoro-bridge";
 import type { ChatRequest, ChatTurnSnapshot, ChatViewSnapshot, ChatViewVersion, StreamChatResponse } from "../kokoro-bridge";
-import { canTruncateRefreshedHistory, getContinueFromCutoffIndex, getContinueFromRowBoundary, getExpectedTailMessageId } from "./history-commands";
+import { canTruncateRefreshedHistory, getContinueFromCutoffIndex, getContinueFromRowBoundary, getExpectedTailMessageId, regenerationPrompt, requireRegenerationAttachments } from "./history-commands";
 import { findFailurePromptIndex, isActiveTurn, projectSavedMessages, turnMatchesView } from "./projection";
 
 export interface ChatTransport {
@@ -346,6 +346,7 @@ export class ChatApplication {
       const prompt = saved[findFailurePromptIndex(cached, saved, diagnosticIndex)];
       const tail = getExpectedTailMessageId(saved);
       if (!prompt || tail === null || cached.conversation_history_revision === null) return;
+      requireRegenerationAttachments(cached, prompt);
       return this.send({
         ...options, message: prompt.text, images: prompt.images, regenerate: true,
         character_id: characterId, conversation_id: target.conversationId, conversation_generation: target.generation,
@@ -368,8 +369,9 @@ export class ChatApplication {
       const tail = getExpectedTailMessageId(saved);
       if (!selected) throw changedHistory();
       if (selected.role !== "kokoro" || selected.failureScope || tail === null || revision === null) return;
-      const prompt = saved.slice(0, index).reverse().find(message => message.role === "user");
+      const prompt = regenerationPrompt(view, saved, index);
       if (!prompt) return;
+      requireRegenerationAttachments(view, prompt);
       return this.send({
         ...options, message: prompt.text, images: prompt.images, regenerate: true,
         character_id: characterId, conversation_id: target.conversationId, conversation_generation: target.generation,

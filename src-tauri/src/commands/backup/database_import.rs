@@ -90,6 +90,7 @@ pub(super) async fn restore_database(
     // the FTS triggers is transactional in SQLite, so any error restores both data
     // and trigger state before the connection is released.
     let mut transaction = conn.begin().await?;
+    recover_imported_work(&mut transaction).await?;
     prepare_character_routes(&mut transaction, options, &mut prepared_characters, result).await?;
     let overwrite = options.conflict_strategy == ConflictStrategy::Overwrite;
     match options.conflict_strategy {
@@ -123,6 +124,20 @@ pub(super) async fn restore_database(
     }
     transaction.commit().await?;
     Ok(conn)
+}
+
+// A database snapshot may have been made while its source process was
+// summarizing or dreaming. Those workers do not migrate with the database.
+// Normalize only the source rows, before Overwrite or Skip copies them.
+async fn recover_imported_work(connection: &mut SqliteConnection) -> Result<(), KokoroError> {
+    use crate::ai::memory::MemoryManager;
+    if import_table_exists(connection, "conversation_summaries").await? {
+        MemoryManager::recover_imported_summary_tasks(connection).await?;
+    }
+    if import_table_exists(connection, "memory_dream_jobs").await? {
+        MemoryManager::recover_imported_dream_jobs(connection).await?;
+    }
+    Ok(())
 }
 
 async fn normalize_memory_schema(conn: &mut SqliteConnection) -> Result<(), KokoroError> {
@@ -488,4 +503,59 @@ async fn merge_history(
         .execute(&mut **transaction)
         .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn imported_unfinished_work_is_recovered_without_touching_local_work() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+        let mut conn = pool.acquire().await.unwrap();
+        sqlx::query("ATTACH DATABASE ':memory:' AS import_db")
+            .execute(&mut *conn).await.unwrap();
+        sqlx::query("CREATE TABLE import_db.conversation_summaries AS SELECT * FROM main.conversation_summaries")
+            .execute(&mut *conn).await.unwrap();
+        sqlx::query("CREATE TABLE import_db.memory_dream_jobs AS SELECT * FROM main.memory_dream_jobs")
+            .execute(&mut *conn).await.unwrap();
+        sqlx::query("INSERT INTO conversations (id, character_id, created_at, updated_at) VALUES ('local','alice','now','now')")
+            .execute(&mut *conn).await.unwrap();
+        sqlx::query("INSERT INTO main.conversation_summaries (conversation_id,character_id,version,start_message_id,end_message_id,status,created_at,updated_at)
+                     VALUES ('local','alice',1,1,12,'running',1,1)")
+            .execute(&mut *conn).await.unwrap();
+        sqlx::query("INSERT INTO main.memory_dream_jobs (character_id,phase,status,trigger,started_at)
+                     VALUES ('alice','full','running','manual',1)")
+            .execute(&mut *conn).await.unwrap();
+        sqlx::query("INSERT INTO import_db.conversation_summaries (id,conversation_id,character_id,version,start_message_id,end_message_id,status,failure_count,created_at,updated_at)
+                     VALUES (1,'a','bob',1,1,12,'running',0,1,1),
+                            (2,'b','bob',1,1,12,'pending',2,1,1),
+                            (3,'c','bob',1,1,12,'ready',0,1,1)")
+            .execute(&mut *conn).await.unwrap();
+        sqlx::query("INSERT INTO import_db.memory_dream_jobs (id,character_id,phase,status,trigger,started_at)
+                     VALUES (1,'bob','full','running','manual',1),
+                            (2,'bob','full','ready','manual',1)")
+            .execute(&mut *conn).await.unwrap();
+
+        recover_imported_work(&mut conn).await.unwrap();
+        recover_imported_work(&mut conn).await.unwrap();
+        let summaries = sqlx::query_as::<_, (String, i64)>(
+            "SELECT status, failure_count FROM import_db.conversation_summaries ORDER BY id",
+        ).fetch_all(&mut *conn).await.unwrap();
+        assert_eq!(summaries, vec![("failed".to_string(),1),("circuit_open".to_string(),3),("ready".to_string(),0)]);
+        let jobs = sqlx::query_scalar::<_, String>("SELECT status FROM import_db.memory_dream_jobs ORDER BY id")
+            .fetch_all(&mut *conn).await.unwrap();
+        assert_eq!(jobs, vec!["interrupted", "ready"]);
+        let local_summary = sqlx::query_scalar::<_, String>("SELECT status FROM main.conversation_summaries")
+            .fetch_one(&mut *conn).await.unwrap();
+        let local_job = sqlx::query_scalar::<_, String>("SELECT status FROM main.memory_dream_jobs")
+            .fetch_one(&mut *conn).await.unwrap();
+        assert_eq!(local_summary, "running");
+        assert_eq!(local_job, "running");
+    }
 }

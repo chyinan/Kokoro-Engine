@@ -11,6 +11,7 @@ mod semantic_assets;
 
 /// ONNX Runtime version compatible with ort-sys 2.0.0-rc.11 (requires >= 1.23.x).
 /// fastembed 5.13.0 pulls ort 2.0.0-rc.11 which rejects anything below 1.23.x.
+/// When updating, refresh the bundled Linux upstream notices from its matching release.
 const ORT_VERSION: &str = "1.23.0";
 // Microsoft.ML.OnnxRuntime 1.23.0 on NuGet; update these when changing ORT_VERSION.
 const ORT_NUGET_BYTES: u64 = 122_633_649;
@@ -102,8 +103,8 @@ fn main() {
 
     println!("cargo:warning=ONNX Runtime available at {}", dest.display());
 
-    // Windows NSIS bundles only configured resources; include the runtime DLL
-    // before Tauri codegen resolves the platform-specific bundle resources.
+    // Platform installers bundle only configured resources; prepare the
+    // runtime library before Tauri codegen resolves bundle resources.
     tauri_build::build();
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
         // Tauri embeds the application manifest in the desktop binary. The

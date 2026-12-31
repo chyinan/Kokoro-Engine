@@ -38,8 +38,10 @@ it("pauses, completes, and switches to the break without auto-starting", () => {
   }
 });
 
-const events = vi.hoisted(() => ({ layout: (_value: unknown) => {} }));
+const events = vi.hoisted(() => ({ layout: (_value: unknown) => {}, readLayout: vi.fn(async (): Promise<unknown> => null) }));
 vi.mock("@/lib/kokoro-bridge", () => ({
+  getModLayout: events.readLayout,
+  disableMod: vi.fn(async () => undefined),
   onModLayoutOverride: async (listener: typeof events.layout) => {
     events.layout = listener;
     return () => {};
