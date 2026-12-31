@@ -250,17 +250,20 @@ pub async fn create_chat_stream(
         .map_err(format_openai_error)?;
 
     Ok(Box::pin(driven_stream(|mut tx| async move {
+        let mut finish_reason = None;
         while let Some(result) = stream.next().await {
             match result {
                 Ok(chunk) => {
-                    for content in chunk
-                        .choices
-                        .into_iter()
-                        .filter_map(|choice| choice.delta.content)
-                    {
-                        if tx.send(Ok(content)).await.is_err() {
-                            return;
+                    for choice in chunk.choices {
+                        finish_reason = choice.finish_reason.or(finish_reason);
+                        if let Some(content) = choice.delta.content {
+                            if tx.send(Ok(content)).await.is_err() {
+                                return;
+                            }
                         }
+                    }
+                    if finish_reason.is_some() {
+                        return;
                     }
                 }
                 Err(error) => {
@@ -269,6 +272,10 @@ pub async fn create_chat_stream(
                 }
             }
         }
+
+        // async-openai consumes [DONE] and exposes only parsed chunks. The
+        // finish_reason is the only observable completion signal for this path.
+        let _ = tx.send(Err(INCOMPLETE_OPENAI_STREAM.into())).await;
     })))
 }
 
@@ -288,28 +295,26 @@ pub async fn create_chat_stream_with_tools(
 
     Ok(Box::pin(driven_stream(|mut tx| async move {
         let mut pending_tool_calls: HashMap<u32, PartialToolCall> = HashMap::new();
+        let mut finish_reason = None;
 
         while let Some(result) = stream.next().await {
             match result {
                 Ok(chunk) => {
                     for choice in chunk.choices {
-                        if let Some(content) = choice.delta.content.clone() {
+                        if let Some(content) = choice.delta.content {
                             if tx.send(Ok(LlmStreamEvent::Text(content))).await.is_err() {
                                 return;
                             }
                         }
 
-                        if let Some(tool_calls) = choice.delta.tool_calls.clone() {
+                        if let Some(tool_calls) = choice.delta.tool_calls {
                             apply_tool_call_chunks(&mut pending_tool_calls, tool_calls);
                         }
 
-                        if matches!(choice.finish_reason, Some(FinishReason::ToolCalls))
-                            && emit_pending_tool_calls(&mut tx, &mut pending_tool_calls)
-                                .await
-                                .is_err()
-                        {
-                            return;
-                        }
+                        finish_reason = choice.finish_reason.or(finish_reason);
+                    }
+                    if finish_reason.is_some() {
+                        break;
                     }
                 }
                 Err(error) => {
@@ -319,7 +324,11 @@ pub async fn create_chat_stream_with_tools(
             }
         }
 
-        let _ = emit_pending_tool_calls(&mut tx, &mut pending_tool_calls).await;
+        if finish_reason.is_none() {
+            let _ = tx.send(Err(INCOMPLETE_OPENAI_STREAM.into())).await;
+            return;
+        }
+        emit_completed_tool_calls(&mut tx, pending_tool_calls, finish_reason).await;
     })))
 }
 
@@ -475,51 +484,87 @@ fn apply_tool_call_chunks(
     }
 }
 
-async fn emit_pending_tool_calls(
-    tx: &mut mpsc::Sender<Result<LlmStreamEvent, String>>,
-    pending_tool_calls: &mut HashMap<u32, PartialToolCall>,
-) -> Result<(), ()> {
-    let mut indices = pending_tool_calls.keys().copied().collect::<Vec<_>>();
-    indices.sort_unstable();
+const INCOMPLETE_OPENAI_STREAM: &str =
+    "OpenAI-compatible stream ended before a completion marker (finish_reason or [DONE])";
 
-    for index in indices {
-        if let Some(call) = pending_tool_calls.remove(&index) {
-            if call.name.trim().is_empty() {
-                continue;
-            }
-            let parsed_args = parse_tool_call_arguments(&call.arguments);
-            tx.send(Ok(LlmStreamEvent::ToolCall(LlmToolCall {
-                id: call.id,
-                name: call.name,
-                args: parsed_args,
-            })))
-            .await
-            .map_err(|_| ())?;
-        }
+async fn emit_completed_tool_calls(
+    tx: &mut mpsc::Sender<Result<LlmStreamEvent, String>>,
+    pending_tool_calls: HashMap<u32, PartialToolCall>,
+    finish_reason: Option<FinishReason>,
+) {
+    if !pending_tool_calls.is_empty()
+        && matches!(
+            finish_reason,
+            Some(FinishReason::Length | FinishReason::ContentFilter)
+        )
+    {
+        let _ = tx
+            .send(Err(
+                "OpenAI-compatible response ended before tool calls completed".into(),
+            ))
+            .await;
+        return;
     }
 
-    Ok(())
+    // Validate the whole batch before exposing any tool call. An empty or
+    // unfinished argument string cannot be distinguished from missing deltas
+    // by converting it to an empty argument map.
+    let mut indexed = pending_tool_calls.into_iter().collect::<Vec<_>>();
+    indexed.sort_unstable_by_key(|(index, _)| *index);
+    let mut calls = Vec::with_capacity(indexed.len());
+    for (_, call) in indexed {
+        if call.name.trim().is_empty() {
+            let _ = tx
+                .send(Err("OpenAI-compatible tool call has no name".into()))
+                .await;
+            return;
+        }
+        let arguments = match serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(
+            &call.arguments,
+        ) {
+            Ok(arguments) => arguments,
+            Err(error) => {
+                let _ = tx
+                    .send(Err(format!(
+                        "Invalid OpenAI-compatible tool call arguments for '{}': {error}",
+                        call.name
+                    )))
+                    .await;
+                return;
+            }
+        };
+        calls.push(LlmToolCall {
+            id: call.id,
+            name: call.name,
+            args: render_tool_arguments(arguments),
+        });
+    }
+
+    for call in calls {
+        if tx.send(Ok(LlmStreamEvent::ToolCall(call))).await.is_err() {
+            return;
+        }
+    }
+}
+
+fn render_tool_arguments(
+    map: serde_json::Map<String, serde_json::Value>,
+) -> HashMap<String, String> {
+    map.into_iter()
+        .map(|(key, value)| {
+            let rendered = match value {
+                serde_json::Value::String(value) => value,
+                other => other.to_string(),
+            };
+            (key, rendered)
+        })
+        .collect()
 }
 
 pub(crate) fn parse_tool_call_arguments(raw: &str) -> HashMap<String, String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return HashMap::new();
-    }
-
-    match serde_json::from_str::<serde_json::Value>(trimmed) {
-        Ok(serde_json::Value::Object(map)) => map
-            .into_iter()
-            .map(|(key, value)| {
-                let rendered = match value {
-                    serde_json::Value::String(value) => value,
-                    other => other.to_string(),
-                };
-                (key, rendered)
-            })
-            .collect(),
-        _ => HashMap::new(),
-    }
+    serde_json::from_str(raw.trim())
+        .map(render_tool_arguments)
+        .unwrap_or_default()
 }
 
 fn format_openai_error(error: OpenAIError) -> String {
@@ -605,6 +650,8 @@ impl OpenAIProvider {
         let mut stream = response.bytes_stream().eventsource();
         Ok(Box::pin(driven_stream(|mut tx| async move {
             let mut pending_tool_calls: HashMap<u32, PartialToolCall> = HashMap::new();
+            let mut finish_reason = None;
+            let mut done = false;
 
             while let Some(event_result) = stream.next().await {
                 let event = match event_result {
@@ -621,6 +668,7 @@ impl OpenAIProvider {
                 };
 
                 if event.data == "[DONE]" {
+                    done = true;
                     break;
                 }
                 let parsed = match serde_json::from_str::<OpenAICompatStreamChunk>(&event.data) {
@@ -655,17 +703,20 @@ impl OpenAIProvider {
                         apply_tool_call_chunks(&mut pending_tool_calls, tool_calls);
                     }
 
-                    if matches!(choice.finish_reason, Some(FinishReason::ToolCalls))
-                        && emit_pending_tool_calls(&mut tx, &mut pending_tool_calls)
-                            .await
-                            .is_err()
-                    {
-                        return;
-                    }
+                    finish_reason = choice.finish_reason.or(finish_reason);
+                }
+                if finish_reason.is_some() {
+                    // The requested single choice is complete. Any optional
+                    // usage-only chunk and [DONE] that follow are not needed.
+                    break;
                 }
             }
 
-            let _ = emit_pending_tool_calls(&mut tx, &mut pending_tool_calls).await;
+            if !done && finish_reason.is_none() {
+                let _ = tx.send(Err(INCOMPLETE_OPENAI_STREAM.into())).await;
+                return;
+            }
+            emit_completed_tool_calls(&mut tx, pending_tool_calls, finish_reason).await;
         })))
     }
 }
@@ -864,6 +915,149 @@ mod tests {
             );
             let output = provider.chat(vec![user_text_message("hello")], None).await;
             assert_eq!(output.unwrap(), "OK");
+        }
+    }
+
+    fn sse_chunk(delta: serde_json::Value, finish_reason: Option<&str>) -> String {
+        format!(
+            "data: {}\n\n",
+            json!({
+                "id": "chatcmpl-1", "object": "chat.completion.chunk", "created": 1,
+                "model": "test",
+                "choices": [{"index": 0, "delta": delta, "finish_reason": finish_reason}]
+            })
+        )
+    }
+
+    #[tokio::test]
+    async fn streamed_text_requires_completion_not_transport_eof() {
+        // Test the raw compatible provider and the SDK used by Ollama/llama.cpp.
+        // [DONE] is visible in the raw stream only; local SDK providers expose
+        // their standard finish_reason in the parsed chunks.
+        for (sdk, terminal, expected_ok) in [
+            (false, "", false),
+            (false, "data: [DONE]\n\n", true),
+            (true, "", false),
+            (true, "finish", true),
+            (false, "finish", true),
+            (false, "length", true),
+            (true, "length", true),
+        ] {
+            let server = MockServer::start().await;
+            let mut body = sse_chunk(json!({"content": "hello"}), None);
+            match terminal {
+                "finish" => body.push_str(&sse_chunk(json!({}), Some("stop"))),
+                "length" => body.push_str(&sse_chunk(json!({}), Some("length"))),
+                other => body.push_str(other),
+            }
+            Mock::given(method("POST"))
+                .and(path("/v1/chat/completions"))
+                .respond_with(ResponseTemplate::new(200).set_body_raw(body, "text/event-stream"))
+                .mount(&server)
+                .await;
+            let base = Some(format!("{}/v1", server.uri()));
+            let messages = vec![user_text_message("hello")];
+            let stream = if sdk {
+                let client = super::build_openai_client("test-key".into(), base);
+                super::create_chat_stream(&client, "test", messages, None)
+                    .await
+                    .unwrap()
+            } else {
+                OpenAIProvider::new("test-key".into(), base, Some("test".into()))
+                    .chat_stream(messages, None)
+                    .await
+                    .unwrap()
+            };
+            let events = stream.collect::<Vec<_>>().await;
+            assert_eq!(events.first(), Some(&Ok("hello".into())));
+            if expected_ok {
+                assert_eq!(events.len(), 1, "sdk={sdk} terminal={terminal:?}");
+            } else {
+                assert!(
+                    matches!(events.get(1), Some(Err(message)) if message.contains("ended before")),
+                    "sdk={sdk}, terminal={terminal:?}, events={events:?}"
+                );
+                assert_eq!(events.len(), 2);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn tool_calls_are_only_emitted_after_complete_valid_response() {
+        use super::{LlmStreamEvent, LlmToolDefinition};
+
+        for (sdk, terminal, valid_arguments, expected_ok) in [
+            (false, "", true, false),
+            (true, "", true, false),
+            (false, "", false, false),
+            (false, "finish", true, true),
+            (true, "finish", true, true),
+            (false, "done", true, true),
+            (false, "finish", false, false),
+            (true, "finish", false, false),
+            (false, "done", false, false),
+            (false, "length", true, false),
+            (true, "length", true, false),
+        ] {
+            let server = MockServer::start().await;
+            let mut body = sse_chunk(
+                json!({
+                    "tool_calls": [{"index": 0, "id": "call-1", "type": "function",
+                        "function": {"name": "wave", "arguments": "{"}}]
+                }),
+                None,
+            );
+            if valid_arguments {
+                body.push_str(&sse_chunk(
+                    json!({
+                        "tool_calls": [{"index": 0, "function": {"arguments": "}"}}]
+                    }),
+                    None,
+                ));
+            }
+            match terminal {
+                "finish" => body.push_str(&sse_chunk(json!({}), Some("tool_calls"))),
+                "length" => body.push_str(&sse_chunk(json!({}), Some("length"))),
+                "done" => body.push_str("data: [DONE]\n\n"),
+                _ => {}
+            }
+
+            Mock::given(method("POST"))
+                .and(path("/v1/chat/completions"))
+                .respond_with(ResponseTemplate::new(200).set_body_raw(body, "text/event-stream"))
+                .mount(&server)
+                .await;
+            let base = Some(format!("{}/v1", server.uri()));
+            let messages = vec![user_text_message("hello")];
+            let tools = vec![LlmToolDefinition {
+                name: "wave".into(),
+                description: "Wave hello".into(),
+                parameters: Vec::new(),
+            }];
+            let stream = if sdk {
+                let client = super::build_openai_client("test-key".into(), base);
+                super::create_chat_stream_with_tools(&client, "test", messages, None, tools)
+                    .await
+                    .unwrap()
+            } else {
+                OpenAIProvider::new("test-key".into(), base, Some("test".into()))
+                    .chat_stream_with_tools(messages, None, tools)
+                    .await
+                    .unwrap()
+            };
+            let events = stream.collect::<Vec<_>>().await;
+            if expected_ok {
+                assert!(
+                    matches!(events.as_slice(), [Ok(LlmStreamEvent::ToolCall(call))] if
+                    call.name == "wave" && call.id == "call-1" && call.args.is_empty()),
+                    "sdk={sdk}, terminal={terminal:?}, events={events:?}"
+                );
+            } else {
+                assert!(
+                    matches!(events.as_slice(), [Err(_)]),
+                    "sdk={sdk}, terminal={terminal:?}, valid={valid_arguments}, events={events:?}"
+                );
+            }
         }
     }
 
