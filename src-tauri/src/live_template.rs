@@ -999,3 +999,6 @@ mod tests;
 
 #[path = "live_wire.rs"]
 pub mod wire;
+
+#[path = "live_pcm_bridge.rs"]
+pub mod pcm_bridge;
