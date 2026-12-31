@@ -185,11 +185,21 @@ pub trait TtsProvider: Send + Sync {
     /// Unique identifier for this provider (e.g., "openai", "azure", "browser")
     fn id(&self) -> String;
 
+    /// May the router pick this backend without an explicit application/role binding?
+    fn requires_explicit_binding(&self) -> bool {
+        false
+    }
+
     /// Declare what this provider can do
     fn capabilities(&self) -> ProviderCapabilities;
 
     /// List available voices for this provider
     fn voices(&self) -> Vec<VoiceProfile>;
+
+    /// Skip both cache lookup and insertion for inputs without a stable revision.
+    fn cacheable(&self) -> bool {
+        true
+    }
 
     /// Optional stable salt for cache keys derived from provider-specific
     /// settings that affect audio output.

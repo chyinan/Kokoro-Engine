@@ -11,6 +11,29 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
+/// Field names stripped from data-only backup configurations. Community request
+/// mappings reserve the same names so their saved templates survive a backup.
+pub(crate) fn is_backup_secret_key(key: &str) -> bool {
+    let normalized = key.trim().to_ascii_lowercase().replace('-', "_");
+    if normalized.ends_with("_env") {
+        return false;
+    }
+    let compact = normalized.replace('_', "");
+    normalized == "token"
+        || normalized.ends_with("_token")
+        || normalized == "secret"
+        || normalized.ends_with("_secret")
+        || normalized.contains("api_key")
+        || compact.contains("apikey")
+        || compact.ends_with("token")
+        || compact.ends_with("secret")
+        || normalized.contains("access_token")
+        || compact.contains("accesstoken")
+        || normalized.contains("authorization")
+        || normalized.contains("password")
+        || normalized.contains("credential")
+}
+
 /// Helper to find candidate backup files for a config path in order of preference
 fn find_backup_candidates(path: &Path) -> Vec<std::path::PathBuf> {
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
