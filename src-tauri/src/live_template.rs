@@ -1002,3 +1002,6 @@ pub mod wire;
 
 #[path = "live_pcm_bridge.rs"]
 pub mod pcm_bridge;
+
+#[path = "live_local_socket.rs"]
+pub mod local_socket;
