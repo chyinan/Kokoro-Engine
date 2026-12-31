@@ -12,8 +12,8 @@ import { motion, AnimatePresence } from "framer-motion";
 import { clsx } from "clsx";
 import { Plus, Upload, Trash2, UserCircle, Check, X, User } from "lucide-react";
 import { parseCharacterCard } from "../../lib/character-card-parser";
-import { migrateLegacyCharactersToSqlite } from "../../lib/legacy-character-migration";
-import { getKokoroErrorMessage, setUserName, setUserPersona, getProactiveEnabled, listCharacters, createCharacter, createCharacterWithAvatar, updateCharacter, updateCharacterWithAvatar, deleteCharacter } from "../../lib/kokoro-bridge";
+import { deleteCharacterWithLegacySource, migrateLegacyCharactersToSqlite } from "../../lib/legacy-character-migration";
+import { getKokoroErrorMessage, setUserName, setUserPersona, getProactiveEnabled, listCharacters, createCharacter, createCharacterWithAvatar, updateCharacter, updateCharacterWithAvatar } from "../../lib/kokoro-bridge";
 import type { CharacterRecord } from "../../lib/kokoro-bridge";
 import { emptyCharacterDetails } from "@/features/characters/character-record";
 import { isCharacterEditDirty, isUserProfileDirty } from "./settings-dirty-check";
@@ -551,7 +551,7 @@ const CharacterManager = forwardRef<CharacterManagerRef, CharacterManagerProps>(
 
     const handleDelete = async (charId: string) => {
         try {
-            await deleteCharacter(charId);
+            await deleteCharacterWithLegacySource(charId);
             setDrafts(current => {
                 const next = new Map(current);
                 next.delete(charId);
