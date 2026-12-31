@@ -191,6 +191,35 @@ describe("useVoiceInput recovery", () => {
         expect(vi.mocked(invoke).mock.calls.filter(([name]) => name === "snapshot_audio_stream")).toHaveLength(1);
     });
 
+    it("does not feed old web audio callbacks into a restarted capture", async () => {
+        const processors: Array<{ connect: ReturnType<typeof vi.fn>; disconnect: ReturnType<typeof vi.fn>; onaudioprocess?: (event: AudioProcessingEvent) => void }> = [];
+        getUserMedia.mockImplementation(async () => {
+            const track = Object.assign(new EventTarget(), { stop: vi.fn(), readyState: "live" });
+            return { getTracks: () => [track], getAudioTracks: () => [track] };
+        });
+        vi.stubGlobal("AudioContext", class {
+            destination = {};
+            createMediaStreamSource() { return { connect: vi.fn(), disconnect: vi.fn() }; }
+            createScriptProcessor() { const proc = { connect: vi.fn(), disconnect: vi.fn() }; processors.push(proc); return proc; }
+            async close() {}
+        });
+        await act(async () => root.render(createElement(TestHarness)));
+        await act(async () => { await hookState?.start(); });
+        expect(hookState?.state).toBe("listening");
+        const oldCallback = processors[0].onaudioprocess!;
+        await act(async () => { await hookState?.stop(true); });
+        await act(async () => { await hookState?.start(); });
+        expect(hookState?.state).toBe("listening");
+        expect(processors).toHaveLength(2);
+        const event = { inputBuffer: { getChannelData: () => new Float32Array(8).fill(0.1) } } as unknown as AudioProcessingEvent;
+        vi.mocked(invoke).mockClear();
+        await act(async () => { oldCallback(event); });
+        expect(invoke).not.toHaveBeenCalledWith("process_audio_chunk", expect.anything(), undefined);
+        await act(async () => { processors[1].onaudioprocess!(event); });
+        expect(invoke).toHaveBeenCalledWith("process_audio_chunk", expect.anything(), undefined);
+        await act(async () => { await hookState?.stop(true); });
+    });
+
     it("returns to idle after microphone startup fails so the user can retry", async () => {
         await act(async () => {
             root.render(createElement(TestHarness));

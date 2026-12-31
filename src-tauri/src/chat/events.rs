@@ -74,8 +74,17 @@ pub(crate) struct ChatEvents {
 }
 
 impl ChatEvents {
-    pub(crate) fn finish_playback(&self, request_id: &str, label: &str, error: Option<String>) {
-        if let Some(snapshot) = self.runtime.finish_playback(request_id, label, error) {
+    pub(crate) fn finish_playback(
+        &self,
+        request_id: &str,
+        label: &str,
+        media_lease: Option<&str>,
+        error: Option<String>,
+    ) {
+        if let Some(snapshot) = self
+            .runtime
+            .finish_playback(request_id, label, media_lease, error)
+        {
             self.notify(ChatEvent::RuntimeChanged(snapshot));
         }
     }

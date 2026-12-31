@@ -271,8 +271,8 @@ export function onChatRuntimeChanged(callback: (snapshot: ChatTurnSnapshot) => v
     return events.chatRuntimeChanged.listen(event => callback(event.payload));
 }
 
-export function finishChatPlayback(requestId: string, error?: string): Promise<void> {
-    return withKokoroError(commands.finishChatPlayback(requestId, error ?? null));
+export function finishChatPlayback(requestId: string, error?: string, mediaLease?: string, mediaClean?: boolean): Promise<void> {
+    return withKokoroError(commands.finishChatPlayback(requestId, error ?? null, mediaLease ?? null, mediaClean ?? null));
 }
 
 export async function cancelChatTurn(turnId: string, reason?: string): Promise<void> {

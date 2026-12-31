@@ -37,7 +37,12 @@ async function pendingNativeCapture() {
   });
   vi.spyOn(console, "warn").mockImplementation(() => {});
   vi.mocked(listen).mockResolvedValueOnce(unlistenDetected).mockResolvedValueOnce(unlistenError);
-  vi.mocked(invoke).mockImplementation(async command => command === "start_native_wake_word" ? start.promise : null);
+  vi.mocked(invoke).mockImplementation(async command => {
+    if (command === "start_native_wake_word") return start.promise;
+    if (command === "reserve_web_voice_capture") return "101";
+    if (command === "finish_web_voice_capture") return true;
+    return null;
+  });
   function Harness({ enabled }: { enabled: boolean }) {
     useWakeWord({ enabled, mode: "speech", onWakeWordDetected: detected });
     return null;
@@ -83,6 +88,12 @@ it("falls back while enabled, ignoring late native detection and releasing the w
   } finally { await h.unmount(); }
   expect(h.stopTrack).toHaveBeenCalledOnce();
   expect(h.close).toHaveBeenCalledOnce();
+  const reserve = vi.mocked(invoke).mock.calls.findIndex(([name]) => name === "reserve_web_voice_capture");
+  const release = vi.mocked(invoke).mock.calls.findIndex(([name]) => name === "finish_web_voice_capture");
+  expect(reserve).toBeGreaterThanOrEqual(0);
+  expect(release).toBeGreaterThan(reserve);
+  expect(vi.mocked(invoke).mock.calls[release][1]).toEqual({ token: "101", stopped: true });
+  expect(h.stopTrack.mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(invoke).mock.invocationCallOrder[release]);
 });
 
 it("sends a compensating stop if a native start succeeds after disable", async () => {
@@ -228,6 +239,8 @@ it("surfaces startup failure and a manual retry opens a new owner", async () => 
   let starts = 0;
   vi.mocked(invoke).mockImplementation(async name => {
     if (name === "start_native_wake_word" && ++starts === 1) throw new Error("Native mic unavailable");
+    if (name === "reserve_web_voice_capture") return "102";
+    if (name === "finish_web_voice_capture") return true;
     return null;
   });
   let state!: ReturnType<typeof useWakeWord>;

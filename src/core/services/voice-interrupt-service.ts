@@ -5,10 +5,12 @@
  * When the mic level exceeds a threshold during TTS playback, triggers an interrupt.
  */
 
+import { openWebVoiceCapture, type WebVoiceCapture } from "../../lib/web-voice-capture";
+
 type InterruptCallback = () => void;
 
 export class VoiceInterruptService {
-    private stream: MediaStream | null = null;
+    private capture: WebVoiceCapture | null = null;
     private audioCtx: AudioContext | null = null;
     private analyser: AnalyserNode | null = null;
     private sourceNode: MediaStreamAudioSourceNode | null = null;
@@ -37,15 +39,15 @@ export class VoiceInterruptService {
         this.starting = true;
         const generation = ++this.generation;
 
-        let stream: MediaStream;
+        let capture: WebVoiceCapture | null;
         try {
-            stream = await navigator.mediaDevices.getUserMedia({
+            capture = await openWebVoiceCapture({
                 audio: {
                     echoCancellation: true,
                     noiseSuppression: true,
                     autoGainControl: true,
                 },
-            });
+            }, () => generation === this.generation);
         } catch (err) {
             if (generation !== this.generation) return;
             this.starting = false;
@@ -56,18 +58,19 @@ export class VoiceInterruptService {
         // A stopped request may still obtain permission; release its own stream
         // without touching a newer start's resources or pending state.
         if (generation !== this.generation) {
-            stream.getTracks().forEach(t => t.stop());
+            await capture?.stop();
             return;
         }
         this.starting = false;
-        this.stream = stream;
+        if (!capture) return;
+        this.capture = capture;
         try {
             this.audioCtx = new AudioContext();
             this.analyser = this.audioCtx.createAnalyser();
             this.analyser.fftSize = 512;
             this.analyser.smoothingTimeConstant = 0.3;
 
-            this.sourceNode = this.audioCtx.createMediaStreamSource(this.stream);
+            this.sourceNode = this.audioCtx.createMediaStreamSource(capture.stream);
             this.sourceNode.connect(this.analyser);
             // Do NOT connect analyser to destination — we don't want to play mic audio
             this.analysisBuffer = new Uint8Array(this.analyser.frequencyBinCount);
@@ -97,14 +100,17 @@ export class VoiceInterruptService {
             this.rafId = null;
         }
 
+        // Revoke microphone tracks even if disconnecting the analysis graph fails.
+        const capture = this.capture;
+        this.capture = null;
+        if (capture) void capture.stop().catch(error => {
+            console.warn("[VoiceInterrupt] Microphone release failed:", error);
+        });
         if (this.sourceNode) {
-            this.sourceNode.disconnect();
+            try { this.sourceNode.disconnect(); } catch (error) {
+                console.warn("[VoiceInterrupt] Failed to disconnect microphone analyzer:", error);
+            }
             this.sourceNode = null;
-        }
-
-        if (this.stream) {
-            this.stream.getTracks().forEach(t => t.stop());
-            this.stream = null;
         }
 
         if (this.audioCtx) {

@@ -47,6 +47,8 @@ pub(crate) enum TtsPlaybackEvent {
 #[derive(Clone, Serialize, specta::Type, tauri_specta::Event)]
 #[tauri_specta(event_name = "tts:start")]
 pub(crate) struct TtsStartEvent {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) media_lease: Option<String>,
     pub(crate) request_id: String,
     text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -56,6 +58,8 @@ pub(crate) struct TtsStartEvent {
 #[derive(Clone, Serialize, specta::Type, tauri_specta::Event)]
 #[tauri_specta(event_name = "tts:audio")]
 pub(crate) struct TtsAudioEvent {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) media_lease: Option<String>,
     request_id: String,
     sentence_id: usize,
     sequence: u64,
@@ -67,6 +71,8 @@ pub(crate) struct TtsAudioEvent {
 #[derive(Clone, Serialize, specta::Type, tauri_specta::Event)]
 #[tauri_specta(event_name = "tts:end")]
 pub(crate) struct TtsEndEvent {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) media_lease: Option<String>,
     request_id: String,
     text: String,
     status: TtsFinishStatus,
@@ -83,6 +89,8 @@ enum TtsFinishStatus {
 #[derive(Clone, Serialize, specta::Type, tauri_specta::Event)]
 #[tauri_specta(event_name = "tts:error")]
 pub(crate) struct TtsErrorEvent {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) media_lease: Option<String>,
     request_id: String,
     error: String,
 }
@@ -90,6 +98,8 @@ pub(crate) struct TtsErrorEvent {
 #[derive(Clone, Serialize, specta::Type, tauri_specta::Event)]
 #[tauri_specta(event_name = "tts:browser-delegate")]
 pub(crate) struct TtsBrowserDelegateEvent {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) media_lease: Option<String>,
     request_id: String,
     sentence_id: usize,
     text: String,
@@ -654,6 +664,7 @@ impl TtsService {
         if !self
             .publish_playback_start(cancellation, |request_id| {
                 playback.emit(TtsPlaybackEvent::Start(TtsStartEvent {
+                    media_lease: None,
                     request_id: request_id.to_owned(),
                     text: text.clone(),
                     chat_scope: chat_scope.map(|(scope, _)| scope.clone()),
@@ -786,6 +797,7 @@ impl TtsService {
                                         }
                                         sequence += 1;
                                         if let Err(error) = playback.emit(TtsPlaybackEvent::Audio(TtsAudioEvent {
+                                            media_lease: None,
                                             request_id: request_id.clone(),
                                             sentence_id,
                                             sequence,
@@ -826,6 +838,7 @@ impl TtsService {
                 }
                 Ok((sentence_id, sentence, None, None)) => {
                     playback.emit(TtsPlaybackEvent::BrowserDelegate(TtsBrowserDelegateEvent {
+                        media_lease: None,
                         request_id: request_id.clone(),
                         sentence_id,
                         text: sentence,
@@ -865,11 +878,13 @@ impl TtsService {
 
         if let Some(error) = synthesis_error.as_ref() {
             let _ = playback.emit(TtsPlaybackEvent::Error(TtsErrorEvent {
+                media_lease: None,
                 request_id: request_id.clone(),
                 error: error.clone(),
             }));
         }
         playback.emit(TtsPlaybackEvent::End(TtsEndEvent {
+            media_lease: None,
             request_id: request_id.clone(),
             text: text.clone(),
             status: finish_status,
@@ -2121,7 +2136,7 @@ mod tests {
                 wait_for_new.await.unwrap();
                 assert!(!service
                     .publish_playback_start(&old, |id| {
-                        runtime.begin_playback(id, "main");
+                        runtime.begin_playback(id, "main", None);
                         old_start = Some(id.to_owned());
                         Ok(())
                     })
@@ -2133,7 +2148,7 @@ mod tests {
                 let new = service.register_request("chat_new-turn").await.unwrap();
                 assert!(service
                     .publish_playback_start(&new, |id| {
-                        runtime.begin_playback(id, "main");
+                        runtime.begin_playback(id, "main", None);
                         new_start = Some(id.to_owned());
                         Ok(())
                     })
@@ -2145,10 +2160,10 @@ mod tests {
         assert_eq!(new_start.as_deref(), Some("chat_new-turn"));
         assert!(old_start.is_none());
         assert!(runtime
-            .finish_playback("chat_old-turn", "main", Some("late error".into()))
+            .finish_playback("chat_old-turn", "main", None, Some("late error".into()))
             .is_none());
         let owner = runtime
-            .finish_playback("chat_new-turn", "main", Some("output failed".into()))
+            .finish_playback("chat_new-turn", "main", None, Some("output failed".into()))
             .unwrap();
         assert_eq!(owner.client_request_id, "new");
     }

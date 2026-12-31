@@ -86,10 +86,16 @@ struct Journal {
     retired: HashMap<String, (String, RetiredOutcome)>,
     abandoned_drafts: HashMap<String, HashSet<String>>,
 }
+struct PlaybackOwner {
+    request: String,
+    window: String,
+    media_lease: Option<String>,
+    started: std::time::Instant,
+}
 #[derive(Default)]
 pub struct ChatRuntimeState(
     Mutex<Journal>,
-    Mutex<Option<(String, String, std::time::Instant)>>,
+    Mutex<Option<PlaybackOwner>>,
     tokio::sync::Mutex<()>,
 );
 
@@ -130,21 +136,28 @@ impl ChatRuntimeState {
         *self.1.lock().unwrap() = None;
     }
 
-    pub fn begin_playback(&self, request: &str, window: &str) {
-        *self.1.lock().unwrap() = Some((request.into(), window.into(), std::time::Instant::now()));
+    pub fn begin_playback(&self, request: &str, window: &str, media_lease: Option<&str>) {
+        *self.1.lock().unwrap() = Some(PlaybackOwner {
+            request: request.into(),
+            window: window.into(),
+            media_lease: media_lease.map(str::to_owned),
+            started: std::time::Instant::now(),
+        });
     }
     pub fn finish_playback(
         &self,
         request: &str,
         window: &str,
+        media_lease: Option<&str>,
         error: Option<String>,
     ) -> Option<ChatTurnSnapshot> {
         {
             let mut playback = self.1.lock().unwrap();
-            if !playback
-                .as_ref()
-                .is_some_and(|(id, owner, _)| id == request && owner == window)
-            {
+            if !playback.as_ref().is_some_and(|owner| {
+                owner.request == request
+                    && owner.window == window
+                    && owner.media_lease.as_deref() == media_lease
+            }) {
                 return None;
             }
             *playback = None;
@@ -158,13 +171,10 @@ impl ChatRuntimeState {
         Self::update_speech_error(&mut journal, &client_id, error)
     }
     pub fn is_playing(&self, window_is_open: impl FnOnce(&str) -> bool) -> bool {
-        self.1
-            .lock()
-            .unwrap()
-            .as_ref()
-            .is_some_and(|(_, window, started)| {
-                started.elapsed() < std::time::Duration::from_secs(600) && window_is_open(window)
-            })
+        self.1.lock().unwrap().as_ref().is_some_and(|owner| {
+            owner.started.elapsed() < std::time::Duration::from_secs(600)
+                && window_is_open(&owner.window)
+        })
     }
     /// Duplicate delivery shares the original outcome, including rejection. No queue.
     #[cfg(test)]
@@ -1528,19 +1538,19 @@ mod tests {
             };
             let mut completed = (!failure_first).then(complete);
 
-            runtime.begin_playback("chat_spoken-turn", "pet");
+            runtime.begin_playback("chat_spoken-turn", "pet", None);
             let error = || Some("Audio could not be decoded".into());
             assert!(runtime
-                .finish_playback("chat_spoken-turn", "main", error())
+                .finish_playback("chat_spoken-turn", "main", None, error())
                 .is_none());
             assert!(runtime
-                .finish_playback("chat_old-turn", "pet", error())
+                .finish_playback("chat_old-turn", "pet", None, error())
                 .is_none());
             let failed = runtime
-                .finish_playback("chat_spoken-turn", "pet", error())
+                .finish_playback("chat_spoken-turn", "pet", None, error())
                 .unwrap();
             assert!(runtime
-                .finish_playback("chat_spoken-turn", "pet", error())
+                .finish_playback("chat_spoken-turn", "pet", None, error())
                 .is_none());
             if let Some(completed) = &completed {
                 assert!(failed.revision > completed.revision);
@@ -1571,13 +1581,33 @@ mod tests {
                 .speech_error
                 .is_none());
 
-            runtime.begin_playback("preview", "main");
+            runtime.begin_playback("preview", "main", None);
             assert!(runtime
-                .finish_playback("preview", "main", error())
+                .finish_playback("preview", "main", None, error())
                 .is_none());
             assert!(runtime.1.lock().unwrap().is_none());
         }
     }
+    #[test]
+    fn same_request_playback_cannot_be_finished_by_an_old_epoch_or_legacy_receipt() {
+        let runtime = ChatRuntimeState::default();
+        runtime.begin_playback("chat_same", "main", Some("100"));
+        runtime.begin_playback("chat_same", "main", Some("101"));
+        assert!(runtime
+            .finish_playback("chat_same", "main", Some("100"), Some("stale".into()))
+            .is_none());
+        assert!(runtime
+            .finish_playback("chat_same", "main", None, Some("legacy".into()))
+            .is_none());
+        assert!(runtime.is_playing(|window| window == "main"));
+        assert!(runtime
+            .finish_playback("chat_same", "pet", Some("101"), None)
+            .is_none());
+        assert!(runtime.is_playing(|_| true));
+        runtime.finish_playback("chat_same", "main", Some("101"), None);
+        assert!(!runtime.is_playing(|_| true));
+    }
+
     #[test]
     fn late_subscriber_gets_complete_text_and_identity_without_replaying_events() {
         let journal = ChatRuntimeState::default();

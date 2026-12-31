@@ -34,6 +34,7 @@ pub mod telegram;
 pub mod tts;
 pub mod utils;
 pub mod vision;
+pub mod voice_media;
 mod vrm;
 
 use crate::lifecycle::AppLifecycle;
@@ -67,6 +68,12 @@ pub fn run() {
     let main_shown = std::sync::atomic::AtomicBool::new(false);
     let application = tauri::Builder::default()
         .on_page_load(move |webview, load| {
+            if matches!(load.event(), tauri::webview::PageLoadEvent::Started) {
+                webview
+                    .app_handle()
+                    .state::<crate::voice_media::VoiceMediaRegistry>()
+                    .forget_webview(webview.label());
+            }
             if webview.label() == "main"
                 && matches!(load.event(), tauri::webview::PageLoadEvent::Finished)
                 && !main_shown.swap(true, std::sync::atomic::Ordering::Relaxed)
@@ -84,6 +91,7 @@ pub fn run() {
         .manage(exit_completion.clone())
         .manage(crate::characters::activation::ActivationCoordinator::default())
         .manage(Arc::new(crate::chat::runtime::ChatRuntimeState::default()))
+        .manage(crate::voice_media::VoiceMediaRegistry::default())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
@@ -98,6 +106,12 @@ pub fn run() {
         )
         .invoke_handler(ipc::invoke_handler(&ipc))
         .on_window_event(|window, event| {
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                window
+                    .app_handle()
+                    .state::<crate::voice_media::VoiceMediaRegistry>()
+                    .forget_webview(window.label());
+            }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 if window.label() == "main" {
                     api.prevent_close();

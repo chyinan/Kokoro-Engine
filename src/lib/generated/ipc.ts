@@ -31,7 +31,7 @@ export const commands = {
 	getChatRuntimeSnapshot: (options?: InvokeOptions) => __TAURI_INVOKE<Response<ChatTurnSnapshot_Serialize[]>>("get_chat_runtime_snapshot", undefined, options),
 	getChatView: (knownVersion: ChatViewVersion | null, options?: InvokeOptions) => __TAURI_INVOKE<Response<ChatViewSnapshot_Serialize | null>>("get_chat_view", { knownVersion }, options),
 	recoverChatDraftSubmission: (characterId: string, clientRequestId: string, options?: InvokeOptions) => __TAURI_INVOKE<Response<ChatDraftSubmissionStatus>>("recover_chat_draft_submission", { characterId, clientRequestId }, options),
-	finishChatPlayback: (requestId: string, error: string | null, options?: InvokeOptions) => __TAURI_INVOKE<void>("finish_chat_playback", { requestId, error }, options),
+	finishChatPlayback: (requestId: string, error: string | null, mediaLease: string | null, mediaClean: boolean | null, options?: InvokeOptions) => __TAURI_INVOKE<void>("finish_chat_playback", { requestId, error, mediaLease, mediaClean }, options),
 	getContextSettings: (options?: InvokeOptions) => __TAURI_INVOKE<Response<ContextSettings>>("get_context_settings", undefined, options),
 	setContextSettings: (settings: ContextSettings, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_context_settings", { settings }, options),
 	approveToolApproval: (approvalRequestId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("approve_tool_approval", { approvalRequestId }, options),
@@ -183,6 +183,13 @@ export const commands = {
 	 *  Does NOT use the streaming buffer — fire-and-forget one-shot transcription.
 	 */
 	transcribeWakeWordAudio: (samples: (number | null)[], options?: InvokeOptions) => __TAURI_INVOKE<string>("transcribe_wake_word_audio", { samples }, options),
+	/**
+	 *  Reserve the ability to start a classic WebView microphone, before asking
+	 *  the OS/browser for permission. Identity comes from the invoking window.
+	 */
+	reserveWebVoiceCapture: (options?: InvokeOptions) => __TAURI_INVOKE<string>("reserve_web_voice_capture", undefined, options),
+	/**  Acknowledge this exact capture only after local tracks have been stopped. */
+	finishWebVoiceCapture: (token: string, stopped: boolean, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("finish_web_voice_capture", { token, stopped }, options),
 	startNativeMic: (autoStopOnSilence: boolean | null, onlyWhenChatIdle: boolean | null, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("start_native_mic", { autoStopOnSilence, onlyWhenChatIdle }, options),
 	stopNativeMic: (options?: InvokeOptions) => __TAURI_INVOKE<null>("stop_native_mic", undefined, options),
 	startNativeWakeWord: (wakeWord: string, triggerOnSpeech: boolean | null, owner: number | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("start_native_wake_word", { wakeWord, triggerOnSpeech, owner }, options),
@@ -298,8 +305,8 @@ export const events = {
 	toggleChatInput: makeEvent<ToggleChatInput, ToggleChatInput>("toggle-chat-input"),
 	ttsAudio: makeEvent<TtsAudioEvent_Serialize, TtsAudioEvent_Deserialize>("tts:audio"),
 	ttsBrowserDelegate: makeEvent<TtsBrowserDelegateEvent_Serialize, TtsBrowserDelegateEvent_Deserialize>("tts:browser-delegate"),
-	ttsEnd: makeEvent<TtsEndEvent, TtsEndEvent>("tts:end"),
-	ttsError: makeEvent<TtsErrorEvent, TtsErrorEvent>("tts:error"),
+	ttsEnd: makeEvent<TtsEndEvent_Serialize, TtsEndEvent_Deserialize>("tts:end"),
+	ttsError: makeEvent<TtsErrorEvent_Serialize, TtsErrorEvent_Deserialize>("tts:error"),
 	ttsPlaybackError: makeEvent<TtsPlaybackErrorEvent, TtsPlaybackErrorEvent>("tts:playback-error"),
 	ttsStart: makeEvent<TtsStartEvent_Serialize, TtsStartEvent_Deserialize>("tts:start"),
 	visionObservation: makeEvent<VisionObservationEvent, VisionObservationEvent>("vision-observation"),
@@ -3270,6 +3277,7 @@ export type TranscriptionSegment_Serialize = {
 export type TtsAudioEvent = TtsAudioEvent_Serialize | TtsAudioEvent_Deserialize;
 
 export type TtsAudioEvent_Deserialize = {
+	media_lease?: string | null,
 	request_id: string,
 	sentence_id: number,
 	sequence: number,
@@ -3279,6 +3287,7 @@ export type TtsAudioEvent_Deserialize = {
 };
 
 export type TtsAudioEvent_Serialize = {
+	media_lease?: string,
 	request_id: string,
 	sentence_id: number,
 	sequence: number,
@@ -3290,6 +3299,7 @@ export type TtsAudioEvent_Serialize = {
 export type TtsBrowserDelegateEvent = TtsBrowserDelegateEvent_Serialize | TtsBrowserDelegateEvent_Deserialize;
 
 export type TtsBrowserDelegateEvent_Deserialize = {
+	media_lease?: string | null,
 	request_id: string,
 	sentence_id: number,
 	text: string,
@@ -3299,6 +3309,7 @@ export type TtsBrowserDelegateEvent_Deserialize = {
 };
 
 export type TtsBrowserDelegateEvent_Serialize = {
+	media_lease?: string,
 	request_id: string,
 	sentence_id: number,
 	text: string,
@@ -3327,7 +3338,17 @@ export type TtsConfig_Serialize = {
 	emotion: string | null,
 };
 
-export type TtsEndEvent = {
+export type TtsEndEvent = TtsEndEvent_Serialize | TtsEndEvent_Deserialize;
+
+export type TtsEndEvent_Deserialize = {
+	media_lease?: string | null,
+	request_id: string,
+	text: string,
+	status: TtsFinishStatus,
+};
+
+export type TtsEndEvent_Serialize = {
+	media_lease?: string,
 	request_id: string,
 	text: string,
 	status: TtsFinishStatus,
@@ -3335,7 +3356,16 @@ export type TtsEndEvent = {
 
 export type TtsEngine = "vits" | "cloud" | "native";
 
-export type TtsErrorEvent = {
+export type TtsErrorEvent = TtsErrorEvent_Serialize | TtsErrorEvent_Deserialize;
+
+export type TtsErrorEvent_Deserialize = {
+	media_lease?: string | null,
+	request_id: string,
+	error: string,
+};
+
+export type TtsErrorEvent_Serialize = {
+	media_lease?: string,
 	request_id: string,
 	error: string,
 };
@@ -3350,12 +3380,14 @@ export type TtsPlaybackErrorEvent = {
 export type TtsStartEvent = TtsStartEvent_Serialize | TtsStartEvent_Deserialize;
 
 export type TtsStartEvent_Deserialize = {
+	media_lease?: string | null,
 	request_id: string,
 	text: string,
 	chat_scope?: ChatPlaybackScope | null,
 };
 
 export type TtsStartEvent_Serialize = {
+	media_lease?: string,
 	request_id: string,
 	text: string,
 	chat_scope?: ChatPlaybackScope,

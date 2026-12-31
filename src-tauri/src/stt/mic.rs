@@ -5,6 +5,7 @@ use crate::lifecycle::TaskScope;
 use crate::stt::native_worker::{self, NativeWorker};
 use crate::stt::stream::{AudioBuffer, SAMPLE_RATE};
 use crate::stt::SttService;
+use crate::voice_media::{NativeCaptureLease, VoiceMediaRegistry};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, Sample, SampleFormat, SizedSample, Stream, StreamConfig};
 use rubato::{FastFixedIn, PolynomialDegree, Resampler};
@@ -261,7 +262,7 @@ fn run_mic_worker(
     app: AppHandle,
     stop: CancellationToken,
 ) -> Result<(), String> {
-    let mut stream: Option<(Stream, NativeFrameProcessorHandle)> = None;
+    let mut stream: Option<(Stream, NativeFrameProcessorHandle, NativeCaptureLease)> = None;
 
     while let Some(command) = native_worker::receive(&rx, &stop) {
         match command {
@@ -288,11 +289,20 @@ fn run_mic_worker(
                             return Ok(false);
                         }
                     }
-                    let (new_stream, processor) =
-                        build_native_input_stream(&app, auto_stop_on_silence, stop.child_token())?;
-                    if stop.is_cancelled() || response.is_closed() {
-                        return Ok(false);
-                    }
+                    let lease = app
+                        .state::<VoiceMediaRegistry>()
+                        .reserve_native_capture("native-mic")?;
+                    let (new_stream, processor) = match build_native_input_stream(
+                        &app,
+                        auto_stop_on_silence,
+                        stop.child_token(),
+                    ) {
+                        Ok(resources) => resources,
+                        Err(error) => {
+                            lease.finish(true);
+                            return Err(error);
+                        }
+                    };
                     let play = || {
                         if stop.is_cancelled() || response.is_closed() {
                             return Err("Native microphone start was cancelled".into());
@@ -301,20 +311,26 @@ fn run_mic_worker(
                             .play()
                             .map_err(|error| format!("Failed to start microphone stream: {error}"))
                     };
-                    let started = match (state, stt) {
-                        (Some(state), Some(stt)) => start_interrupt(&state, &stt, || {
-                            app.state::<AudioBuffer>().discard()?;
-                            play()
-                        })?,
-                        _ => {
-                            play()?;
-                            true
+                    let started = if stop.is_cancelled() || response.is_closed() {
+                        Ok(false)
+                    } else {
+                        match (state, stt) {
+                            (Some(state), Some(stt)) => start_interrupt(&state, &stt, || {
+                                app.state::<AudioBuffer>().discard()?;
+                                play()
+                            }),
+                            _ => play().map(|()| true),
                         }
                     };
-                    if started {
-                        stream = Some((new_stream, processor));
+                    if matches!(started, Ok(true)) {
+                        stream = Some((new_stream, processor, lease));
+                    } else {
+                        drop(new_stream);
+                        let cleanup = processor.stop();
+                        lease.finish(cleanup.is_ok());
+                        cleanup?;
                     }
-                    Ok(started)
+                    started
                 })();
                 if let Err(Ok(true)) = response.send(result) {
                     // The caller timed out while the device was initializing.
@@ -336,12 +352,14 @@ fn run_mic_worker(
 }
 
 fn drop_mic_stream(
-    stream: &mut Option<(Stream, NativeFrameProcessorHandle)>,
+    stream: &mut Option<(Stream, NativeFrameProcessorHandle, NativeCaptureLease)>,
 ) -> Result<(), String> {
-    if let Some((input, frames)) = stream.take() {
+    if let Some((input, frames, lease)) = stream.take() {
         frames.cancel.cancel();
         drop(input);
-        frames.stop()?;
+        let cleanup = frames.stop();
+        lease.finish(cleanup.is_ok());
+        cleanup?;
     }
     Ok(())
 }

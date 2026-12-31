@@ -78,6 +78,17 @@ export class AudioStreamManager {
     private animationFrameId?: number;
     private analysisActive = false;
     private playbackGeneration = 0;
+    // Losing track of a source after a failed stop is not proof of silence.
+    private cleanupCertain = true;
+
+    public get cleanupConfirmed(): boolean {
+        return this.cleanupCertain;
+    }
+
+    private attemptCleanup(cleanup: () => void): void {
+        try { cleanup(); }
+        catch { this.cleanupCertain = false; }
+    }
 
     constructor() {
         this.audioContext = new AudioContext();
@@ -235,11 +246,12 @@ export class AudioStreamManager {
     public stop() {
         // Invalidate pending resume/decode operations before tearing down playback.
         this.playbackGeneration++;
-        this.audioElement.pause();
+        this.attemptCleanup(() => this.audioElement.pause());
         if (this.objectUrl) {
-            this.audioElement.removeAttribute("src");
-            this.audioElement.load();
-            URL.revokeObjectURL(this.objectUrl);
+            const url = this.objectUrl;
+            this.attemptCleanup(() => this.audioElement.removeAttribute("src"));
+            this.attemptCleanup(() => this.audioElement.load());
+            this.attemptCleanup(() => URL.revokeObjectURL(url));
             this.objectUrl = null;
         }
 
@@ -254,12 +266,10 @@ export class AudioStreamManager {
         }
 
         for (const source of [...this.wavSources.keys(), ...this.pcmSources]) {
-            try {
-                source.stop();
-                source.disconnect();
-            } catch {
-                // Sources may already have ended while the queue is cleared.
-            }
+            // Always attempt both operations, even when one fails. A later
+            // clear of the now-empty set must not turn uncertainty into proof.
+            this.attemptCleanup(() => source.stop());
+            this.attemptCleanup(() => source.disconnect());
         }
         this.wavSources.clear();
         this.nextWavStartTime = 0;
