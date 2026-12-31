@@ -54,7 +54,10 @@ pub(super) async fn check(bytes: &[u8]) -> Result<(), KokoroError> {
 }
 
 fn new_session() -> ort::Result<Session> {
-    // The application pins ORT in lib.rs. Rust unit tests run outside that
+    #[cfg(not(test))]
+    crate::ort_runtime::ensure_available().map_err(|error| ort::Error::new(error.to_string()))?;
+
+    // The application pins ORT during setup. Rust unit tests run outside that
     // entry point and newer Cargo layouts put binaries in a nested directory.
     #[cfg(all(test, windows))]
     if std::env::var_os("ORT_DYLIB_PATH").is_none() {

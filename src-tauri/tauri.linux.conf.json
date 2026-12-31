@@ -1,0 +1,10 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "resources": {
+      "libonnxruntime.so": "runtime/libonnxruntime.so",
+      "resources/licenses/onnxruntime/LICENSE": "licenses/onnxruntime/LICENSE",
+      "resources/licenses/onnxruntime/ThirdPartyNotices.txt": "licenses/onnxruntime/ThirdPartyNotices.txt"
+    }
+  }
+}

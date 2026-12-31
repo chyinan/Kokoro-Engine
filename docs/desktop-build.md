@@ -26,6 +26,8 @@ Tauri 启动入口会在当前 PATH 找不到 Cargo 时，自动查找 `CARGO_HO
 
 两版启动时在创建窗口及服务之前显示 [共同协议](../src-tauri/resources/EULA.txt)。确定后在当前系统用户的 Kokoro 数据目录保存协议摘要、时间与版本。取消或关闭退出，原数据保留。相同协议跨版本共用记录，正文变更会重新询问。安装资源中的 `EULA.txt` 可随时查阅。Steam 发行前需在 App Admin → Installation → EULA 中同步经审核的最终文本，并确认分销商条款。
 
+Linux 的 DEB/RPM 发行包会在应用资源目录中提供 `runtime/libonnxruntime.so`，不需要用户另行安装 ONNX Runtime 才能加载本地记忆模型。开发环境仍支持从可执行文件或工作目录旁加载，也允许用 `ORT_DYLIB_PATH` 显式指定兼容的运行库。缺少或不兼容的运行库会在下载、初始化记忆模型之前报告，而不是要求用户反复下载模型。Linux 包同时附带官方 [ONNX Runtime 1.23.0](https://github.com/microsoft/onnxruntime/releases/tag/v1.23.0) 的原样 LICENSE 与 ThirdPartyNotices.txt；更新运行库时同步更新此目录的许可文件。
+
 ## 构建发行版
 
 ```bash

@@ -67,6 +67,8 @@ struct Classifier {
 
 impl Classifier {
     fn load(directory: &Path) -> Option<Self> {
+        #[cfg(not(test))]
+        crate::ort_runtime::ensure_available().ok()?;
         #[cfg(all(test, windows))]
         if std::env::var_os("ORT_DYLIB_PATH").is_none() {
             let dll = Path::new(env!("CARGO_MANIFEST_DIR")).join("onnxruntime.dll");

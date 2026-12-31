@@ -25,6 +25,7 @@ pub mod live2d;
 pub mod llm;
 pub mod mcp;
 mod moderation;
+mod ort_runtime;
 pub mod mods;
 pub mod qqbot;
 pub mod registry;
@@ -37,7 +38,6 @@ mod vrm;
 
 use crate::lifecycle::AppLifecycle;
 use crate::utils::logging::init_logging;
-use std::path::Path;
 use std::sync::Arc;
 use tauri::Manager;
 
@@ -55,45 +55,6 @@ pub fn run() {
     #[cfg(desktop)]
     if !license_acceptance::allow_startup() {
         return;
-    }
-
-    // Pin the ONNX Runtime dylib to the copy we ship, so the ort crate
-    // never accidentally loads an incompatible system-wide library
-    // (e.g. an older onnxruntime.dll in C:\Windows\System32 on Windows).
-    if std::env::var("ORT_DYLIB_PATH").is_err() {
-        #[cfg(target_os = "windows")]
-        const ORT_LIB_NAME: &str = "onnxruntime.dll";
-        #[cfg(target_os = "macos")]
-        const ORT_LIB_NAME: &str = "libonnxruntime.dylib";
-        #[cfg(target_os = "linux")]
-        const ORT_LIB_NAME: &str = "libonnxruntime.so";
-
-        let executable_dir = std::env::current_exe()
-            .ok()
-            .and_then(|p| p.parent().map(Path::to_path_buf));
-        let working_dir = std::env::current_dir().ok();
-        // Tauri's macOS bundler installs and signs dylibs in Contents/Frameworks.
-        // Prefer that library for installed .apps, retaining development fallbacks.
-        #[cfg(target_os = "macos")]
-        let search_roots = [
-            executable_dir
-                .as_deref()
-                .filter(|dir| dir.ends_with("Contents/MacOS"))
-                .and_then(Path::parent)
-                .map(|contents| contents.join("Frameworks")),
-            working_dir,
-            executable_dir,
-        ];
-        #[cfg(not(target_os = "macos"))]
-        let search_roots = [working_dir, executable_dir];
-        for root in search_roots.into_iter().flatten() {
-            let candidate = root.join(ORT_LIB_NAME);
-            if is_usable_dylib(&candidate) {
-                tracing::info!(target: "tools", "Using bundled ONNX Runtime: {}", candidate.display());
-                std::env::set_var("ORT_DYLIB_PATH", &candidate);
-                break;
-            }
-        }
     }
 
     let ipc = ipc::builder();
@@ -167,6 +128,10 @@ pub fn run() {
             }
         })
         .setup(move |app| {
+            // Tauri resources are not always adjacent to the executable (e.g.
+            // Linux DEB/RPM install the assets in a separate product directory).
+            // Resolve the packaged runtime before starting any model services.
+            ort_runtime::configure_bundled(app.path().resource_dir().ok().as_deref());
             ipc.mount_events(app);
             #[cfg(windows)]
             if let Some(main) = app.get_webview_window("main") {
@@ -199,14 +164,6 @@ pub fn run() {
         let runtime_code = application.run_return(on_event);
         std::process::exit(exit_completion.code().unwrap_or(runtime_code));
     }
-}
-
-fn is_usable_dylib(path: &Path) -> bool {
-    path.is_file()
-        && path
-            .metadata()
-            .map(|metadata| metadata.len() > 0)
-            .unwrap_or(false)
 }
 
 #[cfg(test)]

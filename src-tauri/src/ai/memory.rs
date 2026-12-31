@@ -578,6 +578,7 @@ impl MemoryManager {
             .get_or_try_init(|| async {
                 // Model initialization is intentionally local-only. Explicit download
                 // commands own network work so a normal chat turn never waits on it.
+                crate::ort_runtime::ensure_available()?;
                 if let Some(model) = memory_embedding_model::try_load_local_embedding_model() {
                     return Ok(Mutex::new(model));
                 }
