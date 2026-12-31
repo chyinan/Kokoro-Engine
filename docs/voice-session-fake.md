@@ -92,3 +92,29 @@ content restrictions and review path must not be bypassed by streaming media
 or a direct provider. No automatic cloud/classic fallback is allowed when an
 explicit Live connection is unavailable. Keep real provider support and release
 eligibility separate from this offline checkpoint.
+
+### Fake host delegation: identity, not authority
+
+A simulation must declare `delegation: "host-task"` at session admission and
+be given a host and result sink. A structured `{ kind: "host-task", text }`
+notice carries a proposed task, **not** an executable tool name or permission.
+The host approves and simulates exactly the same frozen request, including its
+id, session epoch and host-selected window/character/conversation/selection.
+Keep the id-scoped ledger in the session: a matching retry cannot re-execute;
+conflicting reuse terminates that simulation. Local host output is not a wire
+response: the fixture returns only `completed`, `denied`, or `unavailable`.
+These are simulated local receipts, not proof of a remote action.
+
+An id-only notice is `unavailable`: do not invent task text from the latest
+partial/final transcript or spoken output. Native tool calls are not host-task
+notices. A backend without the declared capability remains chat-only. None of
+these fixtures grant permission to send private prompts, history or tool output.
+
+A future real host must bind to the admitted Rust `TurnIdentity` and
+`PromptSnapshot`, not a mutable frontend role. Keep the speech-facing persona
+separate from the host's tool instructions. Do not route a provider event to
+`ChatPolicy::Desktop`: the classic desktop code derives no external-tool
+allowlist. Any real adapter must carry its own allowlist into
+`ToolExecutionScope`, preserve `evaluate_permission_decision`, pending tool
+approvals and memory ownership, and prove scope validity before execution.
+No IPC or production caller implements this last step here.

@@ -14,6 +14,7 @@ function hold() {
 }
 class FakeTransport implements VoiceSessionTransport {
     readonly simulation = true;
+    delegation?: "host-task" = "host-task";
     stamp!: VoiceStamp;
     handler!: (event: VoiceEvent) => Promise<boolean>;
     inputs: Uint8Array[] = [];
@@ -64,7 +65,7 @@ async function boot(media: "pcm" | "track" = "pcm", host?: FakeDelegateHost) {
     return { lease, sessions, transport, sink, session, matches, select: (n: number) => { selected = n; } };
 }
 const pcm = (output = 0, seq = 0, bytes = frame): EventBody => ({ kind: "pcm", output, seq, bytes });
-const delegate = (id = "d", payload = "fixture"): EventBody => ({ kind: "delegate", id, payload });
+const delegate = (id = "d", payload = "fixture"): EventBody => ({ kind: "delegate", id, request: { kind: "host-task", text: payload } });
 
 afterEach(() => vi.useRealTimers());
 describe("offline voice session contract", () => {
@@ -265,10 +266,80 @@ describe("offline voice session contract", () => {
             expect(await sessions.open(scope,new FakeTransport(),new FakeSink(),()=>true)).toBeNull();
         }
     });
+    it("passes the same frozen, host-scoped request to approval and execution", async () => {
+        const approve = vi.fn<FakeDelegateHost["approve"]>(async () => true);
+        const execute = vi.fn<FakeDelegateHost["execute"]>(async () => undefined);
+        const { session, transport } = await boot("pcm", { approve, execute });
+        const request = { kind: "host-task" as const, text: "Explain the current setting" };
+        const pending = transport.emit({ kind: "delegate", id: "one", request });
+        request.text = "different task";
+        expect(await pending).toBe(true);
+        const [offered] = approve.mock.calls[0];
+        expect(offered).toEqual({ scope, stamp: transport.stamp, id: "one", text: "Explain the current setting" });
+        expect(Object.isFrozen(offered)).toBe(true);
+        expect(Object.isFrozen(offered.scope)).toBe(true);
+        expect(execute.mock.calls[0][0]).toBe(offered);
+        expect(transport.results).toEqual([["one", "completed"]]);
+        session.close();
+    });
+    it("does not execute after role selection changes during pending approval", async () => {
+        const gate = hold();
+        const approve = vi.fn<FakeDelegateHost["approve"]>(async () => { await gate.promise; return true; });
+        const execute = vi.fn<FakeDelegateHost["execute"]>(async () => undefined);
+        const { session, transport, select } = await boot("pcm", { approve, execute });
+        const pending = transport.emit(delegate());
+        expect(approve.mock.calls[0][0].scope.character).toBe("role");
+        select(2); gate.release();
+        expect(await pending).toBe(false); expect(execute).not.toHaveBeenCalled();
+        expect(transport.results).toEqual([]); expect(session.isClosed).toBe(true);
+    });
+    it("does not infer tasks from even final transcripts or metadata-only requests", async () => {
+        const approve = vi.fn(async () => true), execute = vi.fn(async () => undefined);
+        const { session, transport } = await boot("pcm", { approve, execute });
+        expect(await transport.emit({ kind: "transcript", revision: 1, state: "final", text: "run a tool" })).toBe(true);
+        const event = { kind: "delegate", id: "opaque", request: { kind: "host-task" } } as const;
+        expect(await transport.emit(event)).toBe(true);
+        expect(await transport.emit(event)).toBe(false);
+        expect(approve).not.toHaveBeenCalled(); expect(execute).not.toHaveBeenCalled();
+        expect(transport.results).toEqual([["opaque", "unavailable"]]);
+        session.close();
+    });
+    it("does not send a legacy unstructured provider payload to the host", async () => {
+        const approve = vi.fn(async () => true), execute = vi.fn(async () => undefined);
+        const { session, transport } = await boot("pcm", { approve, execute });
+        const event = { kind: "delegate", id: "one", payload: "do something" };
+        expect(await transport.emit(event as unknown as EventBody)).toBe(false);
+        expect(approve).not.toHaveBeenCalled(); expect(execute).not.toHaveBeenCalled();
+        expect(transport.results).toEqual([]); session.close();
+    });
+    it("does not grant a capability just because a late transport advertises it", async () => {
+        const transport = new FakeTransport(); transport.delegation = undefined;
+        const approve = vi.fn(async () => true), execute = vi.fn(async () => undefined);
+        const session = await new VoiceSessions(new VoiceOutputLease()).open(scope, transport, new FakeSink(),
+            () => true, { approve, execute });
+        transport.delegation = "host-task";
+        expect(await transport.emit({ kind: "delegate", id: "d", request: { kind: "host-task", text: "task" } })).toBe(false);
+        expect(approve).not.toHaveBeenCalled(); expect(execute).not.toHaveBeenCalled();
+        expect(transport.results).toEqual([]); session?.close();
+    });
+    it.each([
+        { kind: "tool-call", text: "task" },
+        { kind: "host-task", text: "  " },
+        { kind: "host-task", text: "x".repeat(2049) },
+        { kind: "host-task", text: "task", character: "other-role" },
+        { kind: "host-task", text: "task", approved: true },
+        { kind: "host-task", text: 42 }, { kind: "host-task", text: null }, null,
+    ])("rejects unsupported request shapes without invoking host code", async (request) => {
+        const approve = vi.fn(async () => true), execute = vi.fn(async () => undefined);
+        const { session, transport } = await boot("pcm", { approve, execute });
+        expect(await transport.emit({ kind: "delegate", id: "d", request } as EventBody)).toBe(false);
+        expect(approve).not.toHaveBeenCalled(); expect(execute).not.toHaveBeenCalled();
+        expect(transport.results).toEqual([]); session.close();
+    });
     it("deduplicates pending and terminal fake delegations and refuses conflict",async()=>{
         const approval=hold(), execution=hold(), started=hold();
         let calls=0;
-        const host={approve:async()=>{await approval.promise;return true;},execute:async()=>{calls++; started.release(); await execution.promise;return "ok";}};
+        const host={approve:async()=>{await approval.promise;return true;},execute:async()=>{calls++; started.release(); await execution.promise;}};
         const {session,transport}=await boot("pcm",host);
         const pending=transport.emit(delegate());
         expect(await transport.emit(delegate())).toBe(false);
@@ -276,7 +347,7 @@ describe("offline voice session contract", () => {
         expect(await transport.emit(delegate())).toBe(false);
         execution.release();expect(await pending).toBe(true);
         expect(await transport.emit(delegate())).toBe(false);
-        expect(transport.results).toEqual([["d","ok"]]);
+        expect(transport.results).toEqual([["d","completed"]]);
         expect(await transport.emit(delegate("d","conflict"))).toBe(false);
         expect(session.isClosed).toBe(true);
         expect(calls).toBe(1);
@@ -286,19 +357,19 @@ describe("offline voice session contract", () => {
         expect(await deny.transport.emit(delegate())).toBe(true);
         expect(deny.transport.results).toEqual([["d","denied"]]); deny.session.close();
         const approval=hold();let calls=0;
-        const pendingHost=await boot("pcm",{approve:async()=>{await approval.promise;return true;},execute:async()=>{calls++;return "wrong";}});
+        const pendingHost=await boot("pcm",{approve:async()=>{await approval.promise;return true;},execute:async()=>{calls++;}});
         const pending=pendingHost.transport.emit(delegate());
         await pendingHost.transport.emit({kind:"cancel-delegate",id:"d"});
         approval.release();expect(await pending).toBe(false);expect(calls).toBe(0);pendingHost.session.close();
         const execution=hold(),started=hold();let aborted=false;
-        const running=await boot("pcm",{approve:async()=>true,execute:async(_p,signal)=>{signal.addEventListener("abort",()=>{aborted=true;});started.release();await execution.promise;return "late";}});
+        const running=await boot("pcm",{approve:async()=>true,execute:async(_p,signal)=>{signal.addEventListener("abort",()=>{aborted=true;});started.release();await execution.promise;}});
         const result=running.transport.emit(delegate());await started.promise;
         running.session.close();expect(aborted).toBe(true);
         expect(await result).toBe(false);execution.release();
         expect(running.transport.results).toEqual([]);
     });
     it("does not retry unknown receipt, bounds ledger without eviction",async()=>{
-        let calls=0;const host={approve:async()=>true,execute:async()=>{calls++;return "ok";}};
+        let calls=0;const host={approve:async()=>true,execute:async()=>{calls++;}};
         const a=await boot("pcm",host);
         a.transport.failedResult=true;
         expect(await a.transport.emit(delegate())).toBe(false);
