@@ -237,6 +237,12 @@ export function ChatComposer({
         </div>
       )}
 
+      {voice.sttEnabled && voice.deviceLost && (
+        <div role="alert" className="mx-3 mb-2 break-words text-xs text-red-300">
+          {t("chat.input.mic.device_lost")}
+        </div>
+      )}
+
       <div
         style={{ height: `${inputHeight}px` }}
         className={clsx(

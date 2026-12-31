@@ -114,7 +114,7 @@ export function useChatVoice({
   const onFinalTranscription = useCallback((text: string, incomplete?: true) => {
     handleTranscription(text, false, incomplete);
   }, [handleTranscription]);
-  const { state: voiceState, volume: micVolume, partialText: sttPartialText, start: startVoice, stop: stopVoice } = useVoiceInput(onFinalTranscription, undefined, sttEnabled);
+  const { state: voiceState, volume: micVolume, partialText: sttPartialText, deviceLost, start: startVoice, stop: stopVoice } = useVoiceInput(onFinalTranscription, undefined, sttEnabled);
 
   // Keep the voice input callback current for the Tauri listener.
   const startVoiceRef = useRef(startVoice);
@@ -182,7 +182,7 @@ export function useChatVoice({
 
   // Undo only the provisional text this recording wrote, never the user's newer draft.
   useEffect(() => {
-    if (prevVoiceStateRef.current === VoiceState.Listening && voiceState === VoiceState.Idle) {
+    if ((prevVoiceStateRef.current === VoiceState.Listening || prevVoiceStateRef.current === VoiceState.Processing) && voiceState === VoiceState.Idle) {
       const session = recording.current;
       recording.current = null;
       if (session?.preview !== undefined) {
@@ -202,7 +202,7 @@ export function useChatVoice({
   }, [voiceState, startRecording, stopVoice]);
 
   return {
-    sttEnabled, voiceState, micVolume, handleMicToggle,
+    sttEnabled, voiceState, micVolume, deviceLost, handleMicToggle,
     wakeWordError: wakeWordCapture?.error ?? null,
     retryWakeWord: wakeWordCapture?.retry,
   };

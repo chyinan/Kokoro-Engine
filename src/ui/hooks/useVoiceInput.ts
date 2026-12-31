@@ -46,11 +46,14 @@ export function useVoiceInput(
     const [state, setState] = useState<VoiceState>(VoiceState.Idle);
     const [volume, setVolume] = useState(0);
     const [partialText, setPartialText] = useState("");
+    const [deviceLost, setDeviceLost] = useState(false);
+    const captureLost = useRef(false);
 
     // Committed windows never overlap. Only the current uncommitted window is
     // provisional and may be replaced by newer snapshots.
     const committedText = useRef("");
     const segmentPreview = useRef("");
+    const lastPreview = useRef("");
     const committing = useRef<Promise<void> | null>(null);
 
     const audioContext = useRef<AudioContext | null>(null);
@@ -59,6 +62,8 @@ export function useVoiceInput(
     const sourceNode = useRef<MediaStreamAudioSourceNode | null>(null);
     const nativeVolumeUnlisten = useRef<UnlistenFn | null>(null);
     const nativeAutoStopUnlisten = useRef<UnlistenFn | null>(null);
+    const nativeDeviceLostUnlisten = useRef<UnlistenFn | null>(null);
+    const nativeCaptureGeneration = useRef(0);
     const captureTransport = useRef<CaptureTransport | null>(null);
 
     const snapshotTimer = useRef<number | null>(null);
@@ -78,6 +83,14 @@ export function useVoiceInput(
     const speechDetected = useRef(false);
     const silenceSinceMsRef = useRef<number | null>(null);
     const stopRef = useRef<((discard?: boolean) => Promise<void>) | null>(null);
+
+    const handleDeviceLost = useCallback(() => {
+        if (!mounted.current || captureLost.current || (!starting.current && !isRunning.current)) return;
+        captureLost.current = true;
+        setDeviceLost(true);
+        // A loss during startup is finalized once capture ownership has been established.
+        if (isRunning.current) void stopRef.current?.();
+    }, []);
 
     // ── Audio Processing Loop ─────────────────────────────────────────
 
@@ -130,8 +143,10 @@ export function useVoiceInput(
     }, [handleSpeechActivity]);
 
     const cleanupWebCapture = useCallback(async () => {
-        if (mediaStream.current) {
-            mediaStream.current.getTracks().forEach(t => t.stop());
+        const stream = mediaStream.current;
+        mediaStream.current = null;
+        if (stream) {
+            stream.getTracks().forEach(t => t.stop());
         }
         if (sourceNode.current) sourceNode.current.disconnect();
         if (processor.current) processor.current.disconnect();
@@ -146,6 +161,11 @@ export function useVoiceInput(
     }, []);
 
     const cleanupNativeCapture = useCallback(async () => {
+        nativeCaptureGeneration.current++;
+        if (nativeDeviceLostUnlisten.current) {
+            nativeDeviceLostUnlisten.current();
+            nativeDeviceLostUnlisten.current = null;
+        }
         if (nativeVolumeUnlisten.current) {
             nativeVolumeUnlisten.current();
             nativeVolumeUnlisten.current = null;
@@ -181,6 +201,13 @@ export function useVoiceInput(
         });
 
         mediaStream.current = stream;
+        for (const track of stream.getAudioTracks()) {
+            const onEnded = () => {
+                if (mediaStream.current === stream) handleDeviceLost();
+            };
+            track.addEventListener("ended", onEnded, { once: true });
+            if (track.readyState === "ended") onEnded();
+        }
         const ctx = new window.AudioContext({ sampleRate: SAMPLE_RATE });
         audioContext.current = ctx;
 
@@ -197,10 +224,14 @@ export function useVoiceInput(
         src.connect(proc);
         proc.connect(ctx.destination);
         processor.current = proc;
-    }, [processAudioChunk]);
+    }, [handleDeviceLost, processAudioChunk]);
 
     const startNativeCapture = useCallback(async (onlyWhenChatIdle: boolean, canStart?: () => boolean) => {
+        const generation = ++nativeCaptureGeneration.current;
         try {
+            nativeDeviceLostUnlisten.current = await events.sttMicDeviceLost.listen(() => {
+                if (nativeCaptureGeneration.current === generation) handleDeviceLost();
+            });
             nativeAutoStopUnlisten.current = await events.sttMicAutoStop.listen(() => {
                 if (!isRunning.current || !autoStopRef.current) return;
                 setTimeout(() => stopRef.current?.(), 0);
@@ -227,7 +258,7 @@ export function useVoiceInput(
             await cleanupNativeCapture();
             throw error;
         }
-    }, [cleanupNativeCapture]);
+    }, [cleanupNativeCapture, handleDeviceLost]);
 
     // ── Streaming Logic ───────────────────────────────────────────────
 
@@ -237,6 +268,7 @@ export function useVoiceInput(
         const sequence = ++snapshotSequence.current;
         const publish = (text: string) => {
             if (!text || !isRunning.current) return;
+            lastPreview.current = text;
             setPartialText(text);
             onPartialTranscription?.(text);
         };
@@ -252,6 +284,7 @@ export function useVoiceInput(
                     if (generation !== recordingGeneration.current) return;
                     committedText.current = joinWindows(committedText.current, recognizedText(result));
                     segmentPreview.current = "";
+                    lastPreview.current = committedText.current;
                     lastFlushTime.current = now;
                     publish(committedText.current);
                 } catch (error) {
@@ -290,6 +323,8 @@ export function useVoiceInput(
         const canStart = () => mounted.current && enabledRef.current && generation === cancelledGeneration.current;
         const interrupt = opts?.voiceInterrupt;
         starting.current = true;
+        captureLost.current = false;
+        setDeviceLost(false);
         autoStopRef.current = opts?.autoStopOnSilence ?? false;
 
         try {
@@ -307,6 +342,8 @@ export function useVoiceInput(
                     } catch (nativeError) {
                         if (!canStart()) return;
                         console.warn("[STT] Native mic start failed, falling back to WebRTC:", nativeError);
+                        captureLost.current = false;
+                        setDeviceLost(false);
                         await startWebCapture();
                     }
                 } else {
@@ -330,9 +367,11 @@ export function useVoiceInput(
             setPartialText("");
             committedText.current = "";
             segmentPreview.current = "";
+            lastPreview.current = "";
 
             // Start Snapshot Loop
             snapshotTimer.current = window.setInterval(performSnapshot, SNAPSHOT_INTERVAL);
+            if (captureLost.current) void stopRef.current?.();
 
         } catch (err) {
             console.error("Failed to start mic:", err);
@@ -351,7 +390,12 @@ export function useVoiceInput(
         if (!isRunning.current) return; // Guard against double-stop
         const generation = cancelledGeneration.current;
         const mayFinalize = () => !discard && enabledRef.current && generation === cancelledGeneration.current;
+        const interrupted = captureLost.current;
         isRunning.current = false;
+        if (interrupted) {
+            setState(VoiceState.Processing);
+            setVolume(0);
+        }
 
         // cleanup timers
         if (snapshotTimer.current) {
@@ -378,12 +422,17 @@ export function useVoiceInput(
                 const result = await commands.completeAudioStream();
                 const tail = recognizedText(result) || segmentPreview.current;
                 const fullText = joinWindows(committedText.current, tail);
-                if (fullText && mayFinalize()) onFinalTranscription(fullText);
+                const retained = interrupted && !tail ? lastPreview.current || fullText : fullText;
+                if (retained && mayFinalize()) {
+                    if (interrupted) onFinalTranscription(retained, true);
+                    else onFinalTranscription(retained);
+                }
             }
         } catch (error) {
             console.error("Final transcription failed:", error);
             // Keep confirmed prefixes, but never send stale or incomplete audio.
-            if (committedText.current && mayFinalize()) onFinalTranscription(committedText.current, true);
+            const retained = interrupted ? lastPreview.current || committedText.current : committedText.current;
+            if (retained && mayFinalize()) onFinalTranscription(retained, true);
         }
 
         captureTransport.current = null;
@@ -395,6 +444,7 @@ export function useVoiceInput(
         setPartialText("");
         committedText.current = "";
         segmentPreview.current = "";
+        lastPreview.current = "";
 
     }, [onFinalTranscription, stopCapture]);
 
@@ -429,6 +479,7 @@ export function useVoiceInput(
         state,
         volume,
         partialText,
+        deviceLost,
         start,
         stop,
         isListening: state === VoiceState.Listening

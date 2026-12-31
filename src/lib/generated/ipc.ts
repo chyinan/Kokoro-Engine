@@ -289,6 +289,7 @@ export const events = {
 	qqAuthorizationRequest: makeEvent<QqAuthorizationRequest_Serialize, QqAuthorizationRequest_Deserialize>("qq-authorization-request"),
 	showMainWindow: makeEvent<ShowMainWindow, ShowMainWindow>("show-main-window"),
 	sttMicAutoStop: makeEvent<SttMicAutoStop, SttMicAutoStop>("stt:mic-auto-stop"),
+	sttMicDeviceLost: makeEvent<SttMicDeviceLost, SttMicDeviceLost>("stt:mic-device-lost"),
 	sttMicVolume: makeEvent<MicVolumeEvent, MicVolumeEvent>("stt:mic-volume"),
 	sttSensevoiceLocalProgress: makeEvent<SenseVoiceLocalDownloadProgress_Serialize, SenseVoiceLocalDownloadProgress_Deserialize>("stt:sensevoice-local-progress"),
 	sttWakeWordDetected: makeEvent<SttWakeWordDetected, SttWakeWordDetected>("stt:wake-word-detected"),
@@ -3059,6 +3060,8 @@ export type SttConfig_Serialize = {
 };
 
 export type SttMicAutoStop = null;
+
+export type SttMicDeviceLost = null;
 
 export type SttProviderConfig = SttProviderConfig_Serialize | SttProviderConfig_Deserialize;
 

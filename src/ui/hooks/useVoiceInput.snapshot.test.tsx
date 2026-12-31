@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { commands, type TranscriptionResult_Serialize } from "@/lib/generated/ipc";
+import { commands, events, type TranscriptionResult_Serialize } from "@/lib/generated/ipc";
 import { deferred } from "@/lib/chat/__tests__/harness";
 import { useVoiceInput, VoiceState } from "./useVoiceInput";
 
@@ -17,6 +17,7 @@ vi.mock("@/lib/generated/ipc", () => ({
     events: {
         sttMicVolume: { listen: vi.fn(async () => vi.fn()) },
         sttMicAutoStop: { listen: vi.fn(async () => vi.fn()) },
+        sttMicDeviceLost: { listen: vi.fn(async () => vi.fn()) },
     },
 }));
 vi.mock("../../utils/env", () => ({ isTauriEnvironment: () => true }));
@@ -28,9 +29,10 @@ const partial = vi.fn<(text: string) => void>();
 let root: Root;
 let host: HTMLDivElement;
 let voice: ReturnType<typeof useVoiceInput>;
+let enabled = true;
 
 function Harness() {
-    voice = useVoiceInput(final, partial);
+    voice = useVoiceInput(final, partial, enabled);
     return null;
 }
 const transcript = (text: string, end: number): TranscriptionResult_Serialize => ({
@@ -40,6 +42,7 @@ const transcript = (text: string, end: number): TranscriptionResult_Serialize =>
 beforeEach(() => {
     vi.useFakeTimers();
     vi.clearAllMocks();
+    enabled = true;
     vi.mocked(commands.discardAudioStream).mockResolvedValue(null);
     vi.mocked(commands.stopNativeMic).mockResolvedValue(null);
     vi.mocked(commands.completeAudioStream).mockResolvedValue({ text: "", segments: [] });
@@ -215,4 +218,38 @@ it.each([
     await act(async () => root.render(<Harness />));
     await start(); await advance(26_000); await stop();
     expect(final).toHaveBeenCalledExactlyOnceWith(expected);
+});
+
+it("retains a text-only preview after a device fault and failed final recognition", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const payload = { text: "text-only preview", segments: [] };
+    vi.mocked(commands.snapshotAudioStream).mockResolvedValue(payload);
+    vi.mocked(commands.completeAudioStream).mockRejectedValue(new Error("offline"));
+    await act(async () => root.render(<Harness />));
+    await start(); await advance(2000);
+    expect(voice.partialText).toBe(payload.text);
+    const handler = vi.mocked(events.sttMicDeviceLost.listen).mock.calls[0][0];
+    await act(async () => handler({ event: "stt:mic-device-lost", id: 0, payload: null }));
+    expect(voice.state).toBe(VoiceState.Idle);
+    expect(final).toHaveBeenCalledExactlyOnceWith(payload.text, true);
+});
+
+it("discards a pending committed-window request on disable, respecting the new recording", async () => {
+    const commit = deferred<TranscriptionResult_Serialize>();
+    vi.mocked(commands.snapshotAudioStream).mockResolvedValue({ text: "", segments: [] });
+    vi.mocked(commands.pruneAudioBuffer).mockReturnValueOnce(commit.promise);
+    await act(async () => root.render(<Harness />));
+    await start(); await advance(26_000);
+    expect(commands.pruneAudioBuffer).toHaveBeenCalledTimes(1);
+    enabled = false;
+    await act(async () => root.render(<Harness />));
+    expect(voice.state).toBe(VoiceState.Idle);
+    expect(commands.discardAudioStream).toHaveBeenCalledTimes(2);
+    expect(commands.completeAudioStream).not.toHaveBeenCalled();
+    enabled = true;
+    await act(async () => root.render(<Harness />));
+    await start();
+    await act(async () => commit.resolve({ text: "abandoned recording", segments: [] }));
+    await stop();
+    expect(final).not.toHaveBeenCalled();
 });

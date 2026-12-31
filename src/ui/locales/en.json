@@ -1552,6 +1552,7 @@
             "camera_frame_attached": "Camera frame will be attached",
             "expand": "Expand input",
             "mic": {
+                "device_lost": "Microphone disconnected. Review any captured text, then try recording again.",
                 "start": "Start voice input",
                 "listening": "Listening... (click to stop)",
                 "speaking": "Speaking detected...",
