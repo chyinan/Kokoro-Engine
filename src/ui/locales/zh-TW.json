@@ -645,6 +645,7 @@
             "providers": {
                 "openai": "OpenAI Whisper (雲端)",
                 "openai_whisper": "OpenAI Whisper (雲端)",
+                "openai_transcribe": "OpenAI Transcribe (雲端)",
                 "whisper_cpp": "Whisper.cpp (本機)",
                 "faster_whisper": "Faster Whisper (本機)",
                 "local_whisper": "Local Whisper (通用)",
@@ -685,6 +686,7 @@
                 "placeholder": "例如：你好心音"
             },
             "info": {
+                "openai_transcribe": "將已錄製的音訊傳送至設定的檔案轉錄服務。預設目的地為 OpenAI，使用時需要 API 金鑰。",
                 "openai": "使用 OpenAI Whisper API。需要有效的 API Key。",
                 "whisper_cpp": "連線到位於 {{url}} 的本機 whisper.cpp 伺服器。",
                 "generic": "連線到本機 OpenAI 相容的 STT 伺服器。",

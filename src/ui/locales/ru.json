@@ -644,6 +644,7 @@
       "providers": {
         "openai": "OpenAI Whisper (облако)",
         "openai_whisper": "OpenAI Whisper (облако)",
+        "openai_transcribe": "OpenAI Transcribe (облако)",
         "whisper_cpp": "Whisper.cpp (локально)",
         "faster_whisper": "Faster Whisper (локально)",
         "local_whisper": "Локальный Whisper (общий)",
@@ -684,6 +685,7 @@
         "placeholder": "например, Hey Kokoro"
       },
       "info": {
+        "openai_transcribe": "Записанное аудио отправляется в настроенный API транскрипции файлов. По умолчанию это OpenAI; для него нужен API-ключ.",
         "openai": "Использует OpenAI Whisper API. Требуется действующий API-ключ.",
         "whisper_cpp": "Подключается к локальному серверу whisper.cpp на {{url}}.",
         "generic": "Подключается к локальному STT-серверу, совместимому с OpenAI.",

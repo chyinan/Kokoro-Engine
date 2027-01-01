@@ -11,12 +11,21 @@ use reqwest::Url;
 use serde::Deserialize;
 use std::time::Duration;
 
+/// Two file-transcription wire contracts; the endpoint or user-chosen model name
+/// alone does not tell us which form a self-hosted server accepts.
+#[derive(Clone, Copy)]
+pub(super) enum FileDialect {
+    WhisperVerbose,
+    JsonLanguages,
+}
+
 #[derive(Clone)]
 pub struct OpenAIWhisperProvider {
     provider_id: String,
     api_key: String,
     base_url: String,
     model: String,
+    dialect: FileDialect,
     client: reqwest::Client,
 }
 
@@ -27,6 +36,22 @@ impl OpenAIWhisperProvider {
         base_url: Option<String>,
         model: Option<String>,
     ) -> Result<Self, String> {
+        Self::with_dialect(
+            provider_id,
+            api_key,
+            base_url,
+            model,
+            FileDialect::WhisperVerbose,
+        )
+    }
+
+    pub(super) fn with_dialect(
+        provider_id: String,
+        api_key: String,
+        base_url: Option<String>,
+        model: Option<String>,
+        dialect: FileDialect,
+    ) -> Result<Self, String> {
         let client = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(300)) // 5 分钟默认超时，长音频需要更多时间
             .build()
@@ -36,7 +61,14 @@ impl OpenAIWhisperProvider {
             provider_id,
             api_key,
             base_url: base_url.unwrap_or_else(|| "https://api.openai.com/v1".to_string()),
-            model: model.unwrap_or_else(|| "whisper-1".to_string()),
+            model: model.unwrap_or_else(|| {
+                match dialect {
+                    FileDialect::WhisperVerbose => "whisper-1",
+                    FileDialect::JsonLanguages => "gpt-transcribe",
+                }
+                .into()
+            }),
+            dialect,
             client,
         })
     }
@@ -144,7 +176,27 @@ impl SttEngine for OpenAIWhisperProvider {
         let client = self.client.clone();
         let api_key = self.api_key.clone();
         let model = self.model.clone();
-        let language = language.map(|s| s.to_string());
+        let dialect = self.dialect;
+        let language = match dialect {
+            FileDialect::WhisperVerbose => language.map(str::to_owned),
+            FileDialect::JsonLanguages => {
+                let hint = language
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("auto"))
+                    .map(str::to_ascii_lowercase);
+                if hint.as_deref().is_some_and(|s| {
+                    !(((s.len() == 2 || s.len() == 3)
+                        && s.bytes().all(|b| b.is_ascii_alphabetic()))
+                        || matches!(s, "zh-cn" | "zh-tw" | "zh-hk"))
+                }) {
+                    return Err(SttError::ConfigError(
+                        "Unsupported language hint format for file transcription. Use auto, a language code (e.g. en or yue), or zh-cn/zh-tw/zh-hk.".into()
+                    ));
+                }
+                // The server decides which ISO codes it supports; never guess a replacement.
+                hint
+            }
+        };
         let mime_type = mime_type.to_string();
         let file_name = file_name.to_string();
         let url = transcription_url(&self.base_url);
@@ -168,13 +220,17 @@ impl SttEngine for OpenAIWhisperProvider {
                         .mime_str(&mime_type)
                         .unwrap();
 
+                    let (response_format, language_field) = match dialect {
+                        FileDialect::WhisperVerbose => ("verbose_json", "language"),
+                        FileDialect::JsonLanguages => ("json", "languages[]"),
+                    };
                     let mut form = multipart::Form::new()
                         .part("file", part)
                         .text("model", model)
-                        .text("response_format", "verbose_json");
+                        .text("response_format", response_format);
 
                     if let Some(lang) = &language {
-                        form = form.text("language", lang.clone());
+                        form = form.text(language_field, lang.clone());
                     }
 
                     client
