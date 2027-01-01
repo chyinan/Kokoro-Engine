@@ -43,9 +43,60 @@ struct SenseVoiceResponse {
 struct SenseVoiceItem {
     /// Clean text with emotion/event tags stripped
     clean_text: String,
-    /// Timestamp list: [[start_ms, end_ms, token], ...]
+    /// Optional alignment: current servers return millisecond pairs plus a
+    /// parallel word list; older integrations return [start_ms, end_ms, word].
     #[serde(default)]
-    timestamp: Vec<Vec<serde_json::Value>>,
+    timestamp: serde_json::Value,
+    #[serde(default)]
+    words: serde_json::Value,
+}
+
+impl SenseVoiceItem {
+    fn timed_words(&self) -> Option<Vec<TranscriptionSegment>> {
+        let rows = self.timestamp.as_array()?;
+        let separate_words = if rows.first()?.as_array()?.len() == 2 {
+            let words = self
+                .words
+                .as_array()
+                .filter(|words| words.len() == rows.len())?;
+            Some(words)
+        } else {
+            None
+        };
+
+        let mut previous = None;
+        rows.iter()
+            .enumerate()
+            .map(|(i, row)| {
+                let row = row.as_array()?;
+                let token = match (separate_words, row.as_slice()) {
+                    (Some(words), [_, _]) => words[i].as_str()?,
+                    (None, [_, _, token, ..]) => token.as_str()?,
+                    _ => return None,
+                }
+                .trim();
+                let (start_ms, end_ms) = (row[0].as_f64()?, row[1].as_f64()?);
+                let start = (start_ms / 1000.0) as f32;
+                let end = (end_ms / 1000.0) as f32;
+                if token.is_empty()
+                    || !start.is_finite()
+                    || !end.is_finite()
+                    || start_ms < 0.0
+                    || end_ms < start_ms
+                    || previous.is_some_and(|(s, e)| start_ms < s || end_ms < e)
+                {
+                    return None;
+                }
+                previous = Some((start_ms, end_ms));
+                Some(TranscriptionSegment {
+                    start,
+                    end,
+                    text: token.into(),
+                    confidence: None,
+                })
+            })
+            .collect()
+    }
 }
 
 // ── SttEngine impl ──────────────────────────────────────
@@ -135,45 +186,123 @@ impl SttEngine for SenseVoiceProvider {
         let item = &resp.result[0];
         let text = item.clean_text.trim().to_string();
 
-        // Build segments from timestamp array [[start_ms, end_ms, token], ...]
-        let segments: Vec<TranscriptionSegment> = item
-            .timestamp
-            .iter()
-            .filter_map(|entry| {
-                if entry.len() < 3 {
-                    return None;
-                }
-                let start = entry[0].as_f64()? as f32 / 1000.0;
-                let end = entry[1].as_f64()? as f32 / 1000.0;
-                let token = entry[2].as_str()?.trim().to_string();
-                if token.is_empty() {
-                    return None;
-                }
-                Some(TranscriptionSegment {
-                    start,
-                    end,
-                    text: token,
-                    confidence: None,
-                })
-            })
-            .collect();
-
-        // If no timestamp data, create a single segment spanning the whole clip
-        let segments = if segments.is_empty() && !text.is_empty() {
-            vec![TranscriptionSegment {
-                start: 0.0,
-                end: audio.duration_seconds(),
-                text: text.clone(),
-                confidence: None,
-            }]
-        } else {
-            segments
-        };
+        // Alignment is optional; never turn missing/malformed timing into precise-looking data.
+        let segments = item.timed_words().unwrap_or_default();
 
         Ok(TranscriptionResult {
             text,
             segments,
             processing_time: start_time.elapsed(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::stt::{
+        config::SttConfig,
+        interface::{AudioChunk, AudioSource},
+        service::SttService,
+    };
+    use serde_json::{json, Value};
+    use std::sync::Arc;
+    use wiremock::{matchers::path, Mock, MockServer, ResponseTemplate};
+
+    #[tokio::test]
+    async fn optional_word_alignment_is_not_a_whole_clip_guess() {
+        let server = MockServer::start().await;
+        type Case = (&'static str, Value, Vec<(&'static str, f32, f32)>);
+        let cases: Vec<Case> = vec![
+            (
+                "current",
+                json!({"timestamp":[[100,300],[310,500]],"words":["two","words"]}),
+                vec![("two", 0.1, 0.3), ("words", 0.31, 0.5)],
+            ),
+            (
+                "legacy",
+                json!({"timestamp":[[100,300,"two"],[310,500,"words"]]}),
+                vec![("two", 0.1, 0.3), ("words", 0.31, 0.5)],
+            ),
+            ("missing", json!({}), vec![]),
+            (
+                "unordered_start",
+                json!({"timestamp":[[400,600],[100,700]],"words":["two","words"]}),
+                vec![],
+            ),
+            (
+                "unordered_end",
+                json!({"timestamp":[[100,600],[200,500]],"words":["two","words"]}),
+                vec![],
+            ),
+            (
+                "overlap",
+                json!({"timestamp":[[100,400],[300,500]],"words":["two","words"]}),
+                vec![("two", 0.1, 0.4), ("words", 0.3, 0.5)],
+            ),
+            (
+                "beyond_representable_secs",
+                json!({"timestamp":[[100,1e300]],"words":["two"]}),
+                vec![],
+            ),
+            (
+                "unpaired",
+                json!({"timestamp":[[100,300],[310,500]],"words":["two"]}),
+                vec![],
+            ),
+            (
+                "negative",
+                json!({"timestamp":[[-1,300,"two"],[310,500,"words"]]}),
+                vec![],
+            ),
+            (
+                "backwards",
+                json!({"timestamp":[[350,300],[310,500]],"words":["two","words"]}),
+                vec![],
+            ),
+            (
+                "empty_word",
+                json!({"timestamp":[[100,300],[310,500]],"words":[" ","words"]}),
+                vec![],
+            ),
+            (
+                "bad_schema",
+                json!({"timestamp":"not an alignment","words":"not aligned"}),
+                vec![],
+            ),
+            (
+                "mixed",
+                json!({"timestamp":[[100,300],[310,500,"words"]],"words":["two","words"]}),
+                vec![],
+            ),
+        ];
+        let audio = AudioSource::Chunk(AudioChunk {
+            samples: Arc::new(vec![0.0; 16000]),
+            sample_rate: 16000,
+        });
+        for (id, mut response, expected) in cases {
+            response["clean_text"] = json!("two words");
+            Mock::given(path(format!("/{id}/api/v1/asr")))
+                .respond_with(
+                    ResponseTemplate::new(200).set_body_json(json!({"result":[response]})),
+                )
+                .expect(1)
+                .mount(&server)
+                .await;
+            let config: SttConfig=serde_json::from_value(json!({"active_provider":"chosen","providers":[
+                {"id":"chosen","provider_type":"sensevoice","base_url":format!("{}/{id}",server.uri())}
+            ]})).unwrap();
+            let result = SttService::init_from_config(&config)
+                .await
+                .transcribe(&audio, None)
+                .await
+                .unwrap();
+            assert_eq!(result.text, "two words", "{id}");
+            let observed = result
+                .segments
+                .iter()
+                .map(|s| (s.text.as_str(), s.start, s.end))
+                .collect::<Vec<_>>();
+            assert_eq!(observed, expected, "{id}");
+        }
     }
 }
