@@ -61,6 +61,20 @@ it("uses the preloaded STT baseline while the first refresh is still pending", a
     expect(saveSttConfig).toHaveBeenCalledExactlyOnceWith({ ...stt, language: "ja", auto_send: true });
 });
 
+it("a failed STT read cannot block normal TTS or persist a stale input route", async () => {
+    vi.mocked(getSttConfig).mockRejectedValueOnce(new Error("invalid STT settings"));
+    await act(async () => root.render(<Panel />));
+    expect(speech.sttReadFailed).toBe(true);
+    expect(speech.sttProps).toBeNull();
+    expect(speech.ttsProps.ttsConfig).toEqual(tts);
+    const edited = { ...tts, queue: { max_concurrent: 3 } };
+    act(() => speech.ttsProps.onTtsConfigChange(edited));
+    await act(async () => speech.saveTts(speech.captureRead()));
+    await act(async () => speech.saveStt(speech.captureRead()));
+    expect(saveTtsConfig).toHaveBeenCalledExactlyOnceWith(edited);
+    expect(saveSttConfig).not.toHaveBeenCalled();
+});
+
 it("keeps a committed TTS edit when an earlier provider refresh returns", async () => {
     await act(async () => root.render(<Panel />));
     let finish!: (config: TtsSystemConfig) => void;

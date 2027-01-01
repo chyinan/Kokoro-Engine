@@ -35,7 +35,7 @@ pub async fn transcribe_audio(
 pub async fn get_stt_config(state: State<'_, SttService>) -> Result<SttConfig, KokoroError> {
     let app_data = crate::utils::paths::app_data_dir();
     let config_path = app_data.join("stt_config.json");
-    Ok(state.load_config_with_defaults(&config_path).await)
+    state.try_load_config_with_defaults(&config_path).await
 }
 
 /// Save STT config to disk and hot-reload providers.

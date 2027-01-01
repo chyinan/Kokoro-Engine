@@ -642,6 +642,7 @@
             }
         },
         "stt": {
+            "recovery": "Speech input settings could not be loaded. Wait for any settings restore to finish, or restore stt_config.json from a known-good backup and restart Kokoro. This screen will not overwrite the file.",
             "error_invalid_config": "Error: Invalid STT Configuration",
             "voice_input": {
                 "title": "Voice Input",

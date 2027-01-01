@@ -642,6 +642,7 @@
             }
         },
         "stt": {
+            "recovery": "无法读取语音输入设置。请等设置恢复完成，或用可靠备份恢复 stt_config.json 后重启 Kokoro。本页不会覆盖原文件。",
             "error_invalid_config": "错误：无效的语音转文字配置",
             "voice_input": {
                 "title": "语音输入",

@@ -3,6 +3,8 @@
 // pattern: Mixed (unavoidable)
 // Reason: 该文件同时承载纯数据配置定义与文件系统读写封装，当前项目已将配置入口集中在这里，Phase 1 先做低侵入扩展。
 
+pub(crate) mod stt_store;
+
 use crate::error::KokoroError;
 use serde::de::DeserializeOwned;
 use serde::Serialize;

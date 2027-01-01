@@ -1,8 +1,6 @@
 //! STT Service — manages providers and routes transcription requests.
 
-use super::config::{
-    default_providers_pub, load_config, save_config, SttConfig, SttProviderConfig,
-};
+use super::config::{default_providers_pub, save_config, SttConfig, SttProviderConfig};
 use super::interface::{AudioSource, SttEngine, SttError, TranscriptionResult};
 use super::openai::{FileDialect, OpenAIWhisperProvider};
 use super::sensevoice::SenseVoiceProvider;
@@ -201,8 +199,24 @@ impl SttService {
 
     /// Merge missing defaults without letting a stale disk read overwrite a save.
     pub async fn load_config_with_defaults(&self, path: &Path) -> SttConfig {
-        let _config = self.config.write().await;
-        let mut config = load_config(path);
+        self.try_load_config_with_defaults(path)
+            .await
+            .unwrap_or_else(|_| super::config::paused_config())
+    }
+
+    pub async fn try_load_config_with_defaults(
+        &self,
+        path: &Path,
+    ) -> Result<SttConfig, KokoroError> {
+        let mut current = self.config.write().await;
+        let mut config = match crate::config::stt_store::load(path) {
+            Ok(config) => config,
+            Err(e) => {
+                *current = super::config::paused_config();
+                self.providers.write().await.clear();
+                return Err(e);
+            }
+        };
         let mut changed = false;
         for mut provider in default_providers_pub() {
             if !config.providers.iter().any(|p| p.id == provider.id) {
@@ -217,7 +231,7 @@ impl SttService {
                 tracing::warn!(target: "stt", "Failed to persist merged default STT providers: {error}");
             }
         }
-        config
+        Ok(config)
     }
 
     /// Called on the native mic worker. A settings commit and the actual
@@ -265,7 +279,13 @@ impl SttService {
 
         let mut current_config = self.config.write().await;
         let mut providers = self.providers.write().await;
-        save_config(path, &config)?;
+        if let Err(error) = save_config(path, &config) {
+            if crate::config::stt_store::load(path).is_err() {
+                *current_config = super::config::paused_config();
+                providers.clear();
+            }
+            return Err(error);
+        }
         *providers = new_providers;
         *current_config = config;
         tracing::info!(target: "stt", "Reloaded with {} provider(s)", providers.len());
@@ -302,7 +322,7 @@ mod tests {
                 .unwrap()
                 .enabled
         );
-        let persisted = load_config(&path);
+        let persisted = crate::stt::config::load_config(&path);
         assert!(
             !persisted
                 .providers

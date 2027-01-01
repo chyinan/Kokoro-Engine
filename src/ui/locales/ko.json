@@ -633,6 +633,7 @@
             }
         },
         "stt": {
+            "recovery": "음성 입력 설정을 읽을 수 없습니다. 설정 복원이 끝날 때까지 기다리거나 정상 백업에서 stt_config.json을 복원한 뒤 Kokoro를 다시 시작하세요. 이 화면은 원본 파일을 덮어쓰지 않습니다.",
             "error_invalid_config": "오류: 잘못된 STT 구성",
             "voice_input": {
                 "title": "음성 입력",

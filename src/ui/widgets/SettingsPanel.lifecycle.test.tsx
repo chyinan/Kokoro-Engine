@@ -2358,6 +2358,28 @@ describe("SettingsPanel persona lifecycle and isolation", () => {
     setItemSpy.mockRestore();
   });
 
+  it("shows recovery guidance and does not save a stale STT draft when storage cannot be read", async () => {
+    const before: SttConfig = {
+      active_provider: "removed-local", providers: [{ id: "remote", provider_type: "openai_whisper", enabled: true }],
+      auto_send: false, continuous_listening: false, wake_word_enabled: false,
+    };
+    vi.mocked(getSttConfig).mockRejectedValueOnce(new Error("unavailable storage"));
+    const openTab = (activeTab: "tts" | "stt") => act(async () => root.render(createElement(SettingsPanel, {
+      isOpen: true, onClose: vi.fn(), activeTab, sttConfig: before,
+      activeCharacterId: char1.id, characters: [char1, char2],
+      backgroundControls: { ...dummyBackgroundControls(), config: DEFAULT_BACKGROUND_CONFIG },
+      displayMode: "full", onDisplayModeChange: vi.fn(), customModelPath: null,
+      onCustomModelChange: vi.fn(), renderFps: 60, onRenderFpsChange: vi.fn(),
+      onActivateCharacter: vi.fn(), onCharacterRuntimeChange: vi.fn(),
+    })));
+    await openTab("tts");
+    await openTab("stt");
+    expect(container.textContent).toContain("settings.stt.recovery");
+    expect(container.querySelector('[role="switch"][aria-label="settings.stt.voice_input.title"]')).toBeNull();
+    await saveSettings();
+    expect(saveSttConfig).not.toHaveBeenCalled();
+  });
+
   it("saving the panel without choosing a provider does not change an unavailable STT route", async () => {
     const before: SttConfig = {
       active_provider: "removed-local", providers: [{ id: "remote", provider_type: "openai_whisper", enabled: true }],

@@ -75,6 +75,7 @@ export function useSpeechSettingsDraft(
     const [ttsVoices, setTtsVoices] = useState<VoiceProfile[]>([]);
     const [isTtsLoading, setIsTtsLoading] = useState(false);
     const [localTtsConfig, setLocalTtsConfig] = useState<TtsSystemConfig | null>(null);
+    const [sttReadFailed, setSttReadFailed] = useState(false);
     const [localSttConfig, setLocalSttConfig] = useState<SttConfig | null>(initialSttConfig ?? null);
     const baselineTtsConfigRef = useRef<TtsSystemConfig | null>(null);
     const baselineSttConfigRef = useRef(localSttConfig);
@@ -86,12 +87,18 @@ export function useSpeechSettingsDraft(
         const previousTts = baselineTtsConfigRef.current;
         const previousStt = baselineSttConfigRef.current;
         setIsTtsLoading(true);
+        const sttRead = getSttConfig().catch(() => null).then(sttConfig => {
+            if (openRevisionRef.current !== sessionRevision || ttsRefreshRevisionRef.current !== refreshRevision
+                || baselineSttConfigRef.current !== previousStt) return;
+            setSttReadFailed(sttConfig === null);
+            setLocalSttConfig(current => sttConfig === null ? null : retainEdits(previousStt, current, sttConfig));
+            baselineSttConfigRef.current = sttConfig;
+        });
         try {
-            const [providers, voices, ttsConfig, sttConfig] = await Promise.all([
+            const [providers, voices, ttsConfig] = await Promise.all([
                 listTtsProviders(),
                 listTtsVoices(),
                 getTtsConfig(),
-                getSttConfig(),
             ]);
             if (openRevisionRef.current !== sessionRevision || ttsRefreshRevisionRef.current !== refreshRevision) return;
             // A completed save supersedes a read started before it.
@@ -101,17 +108,14 @@ export function useSpeechSettingsDraft(
                 setLocalTtsConfig(current => retainEdits(previousTts, current, ttsConfig));
                 baselineTtsConfigRef.current = ttsConfig;
             }
-            if (baselineSttConfigRef.current === previousStt) {
-                setLocalSttConfig(current => retainEdits(previousStt, current, sttConfig));
-                baselineSttConfigRef.current = sttConfig;
-            }
         } catch (e) {
-            console.error("[SettingsPanel] Failed to fetch speech settings:", e);
+            console.error("[SettingsPanel] Failed to fetch TTS settings:", e);
         } finally {
             if (openRevisionRef.current === sessionRevision && ttsRefreshRevisionRef.current === refreshRevision) {
                 setIsTtsLoading(false);
             }
         }
+        await sttRead;
     };
 
     useEffect(() => {
@@ -256,5 +260,5 @@ export function useSpeechSettingsDraft(
         voiceInterrupt,
         onVoiceInterruptChange: setVoiceInterrupt,
     };
-    return { ttsProps, sttProps, captureRead, saveStt, saveTts, runtimeChange, commitPlayback, reset };
+    return { ttsProps, sttProps, sttReadFailed, captureRead, saveStt, saveTts, runtimeChange, commitPlayback, reset };
 }
