@@ -61,7 +61,12 @@ impl ImageGenProvider for StableDiffusionProvider {
         let url = format!("{}/sdapi/v1/txt2img", self.base_url.trim_end_matches('/'));
 
         // Parse size string "1024x1024" -> (1024, 1024)
-        let (width, height) = parse_size(&params.size).unwrap_or((512, 512));
+        let (width, height) = match params.size.as_deref() {
+            Some(value) => parse_size(value).ok_or_else(|| ImageGenError::ConfigError(
+                "SD image size must be positive WIDTHxHEIGHT within the host image decoding budget".into()
+            ))?,
+            None => (512, 512),
+        };
 
         let steps = match params.quality.as_deref() {
             Some("hd") | Some("high") | Some("best") => 50,
@@ -142,14 +147,13 @@ impl ImageGenProvider for StableDiffusionProvider {
     }
 }
 
-fn parse_size(size_str: &Option<String>) -> Option<(u32, u32)> {
-    if let Some(s) = size_str {
-        let parts: Vec<&str> = s.split('x').collect();
-        if parts.len() == 2 {
-            if let (Ok(w), Ok(h)) = (parts[0].parse::<u32>(), parts[1].parse::<u32>()) {
-                return Some((w, h));
-            }
-        }
-    }
-    None
+fn parse_size(size: &str) -> Option<(u32, u32)> {
+    let (width, height) = size.split_once('x')?;
+    let (width, height) = (width.parse::<u32>().ok()?, height.parse::<u32>().ok()?);
+    let pixels = u64::from(width) * u64::from(height);
+    // Even an 8-bit single-channel decoded image needs one byte per pixel.
+    // This is a host allocation floor, not a guessed model-specific size limit.
+    let budget = image::Limits::default().max_alloc;
+    (width > 0 && height > 0 && budget.is_none_or(|bytes| pixels <= bytes))
+        .then_some((width, height))
 }
