@@ -174,10 +174,21 @@ impl Default for SttConfig {
     }
 }
 
+pub(crate) fn paused_config() -> SttConfig {
+    SttConfig {
+        active_provider: String::new(),
+        providers: Vec::new(),
+        ..SttConfig::default()
+    }
+}
+
 pub fn load_config(path: &Path) -> SttConfig {
-    crate::config::load_json_config(path, "STT")
+    crate::config::stt_store::load(path).unwrap_or_else(|error| {
+        tracing::warn!(target: "stt", "STT settings unavailable: {error}");
+        paused_config()
+    })
 }
 
 pub fn save_config(path: &Path, config: &SttConfig) -> Result<(), KokoroError> {
-    crate::config::save_json_config(path, config, "STT")
+    crate::config::stt_store::save(path, config)
 }

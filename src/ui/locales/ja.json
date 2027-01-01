@@ -636,6 +636,7 @@
             }
         },
         "stt": {
+            "recovery": "音声入力設定を読み込めませんでした。設定の復元が完了するのを待つか、正常なバックアップから stt_config.json を復元して Kokoro を再起動してください。この画面では元のファイルを上書きしません。",
             "error_invalid_config": "エラー：無効なSTT設定",
             "voice_input": {
                 "title": "音声入力",

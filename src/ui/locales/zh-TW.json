@@ -637,6 +637,7 @@
             }
         },
         "stt": {
+            "recovery": "無法讀取語音輸入設定。請等設定還原完成，或使用可靠的備份還原 stt_config.json 後重新啟動 Kokoro。此頁面不會覆寫原檔。",
             "error_invalid_config": "錯誤：無效的語音轉文字設定",
             "voice_input": {
                 "title": "語音輸入",

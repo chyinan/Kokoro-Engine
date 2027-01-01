@@ -739,7 +739,9 @@ export default function SettingsPanel(props: SettingsPanelProps) {
                     </>
                 ))}
                 {renderTab("tts", () => <TtsTab {...speech.ttsProps} />)}
-                {renderTab("stt", () => speech.sttProps && <SttTab {...speech.sttProps} />)}
+                {renderTab("stt", () => speech.sttReadFailed
+                    ? <p role="alert">{t("settings.stt.recovery")}</p>
+                    : speech.sttProps && <SttTab {...speech.sttProps} />)}
                 {renderTab("model", active => (
                     <ModelTab
                         isActive={active}
