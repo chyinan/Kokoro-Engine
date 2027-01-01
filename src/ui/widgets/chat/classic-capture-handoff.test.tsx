@@ -77,7 +77,7 @@ describe("classic wake to foreground microphone handoff", () => {
         stops = 0; mounted = true;
     });
 
-    async function mount(options: { lateWake?: boolean; unknownManualRelease?: boolean; lateManual?: boolean; failActiveStop?: boolean; wakeWord?: boolean } = {}) {
+    async function mount(options: { authority?: Promise<boolean>; lateWake?: boolean; unknownManualRelease?: boolean; lateManual?: boolean; failActiveStop?: boolean; wakeWord?: boolean } = {}) {
         if (options.wakeWord) {
             localStorage.setItem("kokoro_stt_continuous_listening", "false");
             localStorage.setItem("kokoro_wake_word_enabled", "true");
@@ -91,6 +91,7 @@ describe("classic wake to foreground microphone handoff", () => {
         const stopWakeGate = new Promise<void>((resolve,reject) => {releaseWake = resolve; rejectWake = reject;});
         void stopWakeGate.catch(() => {});
         vi.mocked(invoke).mockImplementation(async command => {
+            if (command === "can_start_background_stt") return options.authority ?? true;
             if (command === "start_native_wake_word") {
                 stopAcknowledged = false;
                 if (++startCount === 1 && holdFirstWakeStart) await startWakeGate;
@@ -135,6 +136,18 @@ describe("classic wake to foreground microphone handoff", () => {
         expect(button.disabled).toBe(false);
         await act(async () => button.click());
     }
+
+    it.each([false, true])("does not start from a stale cached mode while permission is pending or denied (wake=%s)", async wakeWord => {
+        let resolve!: (allowed: boolean) => void;
+        const authority = new Promise<boolean>(r => { resolve = r; });
+        await mount({ wakeWord, authority });
+        expect(invoke).toHaveBeenCalledWith("can_start_background_stt", { wakePhrase: wakeWord ? "hello" : null }, undefined);
+        const starts = () => vi.mocked(invoke).mock.calls.filter(([k]) => k === "start_native_wake_word" || k === "reserve_web_voice_capture");
+        expect(starts()).toHaveLength(0);
+        await act(async () => { resolve(false); });
+        expect(starts()).toHaveLength(0);
+        expect(webMic).not.toHaveBeenCalled();
+    });
 
     it("manual microphone start must wait for active wake capture to stop", async () => {
         await mount();

@@ -164,6 +164,7 @@ pub(crate) fn builder() -> Builder<Wry> {
             commands::stt::transcribe_audio,
             commands::stt::get_stt_config,
             commands::stt::save_stt_config,
+            commands::stt::can_start_background_stt,
             commands::stt::transcribe_wake_word_audio,
             commands::stt::reserve_web_voice_capture,
             commands::stt::finish_web_voice_capture,

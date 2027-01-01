@@ -238,7 +238,7 @@ export function useWakeWord({ wakeWord = "", enabled, mode = "wake_word", sessio
     ) => {
         try {
             if (modeRef.current === "speech") {
-                const text: string = await commands.transcribeWakeWordAudio(samples);
+                const text: string = await commands.transcribeWakeWordAudio(samples, null);
                 if (
                     captureGeneration !== captureGenerationRef.current
                     || captureOwner !== startOwnerRef.current
@@ -249,7 +249,7 @@ export function useWakeWord({ wakeWord = "", enabled, mode = "wake_word", sessio
                 }
                 return;
             }
-            const text: string = await commands.transcribeWakeWordAudio(samples);
+            const text: string = await commands.transcribeWakeWordAudio(samples, wakeWordRef.current);
             if (
                 captureGeneration !== captureGenerationRef.current
                 || captureOwner !== startOwnerRef.current
@@ -446,13 +446,17 @@ export function useWakeWord({ wakeWord = "", enabled, mode = "wake_word", sessio
         // Stop invalidates the generation even if there is no replacement owner.
         const current = () => enabledRef.current && !suspendedRef.current && startOwnerRef.current === owner
             && captureGenerationRef.current === captureGeneration;
+        const phrase = modeRef.current === "speech" ? null : wakeWordRef.current;
+        const authorized = async () => current() && await commands.canStartBackgroundStt(phrase) === true && current();
         const work = (async () => {
             try {
+                // WebView flags are UI hints, not permission to open a microphone.
+                if (!await authorized()) return;
                 if (isTauriEnvironment()) {
                     try {
                         await startNativeCapture(owner, current);
                     } catch (error) {
-                        if (!current()) return;
+                        if (!await authorized()) return;
                         console.warn("[WakeWord] Native wake word start failed, falling back to WebRTC:", error);
                         await startWebCapture();
                     }

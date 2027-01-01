@@ -50,6 +50,16 @@ pub async fn save_stt_config(
     state.save_and_reload(&config_path, config).await
 }
 
+/// Check the currently selected background mode and route without returning provider credentials.
+#[command]
+#[specta::specta]
+pub async fn can_start_background_stt(
+    state: State<'_, SttService>,
+    wake_phrase: Option<String>,
+) -> Result<bool, KokoroError> {
+    Ok(state.allows_background(wake_phrase.as_deref()).await)
+}
+
 /// Transcribe a short raw PCM audio clip (float32, 16kHz mono) for wake word detection.
 /// Does NOT use the streaming buffer — fire-and-forget one-shot transcription.
 #[command]
@@ -57,6 +67,7 @@ pub async fn save_stt_config(
 pub async fn transcribe_wake_word_audio(
     state: State<'_, SttService>,
     samples: Vec<f32>,
+    wake_phrase: Option<String>,
 ) -> Result<String, KokoroError> {
     if samples.is_empty() {
         return Ok(String::new());
@@ -66,7 +77,7 @@ pub async fn transcribe_wake_word_audio(
         sample_rate: 16000,
     };
     let result = state
-        .transcribe(&AudioSource::Chunk(chunk), None)
+        .transcribe_background(&AudioSource::Chunk(chunk), wake_phrase.as_deref())
         .await
         .map_err(|e| KokoroError::Stt(e.to_string()))?;
     Ok(result.text)
