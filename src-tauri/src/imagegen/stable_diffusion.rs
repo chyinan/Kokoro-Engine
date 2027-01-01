@@ -7,17 +7,21 @@ use serde_json::Value;
 
 pub struct StableDiffusionProvider {
     id: String,
-    base_url: String,       // Defaults to "http://127.0.0.1:7860"
-    _model: Option<String>, // Optional checkpoint override (not always supported nicely via API without extra call, so maybe just ignored or used for SDXL refiner)
+    base_url: String,
+    checkpoint: Option<String>,
     client: Client,
 }
+
+#[cfg(test)]
+#[path = "stable_diffusion_checkpoint_tests.rs"]
+mod checkpoint_tests;
 
 impl StableDiffusionProvider {
     pub fn new(id: String, base_url: Option<String>, model: Option<String>) -> Self {
         Self {
             id,
             base_url: base_url.unwrap_or_else(|| "http://127.0.0.1:7860".to_string()),
-            _model: model,
+            checkpoint: model.map(|m| m.trim().to_owned()).filter(|m| !m.is_empty()),
             client: Client::builder()
                 .timeout(std::time::Duration::from_secs(300))
                 .no_proxy()
@@ -25,6 +29,17 @@ impl StableDiffusionProvider {
                 .unwrap_or_default(),
         }
     }
+}
+
+#[derive(Serialize, Clone)]
+struct SdCheckpointSelection {
+    override_settings: SdCheckpointOverride,
+    override_settings_restore_afterwards: bool,
+}
+
+#[derive(Serialize, Clone)]
+struct SdCheckpointOverride {
+    sd_model_checkpoint: String,
 }
 
 #[derive(Serialize, Clone)]
@@ -39,6 +54,8 @@ struct SdTxt2ImgRequest {
     cfg_scale: f32,
     sampler_name: Option<String>,
     batch_size: usize,
+    #[serde(flatten)]
+    checkpoint: Option<SdCheckpointSelection>,
 }
 
 #[async_trait]
@@ -85,6 +102,12 @@ impl ImageGenProvider for StableDiffusionProvider {
             width,
             height,
             steps,
+            checkpoint: self.checkpoint.as_ref().map(|name| SdCheckpointSelection {
+                override_settings: SdCheckpointOverride {
+                    sd_model_checkpoint: name.clone(),
+                },
+                override_settings_restore_afterwards: true,
+            }),
             cfg_scale: 7.0,
             sampler_name: Some("Euler a".to_string()),
             // Note: Trait only supports returning one image, but we honor 'n' request
