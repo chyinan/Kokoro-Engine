@@ -3,9 +3,7 @@
 //! Chat requests use the OpenAI-compatible `/v1` endpoints, while API-page
 //! metadata is read from llama.cpp-specific routes such as `/props`.
 
-use async_openai::config::OpenAIConfig;
 use async_openai::types::chat::ChatCompletionRequestMessage;
-use async_openai::Client;
 use async_trait::async_trait;
 use futures::Stream;
 use serde::{Deserialize, Serialize};
@@ -14,8 +12,7 @@ use std::pin::Pin;
 use std::time::Duration;
 
 use crate::llm::provider::{
-    build_openai_client, create_chat, create_chat_stream, create_chat_stream_with_tools, LlmParams,
-    LlmProvider, LlmStreamEvent, LlmToolDefinition,
+    LlmChatMessage, LlmParams, LlmProvider, LlmStreamEvent, LlmToolDefinition, OpenAIProvider,
 };
 
 const DEFAULT_LLAMA_CPP_BASE_URL: &str = "http://127.0.0.1:8080";
@@ -31,9 +28,7 @@ pub struct LlamaCppStatus {
 }
 
 pub struct LlamaCppProvider {
-    client: Client<OpenAIConfig>,
-    model: String,
-    provider_id: String,
+    inner: OpenAIProvider,
 }
 
 impl LlamaCppProvider {
@@ -43,9 +38,12 @@ impl LlamaCppProvider {
         );
 
         Self {
-            client: build_openai_client("llama.cpp".to_string(), Some(compat_base)),
-            model: model.unwrap_or_default(),
-            provider_id,
+            inner: OpenAIProvider::new(
+                "llama.cpp".to_string(),
+                Some(compat_base),
+                Some(model.unwrap_or_default()),
+            )
+            .with_id(provider_id),
         }
     }
 
@@ -132,7 +130,7 @@ impl LlmProvider for LlamaCppProvider {
         messages: Vec<ChatCompletionRequestMessage>,
         options: Option<LlmParams>,
     ) -> Result<String, String> {
-        create_chat(&self.client, &self.model, messages, options).await
+        self.inner.chat(messages, options).await
     }
 
     async fn chat_stream(
@@ -140,7 +138,7 @@ impl LlmProvider for LlamaCppProvider {
         messages: Vec<ChatCompletionRequestMessage>,
         options: Option<LlmParams>,
     ) -> Result<Pin<Box<dyn Stream<Item = Result<String, String>> + Send>>, String> {
-        create_chat_stream(&self.client, &self.model, messages, options).await
+        self.inner.chat_stream(messages, options).await
     }
 
     async fn chat_stream_with_tools(
@@ -149,15 +147,44 @@ impl LlmProvider for LlamaCppProvider {
         options: Option<LlmParams>,
         tools: Vec<LlmToolDefinition>,
     ) -> Result<Pin<Box<dyn Stream<Item = Result<LlmStreamEvent, String>> + Send>>, String> {
-        create_chat_stream_with_tools(&self.client, &self.model, messages, options, tools).await
+        self.inner
+            .chat_stream_with_tools(messages, options, tools)
+            .await
     }
 
     fn supports_native_tools(&self) -> bool {
         true
     }
 
+    async fn chat_rich(
+        &self,
+        messages: Vec<LlmChatMessage>,
+        options: Option<LlmParams>,
+    ) -> Result<String, String> {
+        self.inner.chat_rich(messages, options).await
+    }
+
+    async fn chat_stream_rich(
+        &self,
+        messages: Vec<LlmChatMessage>,
+        options: Option<LlmParams>,
+    ) -> Result<Pin<Box<dyn Stream<Item = Result<LlmStreamEvent, String>> + Send>>, String> {
+        self.inner.chat_stream_rich(messages, options).await
+    }
+
+    async fn chat_stream_with_tools_rich(
+        &self,
+        messages: Vec<LlmChatMessage>,
+        options: Option<LlmParams>,
+        tools: Vec<LlmToolDefinition>,
+    ) -> Result<Pin<Box<dyn Stream<Item = Result<LlmStreamEvent, String>> + Send>>, String> {
+        self.inner
+            .chat_stream_with_tools_rich(messages, options, tools)
+            .await
+    }
+
     fn id(&self) -> &str {
-        &self.provider_id
+        self.inner.id()
     }
 }
 

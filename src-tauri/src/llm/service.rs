@@ -602,7 +602,9 @@ fn try_build_from_provider_config(
         "ollama" => {
             let model = cfg.model.clone().unwrap_or_else(|| "llama3".to_string());
             tracing::info!(target: "llm", "Initializing Ollama provider: model={}", model);
-            Ok(Box::new(OllamaProvider::new(cfg.base_url.clone(), model)))
+            Ok(Box::new(
+                OllamaProvider::new(cfg.base_url.clone(), model).with_id(cfg.id.clone()),
+            ))
         }
         "llama_cpp" => {
             let model = cfg.model.clone().or_else(|| {

@@ -12,3 +12,6 @@ pub mod provider;
 pub mod responses;
 mod responses_protocol;
 pub mod service;
+
+#[cfg(test)]
+mod local_chat_tests;
