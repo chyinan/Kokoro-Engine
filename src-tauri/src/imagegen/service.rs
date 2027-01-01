@@ -31,6 +31,7 @@ pub struct ImageGenService {
 
 struct ConfiguredProvider {
     provider: Box<dyn ImageGenProvider>,
+    size: Option<String>,
     prompt_prefix: Option<String>,
     negative_prompt: Option<String>,
 }
@@ -79,6 +80,7 @@ impl ProviderSet {
             id,
             Arc::new(ConfiguredProvider {
                 provider,
+                size: config.size.clone(),
                 prompt_prefix: config.prompt_prefix.clone(),
                 negative_prompt: config.negative_prompt.clone(),
             }),
@@ -272,8 +274,11 @@ impl ImageGenService {
             )));
         }
 
+        gen_params.size = normalized_size(gen_params.size.as_deref())
+            .or_else(|| normalized_size(selected.size.as_deref()))
+            .map(str::to_owned);
         if gen_params.size.as_deref() == Some("auto") {
-            if let Some((w, h)) = window_size {
+            if let Some((w, h)) = window_size.filter(|(w, h)| *w > 0 && *h > 0) {
                 gen_params.size = Some(format!("{}x{}", w, h));
             } else {
                 gen_params.size = Some("1024x1024".to_string());
@@ -367,6 +372,10 @@ impl ImageGenService {
         *current = next;
         Ok(())
     }
+}
+
+fn normalized_size(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|size| !size.is_empty())
 }
 
 fn moderation_error(error: KokoroError) -> ImageGenError {
@@ -726,5 +735,170 @@ mod review_tests {
             .await
             .is_err());
         assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 0);
+    }
+
+    #[tokio::test]
+    async fn saved_sd_size_reaches_the_wire_but_the_request_wins() {
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+        use wiremock::{
+            matchers::{method, path},
+            Mock, MockServer, ResponseTemplate,
+        };
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/sdapi/v1/progress"))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&server)
+            .await;
+        // A real valid PNG; the normal output validation and file write still run.
+        let mut img = std::io::Cursor::new(Vec::new());
+        image::RgbImage::from_pixel(2, 2, image::Rgb([123, 45, 67]))
+            .write_to(&mut img, image::ImageFormat::Png)
+            .unwrap();
+        Mock::given(method("POST"))
+            .and(path("/sdapi/v1/txt2img"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "images": [STANDARD.encode(img.get_ref())]
+            })))
+            .mount(&server)
+            .await;
+        let temp = tempfile::tempdir().unwrap();
+        let (service, _) = controlled_service(temp.path().into(), false);
+        let config_path = temp.path().join("imagegen.json");
+        let mut cfg: ImageGenSystemConfig = serde_json::from_value(serde_json::json!({
+            "providers": [{"id":"local", "provider_type":"stable_diffusion", "base_url":server.uri()}]
+        })).unwrap();
+        let mut observed = vec![];
+        for (saved, requested, window) in [
+            (Some("768x512"), None, None),
+            (Some("768x512"), Some("640x384"), None),
+            (Some("auto"), None, Some((1280, 720))),
+            (Some("auto"), None, None),
+            (Some("auto"), None, Some((0, 720))),
+            (None, None, None),
+        ] {
+            cfg.providers[0].size = saved.map(str::to_owned);
+            service.save_and_reload(&config_path, &cfg).await.unwrap();
+            let result = service
+                .generate(
+                    "test landscape".into(),
+                    None,
+                    requested.map(|s| ImageGenParams {
+                        size: Some(s.into()),
+                        ..Default::default()
+                    }),
+                    window,
+                )
+                .await
+                .unwrap();
+            assert!(Path::new(&result.image_url).is_file());
+            let requests = server.received_requests().await.unwrap();
+            let body: serde_json::Value = requests.last().unwrap().body_json().unwrap();
+            observed.push((
+                body["width"].as_u64().unwrap(),
+                body["height"].as_u64().unwrap(),
+            ));
+        }
+        assert_eq!(
+            observed,
+            [
+                (768, 512),
+                (640, 384),
+                (1280, 720),
+                (1024, 1024),
+                (1024, 1024),
+                (512, 512)
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn empty_sizes_do_not_replace_the_openai_wire_default() {
+        use wiremock::{
+            matchers::{method, path},
+            Mock, MockServer, ResponseTemplate,
+        };
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/images/generations"))
+            .respond_with(ResponseTemplate::new(400))
+            .mount(&server)
+            .await;
+        let temp = tempfile::tempdir().unwrap();
+        let (service, _) = controlled_service(temp.path().into(), false);
+        let config_path = temp.path().join("imagegen.json");
+        let mut cfg:ImageGenSystemConfig=serde_json::from_value(serde_json::json!({
+            "providers":[{"id":"local","provider_type":"openai","base_url":server.uri(),"api_key":"local-test-only"}]
+        })).unwrap();
+        let mut seen = vec![];
+        for (saved, requested) in [
+            (Some("  "), None),
+            (Some(""), Some(" ")),
+            (Some(" 1536x1024 "), Some(" ")),
+            (Some("1536x1024"), Some(" 1024x1536 ")),
+        ] {
+            cfg.providers[0].size = saved.map(str::to_owned);
+            service.save_and_reload(&config_path, &cfg).await.unwrap();
+            let result = service
+                .generate(
+                    "landscape".into(),
+                    None,
+                    requested.map(|s| ImageGenParams {
+                        size: Some(s.into()),
+                        ..Default::default()
+                    }),
+                    None,
+                )
+                .await;
+            assert!(matches!(result, Err(ImageGenError::GenerationFailed(_))));
+            let requests = server.received_requests().await.unwrap();
+            let body: serde_json::Value = requests.last().unwrap().body_json().unwrap();
+            seen.push(body["size"].as_str().unwrap().to_owned());
+        }
+        assert_eq!(seen, ["1024x1024", "1024x1024", "1536x1024", "1024x1536"]);
+    }
+
+    #[tokio::test]
+    async fn invalid_saved_sd_pixel_sizes_fail_without_submitting_txt2img() {
+        use wiremock::{
+            matchers::{method, path},
+            Mock, MockServer, ResponseTemplate,
+        };
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/sdapi/v1/progress"))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/sdapi/v1/txt2img"))
+            .respond_with(ResponseTemplate::new(400))
+            .mount(&server)
+            .await;
+        let temp = tempfile::tempdir().unwrap();
+        let (service, _) = controlled_service(temp.path().into(), false);
+        let mut cfg: ImageGenSystemConfig = serde_json::from_value(serde_json::json!({
+            "providers":[{"id":"local","provider_type":"stable_diffusion","base_url":server.uri()}]
+        }))
+        .unwrap();
+        for size in ["0x512", "512x0", "not-a-size", "128x64x32", "4294967295x1"] {
+            cfg.providers[0].size = Some(size.into());
+            service
+                .save_and_reload(&temp.path().join("cfg.json"), &cfg)
+                .await
+                .unwrap();
+            let result = service.generate("landscape".into(), None, None, None).await;
+            assert!(
+                matches!(result, Err(ImageGenError::ConfigError(_))),
+                "invalid dimensions must not submit: {size}"
+            );
+        }
+        assert!(server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .all(|r| r.method.as_str() != "POST"));
     }
 }

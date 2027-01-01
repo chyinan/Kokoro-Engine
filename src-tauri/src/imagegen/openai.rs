@@ -76,30 +76,16 @@ impl ImageGenProvider for OpenAIImageGenProvider {
             response_format: "b64_json".to_string(),
         };
 
-        let client = self.client.clone();
-        let api_key = self.api_key.clone();
-        let url_clone = url.clone();
-        let body_clone = body.clone();
-
-        let res = crate::utils::http::request_with_retry(
-            move || {
-                let client = client.clone();
-                let url = url_clone.clone();
-                let body = body_clone.clone();
-                let api_key = api_key.clone();
-                async move {
-                    client
-                        .post(&url)
-                        .header("Authorization", format!("Bearer {}", api_key))
-                        .json(&body)
-                        .send()
-                        .await
-                }
-            },
-            2,
-        )
-        .await
-        .map_err(|e| ImageGenError::GenerationFailed(e.to_string()))?;
+        // A network error or a 5xx does not prove the server rejected the generation.
+        // Submit once; only a new user action may deliberately start another generation.
+        let res = self
+            .client
+            .post(&url)
+            .bearer_auth(&self.api_key)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| ImageGenError::GenerationFailed(e.without_url().to_string()))?;
 
         if !res.status().is_success() {
             let status = res.status();
