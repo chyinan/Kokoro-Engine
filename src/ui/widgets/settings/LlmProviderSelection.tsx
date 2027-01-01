@@ -5,7 +5,8 @@ import { ChevronDown, Plus, Save, Trash2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Select } from "@/components/ui/select";
 import { createProvider, getProviderTypeLabel, QUICK_PROVIDER_PRESETS } from "@/features/onboarding/provider-setup";
-import { getKokoroErrorMessage, saveLlmConfig, type LlmConfig } from "@/lib/kokoro-bridge";
+import { getKokoroErrorMessage, saveLlmConfig, type LlmConfig, type LlmProviderConfig } from "@/lib/kokoro-bridge";
+import { providerIdentityIssue } from "@/features/onboarding/provider-identity";
 import { labelClasses } from "../../styles/settings-primitives";
 import { useActionDialog } from "../ActionDialog";
 import {
@@ -23,6 +24,7 @@ function getProviderLocationLabel(providerType: string): "cloud" | "local" | "ru
 
 interface LlmProviderSelectionProps {
   config: LlmConfig;
+  repairingIdentity?: boolean;
   selectedPresetId: string;
   onSelectPreset: (id: string) => void;
   onChange: (config: LlmConfig) => void;
@@ -30,10 +32,12 @@ interface LlmProviderSelectionProps {
 }
 
 export function LlmProviderSelection({
-  config, selectedPresetId, onSelectPreset, onChange, onError,
+  config, repairingIdentity = false, selectedPresetId, onSelectPreset, onChange, onError,
 }: LlmProviderSelectionProps) {
   const { t, i18n } = useTranslation();
   const noProviders = config.providers.length === 0;
+  const malformedIdentity = providerIdentityIssue(config);
+  const repairing = repairingIdentity || !!malformedIdentity;
   const [addOpen, setAddOpen] = useState(noProviders);
   const [presetsOpen, setPresetsOpen] = useState(false);
   const addId = useId();
@@ -66,7 +70,7 @@ export function LlmProviderSelection({
     const existing = providers.find(item => item.provider_type === preset.providerType
       && item.base_url?.trim().replace(/\/+$/, "") === preset.baseUrl);
     if (existing) {
-      onChange(normalizeSelectedProviders({ ...config, providers, active_provider: existing.id }));
+      onChange(normalizeSelectedProviders({ ...config, providers, active_provider: existing.id }, repairing ? existing.id : undefined));
       return;
     }
     let id = preset.id;
@@ -108,7 +112,7 @@ export function LlmProviderSelection({
   }
 
   async function handleSavePreset() {
-    if (presetInFlight.current) return;
+    if (presetInFlight.current || repairing) return;
     const name = await ask({
       title: t("settings.api.preset.save"),
       text: { label: t("settings.api.preset.name_prompt"), initialValue: selected?.name },
@@ -127,6 +131,7 @@ export function LlmProviderSelection({
   function handleLoadPreset(id: string) {
     if (presetInFlight.current) return;
     if (!id) { onSelectPreset(""); return; }
+    if (repairing) { onSelectPreset(id); return; }
     const preset = presets.find(item => item.id === id);
     if (preset) void savePresetChange(applyProviderPreset(config, preset), id);
   }
@@ -142,26 +147,43 @@ export function LlmProviderSelection({
     });
     if (decision === null || !stillCurrent()) return;
     presetSaveTrigger.current?.focus({ preventScroll: true });
-    await savePresetChange({ ...config, presets: presets.filter(preset => preset.id !== selected.id) }, "");
+    const updated = { ...config, presets: presets.filter(preset => preset.id !== selected.id) };
+    if (repairing) {
+      onSelectPreset("");
+      onChange(updated);
+      return;
+    }
+    await savePresetChange(updated, "");
   }
 
-  async function removeProvider(id: string) {
+  function repairRowDescription(provider: LlmProviderConfig, index: number) {
+    let origin = "";
+    try {
+      const url = new URL(provider.base_url ?? "");
+      if (url.protocol === "http:" || url.protocol === "https:") origin = url.origin;
+    } catch { /* Keep malformed endpoint bytes out of the repair display. */ }
+    return [`#${index + 1}`, provider.model, origin].filter(Boolean).join(" · ");
+  }
+
+  async function removeProvider(provider: LlmProviderConfig, index: number) {
+    const id = provider.id;
     const decision = await ask({
       title: t("common.actions.delete"),
-      description: t("settings.workflow.remove", { name: id }),
+      description: t("settings.workflow.remove", { name: repairing ? `${id} · ${repairRowDescription(provider, index)}` : id }),
       confirmLabel: t("common.actions.delete"),
       cancelLabel: t("common.actions.cancel"),
       danger: true,
     });
-    if (decision === null || !stillCurrent()) return;
+    if (decision === null || !stillCurrent() || config.providers[index] !== provider) return;
     addTrigger.current?.focus({ preventScroll: true });
-    const remaining = config.providers.filter(item => item.id !== id);
+    const remaining = config.providers.filter((_, row) => row !== index);
+    const retained = remaining.some(item => item.id === id);
     onChange(normalizeSelectedProviders({
       ...config,
       providers: remaining,
-      active_provider: config.active_provider === id ? remaining[0]?.id ?? "" : config.active_provider,
-      system_provider: config.system_provider === id ? undefined : config.system_provider,
-    }));
+      active_provider: config.active_provider === id && !retained && !repairing ? remaining[0]?.id ?? "" : config.active_provider,
+      system_provider: config.system_provider === id && !retained && !repairing ? undefined : config.system_provider,
+    }, repairing ? null : undefined));
   }
 
   function closeAddDisclosure() {
@@ -174,14 +196,16 @@ export function LlmProviderSelection({
       {dialog}
       <h3>{t("settings.api.provider_label")}</h3>
       {config.providers.length > 0 && <div className="provider-list">
-        {config.providers.map(provider => (
-          <div key={provider.id} className="relative min-w-0">
+        {config.providers.map((provider, index) => (
+          <div key={malformedIdentity ? `${index}:${provider.id}` : provider.id} className="relative min-w-0">
             <button
-              aria-pressed={config.active_provider === provider.id}
-              onClick={() => onChange(normalizeSelectedProviders({ ...config, active_provider: provider.id }))}
+              aria-pressed={config.active_provider === provider.id && (!repairing || provider.enabled)}
+              onClick={() => onChange(normalizeSelectedProviders(
+                { ...config, active_provider: provider.id }, repairing ? provider.id : undefined,
+              ))}
               className={clsx(
                 "provider-entry",
-                config.active_provider === provider.id
+                config.active_provider === provider.id && (!repairing || provider.enabled)
                   ? "border-[var(--color-accent)] bg-[var(--color-accent)]/10 text-[var(--color-accent)]"
                   : "border-[var(--color-border)] text-[var(--color-text-muted)] hover:border-[var(--color-text-muted)]"
               )}
@@ -192,12 +216,13 @@ export function LlmProviderSelection({
                   defaultValue: getProviderLocationLabel(provider.provider_type),
                 })} · {providerLabel(provider.provider_type)}
               </div>
+              {malformedIdentity && <div className="provider-detail truncate">{repairRowDescription(provider, index)}</div>}
             </button>
-            {config.providers.length > 1 && (
+            {(config.providers.length > 1 || !!malformedIdentity) && (
               <button
                 onClick={(e) => {
                   e.stopPropagation();
-                  void removeProvider(provider.id);
+                  void removeProvider(provider, index);
                 }}
                 className="provider-remove"
                 title={t("common.actions.delete")}
@@ -263,7 +288,7 @@ export function LlmProviderSelection({
                           ...config,
                           providers: [...config.providers, provider],
                           active_provider: provider.id,
-                        }));
+                        }, repairing ? provider.id : undefined));
                         closeAddDisclosure();
                       }}
                       className="px-3 py-1.5 text-[10px] rounded-lg border border-[var(--color-border)] text-[var(--color-text-muted)] hover:border-[var(--color-accent)] hover:text-[var(--color-accent)] transition-all flex items-center gap-1"
@@ -295,7 +320,8 @@ export function LlmProviderSelection({
               ref={presetSaveTrigger}
               type="button"
               onClick={() => void handleSavePreset()}
-              aria-disabled={presetWriting}
+              aria-disabled={presetWriting || repairing}
+              disabled={repairing}
               className="px-3 py-1.5 text-xs rounded-lg border border-[var(--color-accent)] text-[var(--color-accent)] hover:bg-[var(--color-accent)]/10 transition-all flex items-center gap-1"
               title={t("settings.api.preset.save")}
             >
