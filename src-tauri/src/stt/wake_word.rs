@@ -1,3 +1,4 @@
+use super::service::normalize_wake_phrase as normalize_text;
 use crate::ipc::events::{SttWakeWordDetected, SttWakeWordError};
 use crate::lifecycle::TaskScope;
 use crate::stt::mic::create_voice_activity_detector;
@@ -197,7 +198,10 @@ impl WakeWordTranscriber {
         };
 
         let result = stt_service
-            .transcribe(&AudioSource::Chunk(chunk), None)
+            .transcribe_background(
+                &AudioSource::Chunk(chunk),
+                (!self.trigger_on_speech).then_some(self.wake_word_normalized.as_str()),
+            )
             .await
             .map_err(|err| err.to_string())?;
 
@@ -237,6 +241,12 @@ pub(crate) async fn start_native_wake_word(
     trigger_on_speech: bool,
     owner: Option<u64>,
 ) -> Result<(), String> {
+    let phrase = (!trigger_on_speech).then_some(wake_word.as_str());
+    if !app.state::<SttService>().allows_background(phrase).await {
+        return Err(
+            "Background speech recognition is not enabled for this mode or provider".into(),
+        );
+    }
     let _lease = state.worker.admit("start")?;
     let app = app.clone();
     let tx = state
@@ -302,6 +312,7 @@ fn run_wake_word_worker(
                     let lease = app
                         .state::<VoiceMediaRegistry>()
                         .reserve_native_capture("native-wake")?;
+                    let phrase = (!trigger_on_speech).then(|| wake_word.clone());
                     let (stream, tasks) = match build_native_wake_word_stream(
                         &app,
                         wake_word,
@@ -317,9 +328,12 @@ fn run_wake_word_worker(
                     let started = if stop.is_cancelled() || response.is_closed() {
                         Err("Native wake word start was cancelled".into())
                     } else {
-                        stream.play().map_err(|error| {
-                            format!("Failed to start wake word microphone: {error}")
-                        })
+                        app.state::<SttService>()
+                            .with_background_allowed(phrase.as_deref(), || {
+                                stream.play().map_err(|error| {
+                                    format!("Failed to start wake word microphone: {error}")
+                                })
+                            })
                     };
                     if started.is_ok() {
                         capture = Some((stream, tasks, owner, lease));
@@ -643,13 +657,6 @@ fn spawn_frame_processor(
         transcription: Some(transcription),
         runtime,
     })
-}
-
-fn normalize_text(text: &str) -> String {
-    text.to_lowercase()
-        .chars()
-        .filter(|ch| !ch.is_whitespace())
-        .collect()
 }
 
 fn interleaved_to_mono<T>(input: &[T], channels: usize) -> Vec<f32>

@@ -2,7 +2,8 @@
 // pattern: Imperative Shell
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, expect, it, vi } from "vitest";
+import { beforeEach, afterEach, expect, it, vi } from "vitest";
+import { invoke } from "@tauri-apps/api/core";
 import { deferred } from "@/lib/chat/__tests__/harness";
 import { useWakeWord } from "./useWakeWord";
 
@@ -10,6 +11,8 @@ vi.mock("../../utils/env", () => ({ isTauriEnvironment: () => false }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+beforeEach(() => { vi.mocked(invoke).mockImplementation(async name => name === "can_start_background_stt" ? true : null); });
 
 afterEach(() => { vi.unstubAllGlobals(); document.body.replaceChildren(); });
 

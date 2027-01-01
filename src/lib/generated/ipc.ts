@@ -178,11 +178,13 @@ export const commands = {
 	getSttConfig: (options?: InvokeOptions) => __TAURI_INVOKE<SttConfig_Serialize>("get_stt_config", undefined, options),
 	/**  Save STT config to disk and hot-reload providers. */
 	saveSttConfig: (config: SttConfig_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<null>("save_stt_config", { config }, options),
+	/**  Check the currently selected background mode and route without returning provider credentials. */
+	canStartBackgroundStt: (wakePhrase: string | null, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("can_start_background_stt", { wakePhrase }, options),
 	/**
 	 *  Transcribe a short raw PCM audio clip (float32, 16kHz mono) for wake word detection.
 	 *  Does NOT use the streaming buffer — fire-and-forget one-shot transcription.
 	 */
-	transcribeWakeWordAudio: (samples: (number | null)[], options?: InvokeOptions) => __TAURI_INVOKE<string>("transcribe_wake_word_audio", { samples }, options),
+	transcribeWakeWordAudio: (samples: (number | null)[], wakePhrase: string | null, options?: InvokeOptions) => __TAURI_INVOKE<string>("transcribe_wake_word_audio", { samples, wakePhrase }, options),
 	/**
 	 *  Reserve the ability to start a classic WebView microphone, before asking
 	 *  the OS/browser for permission. Identity comes from the invoking window.

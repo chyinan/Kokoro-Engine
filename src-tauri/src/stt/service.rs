@@ -45,6 +45,42 @@ fn selected_provider<'a>(
     )
 }
 
+#[derive(Clone, Copy)]
+enum BackgroundMode<'a> {
+    Continuous,
+    WakePhrase(&'a str),
+}
+
+impl<'a> From<Option<&'a str>> for BackgroundMode<'a> {
+    fn from(phrase: Option<&'a str>) -> Self {
+        phrase.map_or(Self::Continuous, Self::WakePhrase)
+    }
+}
+
+impl BackgroundMode<'_> {
+    fn enabled(self, config: &SttConfig) -> bool {
+        match self {
+            Self::Continuous => config.continuous_listening,
+            Self::WakePhrase(phrase) => {
+                let normalized = normalize_wake_phrase(phrase);
+                config.wake_word_enabled
+                    && !normalized.is_empty()
+                    && config
+                        .wake_word
+                        .as_deref()
+                        .is_some_and(|word| normalize_wake_phrase(word) == normalized)
+            }
+        }
+    }
+}
+
+pub(super) fn normalize_wake_phrase(text: &str) -> String {
+    text.to_lowercase()
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect()
+}
+
 impl Default for SttService {
     fn default() -> Self {
         Self::new()
@@ -156,6 +192,47 @@ impl SttService {
         audio: &AudioSource,
         language_override: Option<&str>,
     ) -> Result<TranscriptionResult, SttError> {
+        self.transcribe_selected(audio, language_override, None)
+            .await
+    }
+
+    pub(crate) async fn allows_background(&self, phrase: Option<&str>) -> bool {
+        let config = self.config.read().await;
+        BackgroundMode::from(phrase).enabled(&config)
+            && selected_provider(&config, &*self.providers.read().await).is_some()
+    }
+
+    // Called on the synchronous native worker, after device setup. Serialize play with settings writes.
+    pub(crate) fn with_background_allowed<T>(
+        &self,
+        phrase: Option<&str>,
+        start: impl FnOnce() -> Result<T, String>,
+    ) -> Result<T, String> {
+        let config = self.config.blocking_read();
+        if BackgroundMode::from(phrase).enabled(&config)
+            && selected_provider(&config, &*self.providers.blocking_read()).is_some()
+        {
+            start()
+        } else {
+            Err("Background speech recognition is not enabled for this mode or provider".into())
+        }
+    }
+
+    pub(crate) async fn transcribe_background(
+        &self,
+        audio: &AudioSource,
+        phrase: Option<&str>,
+    ) -> Result<TranscriptionResult, SttError> {
+        self.transcribe_selected(audio, None, Some(BackgroundMode::from(phrase)))
+            .await
+    }
+
+    async fn transcribe_selected(
+        &self,
+        audio: &AudioSource,
+        language_override: Option<&str>,
+        background: Option<BackgroundMode<'_>>,
+    ) -> Result<TranscriptionResult, SttError> {
         let _work = self
             .scope
             .as_ref()
@@ -163,6 +240,11 @@ impl SttService {
             .transpose()
             .map_err(|error| SttError::EngineUnavailable(error.to_string()))?;
         let config = self.config.read().await;
+        if background.is_some_and(|mode| !mode.enabled(&config)) {
+            return Err(SttError::ConfigError(
+                "Background speech recognition is not enabled for this mode".into(),
+            ));
+        }
         let config_language = config.language.clone();
 
         let language = language_override.map(|s| s.to_string()).or(config_language);
@@ -348,6 +430,77 @@ mod tests {
             .providers
             .iter()
             .any(|p| p.id == first_run.active_provider && p.enabled));
+    }
+
+    #[tokio::test]
+    async fn automatic_mode_is_checked_again_after_device_setup_and_for_each_clip() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("stt_config.json");
+        let server = MockServer::start().await;
+        Mock::given(path("/inference"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({"text":"ok"})),
+            )
+            .mount(&server)
+            .await;
+        let mut config: SttConfig = serde_json::from_value(serde_json::json!({
+            "active_provider":"local","wake_word":"Hello Kokoro","wake_word_enabled":true,
+            "providers":[{"id":"local","provider_type":"whisper_cpp","base_url":server.uri()}]
+        }))
+        .unwrap();
+        let service = SttService::init_from_config(&config).await;
+        let audio = AudioSource::Encoded {
+            data: vec![0],
+            format: "wav".into(),
+        };
+        assert!(service.allows_background(Some("hello kokoro")).await);
+        assert!(!service.allows_background(Some("  ")).await);
+        assert!(!service.allows_background(None).await);
+        assert!(service.transcribe_background(&audio, None).await.is_err());
+        config.wake_word_enabled = false;
+        service
+            .save_and_reload(&file, config.clone())
+            .await
+            .unwrap();
+        let worker = service.clone();
+        assert!(tokio::task::spawn_blocking(move || worker
+            .with_background_allowed(Some("Hello Kokoro"), || -> Result<(), String> {
+                panic!("revoked microphone must not play")
+            }))
+        .await
+        .unwrap()
+        .is_err());
+        assert!(service
+            .transcribe_background(&audio, Some("Hello Kokoro"))
+            .await
+            .is_err());
+        assert_eq!(server.received_requests().await.unwrap().len(), 0);
+        config.continuous_listening = true;
+        service
+            .save_and_reload(&file, config.clone())
+            .await
+            .unwrap();
+        let worker = service.clone();
+        assert_eq!(
+            tokio::task::spawn_blocking(move || worker.with_background_allowed(None, || Ok(42)))
+                .await
+                .unwrap(),
+            Ok(42)
+        );
+        assert_eq!(
+            service
+                .transcribe_background(&audio, None)
+                .await
+                .unwrap()
+                .text,
+            "ok"
+        );
+        assert_eq!(service.transcribe(&audio, None).await.unwrap().text, "ok");
+        config.providers.push(config.providers[0].clone());
+        service.save_and_reload(&file, config).await.unwrap();
+        assert!(!service.allows_background(None).await);
+        assert!(service.transcribe_background(&audio, None).await.is_err());
+        assert_eq!(server.received_requests().await.unwrap().len(), 2);
     }
 
     #[tokio::test]

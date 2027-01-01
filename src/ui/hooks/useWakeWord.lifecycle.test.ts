@@ -20,7 +20,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-async function pendingNativeCapture() {
+async function pendingNativeCapture(fallbackAllowed = true) {
   const detected = vi.fn();
   const unlistenDetected = vi.fn();
   const unlistenError = vi.fn();
@@ -37,7 +37,9 @@ async function pendingNativeCapture() {
   });
   vi.spyOn(console, "warn").mockImplementation(() => {});
   vi.mocked(listen).mockResolvedValueOnce(unlistenDetected).mockResolvedValueOnce(unlistenError);
+  let permissionChecks = 0;
   vi.mocked(invoke).mockImplementation(async command => {
+    if (command === "can_start_background_stt") return ++permissionChecks === 1 || fallbackAllowed;
     if (command === "start_native_wake_word") return start.promise;
     if (command === "reserve_web_voice_capture") return "101";
     if (command === "finish_web_voice_capture") return true;
@@ -51,7 +53,7 @@ async function pendingNativeCapture() {
   const render = (enabled: boolean) => act(async () => root.render(createElement(Harness, { enabled })));
   const unmount = () => act(async () => root.unmount());
   await render(true);
-  expect(vi.mocked(invoke).mock.calls.map(([command]) => command)).toEqual(["start_native_wake_word"]);
+  expect(vi.mocked(invoke).mock.calls.map(([command]) => command)).toEqual(["can_start_background_stt", "start_native_wake_word"]);
   return {
     detected, unlistenDetected, unlistenError, close, stopTrack, getUserMedia, render, unmount,
     rejectStart: () => act(async () => start.reject(new Error("native unavailable"))),
@@ -126,7 +128,7 @@ it.each([1, 2])("releases late native registration %i without starting capture a
   const unlisten = vi.fn();
   if (pending === 2) vi.mocked(listen).mockResolvedValueOnce(unlistenReady);
   vi.mocked(listen).mockReturnValueOnce(registration.promise);
-  vi.mocked(invoke).mockResolvedValue(null);
+  vi.mocked(invoke).mockImplementation(async name => name === "can_start_background_stt" ? true : null);
   function Harness() {
     useWakeWord({ enabled: true, mode: "speech", onWakeWordDetected: vi.fn() });
     return null;
@@ -146,7 +148,7 @@ async function startListening() {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const detected = vi.fn();
   const stop = deferred<null>();
-  vi.mocked(invoke).mockImplementation(async command => command === "stop_native_wake_word" ? stop.promise : null);
+  vi.mocked(invoke).mockImplementation(async command => command === "can_start_background_stt" ? true : command === "stop_native_wake_word" ? stop.promise : null);
   function Harness({ enabled }: { enabled: boolean }) {
     useWakeWord({ enabled, mode: "speech", onWakeWordDetected: detected });
     return null;
@@ -211,7 +213,7 @@ it("releases failed native capture and recovers once after the default microphon
   const stop = deferred<null>();
   const devices = new EventTarget();
   vi.stubGlobal("navigator", { mediaDevices: devices });
-  vi.mocked(invoke).mockImplementation(async name => name === "stop_native_wake_word" ? stop.promise : null);
+  vi.mocked(invoke).mockImplementation(async name => name === "can_start_background_stt" ? true : name === "stop_native_wake_word" ? stop.promise : null);
   let state!: ReturnType<typeof useWakeWord>;
   function Harness({ enabled }: { enabled: boolean }) {
     state = useWakeWord({ enabled, mode: "speech", onWakeWordDetected: vi.fn() });
@@ -238,6 +240,7 @@ it("surfaces startup failure and a manual retry opens a new owner", async () => 
   vi.stubGlobal("navigator", { mediaDevices: { getUserMedia: vi.fn().mockRejectedValue(new Error("Microphone permission denied")) } });
   let starts = 0;
   vi.mocked(invoke).mockImplementation(async name => {
+    if (name === "can_start_background_stt") return true;
     if (name === "start_native_wake_word" && ++starts === 1) throw new Error("Native mic unavailable");
     if (name === "reserve_web_voice_capture") return "102";
     if (name === "finish_web_voice_capture") return true;
@@ -255,4 +258,14 @@ it("surfaces startup failure and a manual retry opens a new owner", async () => 
   expect(starts).toBe(2);
   expect(state.error).toBeNull();
   await act(async () => root.unmount());
+});
+
+it("checks again before falling back to a WebView microphone", async () => {
+  const h = await pendingNativeCapture(false);
+  try {
+    await h.rejectStart();
+    expect(vi.mocked(invoke).mock.calls.filter(([n]) => n === "can_start_background_stt")).toHaveLength(2);
+    expect(h.getUserMedia).not.toHaveBeenCalled();
+    expect(vi.mocked(invoke).mock.calls.map(([n]) => n)).not.toContain("reserve_web_voice_capture");
+  } finally { await h.unmount(); }
 });
