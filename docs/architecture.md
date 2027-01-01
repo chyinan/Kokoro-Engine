@@ -149,6 +149,7 @@ Dreaming performs memory consolidation through background jobs and reviewable pr
 ### Providers and media
 
 - LLM: OpenAI-compatible Chat Completions, OpenAI Responses, Anthropic, Ollama, llama.cpp, and experimental Codex Runtime.
+  Ollama and llama.cpp chat reuse the common Chat Completions transport while retaining their own model probes, provider instance identity and user tool settings. The local protocol determines the reasoning field (Ollama `reasoning`, llama.cpp `reasoning_content`); thinking and tool support still depend on the configured model and server. The shared transport retries connection establishment once, not a sent request that returns an HTTP error such as 429. This replaces the old SDK retry policy for local chat. No change to the independent Responses or Anthropic adapters.
 - TTS: Browser, OpenAI, Azure, ElevenLabs, Edge TTS, GPT-SoVITS, VITS, and OmniVoice.
 - STT: OpenAI/faster-whisper-compatible services, whisper.cpp, SenseVoice remote/local, native microphone streaming, VAD, and wake word.
 - Vision: IPC-uploaded images, screen capture, a change watcher, and a loopback-only unauthenticated image file server. Authenticated external ingress is provided by the generic Bot Webhook.
