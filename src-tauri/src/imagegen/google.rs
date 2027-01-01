@@ -110,21 +110,15 @@ impl ImageGenProvider for GoogleImageGenProvider {
             }
         });
 
-        let client = self.client.clone();
-        let url_clone = url.clone();
-        let body_clone = body.clone();
-
-        let res = crate::utils::http::request_with_retry(
-            move || {
-                let client = client.clone();
-                let url = url_clone.clone();
-                let body = body_clone.clone();
-                async move { client.post(&url).json(&body).send().await }
-            },
-            2,
-        )
-        .await
-        .map_err(|e| ImageGenError::GenerationFailed(format!("Network Error: {}", e)))?;
+        // A network error or a 5xx does not prove the server rejected the generation.
+        // Submit once; only a new user action may deliberately start another generation.
+        let res = self
+            .client
+            .post(&url)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| ImageGenError::GenerationFailed(e.without_url().to_string()))?;
 
         if !res.status().is_success() {
             let error_text = res.text().await.unwrap_or_default();
