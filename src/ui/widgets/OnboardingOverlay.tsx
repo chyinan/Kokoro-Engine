@@ -36,6 +36,7 @@ export type OnboardingOverlayProps = Readonly<{
   isSubmittingChat: boolean;
   onDiscoverModels?: () => Promise<readonly string[]>;
   characterError?: string | null;
+  providerIdentityError?: string;
   onEvent: (event: OnboardingFlowEvent) => void;
   onLanguageSelect: (language: OnboardingLanguageCode) => void;
   onCharacterSelect: (characterId: string) => void;
@@ -302,13 +303,16 @@ export default function OnboardingOverlay(props: OnboardingOverlayProps) {
               </div>
             )}
 
+            {props.providerIdentityError && ["provider", "connection-test", "chat"].includes(activeStep) && (
+              <p role="alert" className="rounded-xl border border-red-300/30 bg-red-400/10 px-3 py-2 text-xs leading-5 text-red-200">{props.providerIdentityError}</p>
+            )}
             {activeStep === "provider" && (
               <ProviderSetupStep
                 setup={props.providerSetup}
                 isSaving={props.isSavingProvider}
                 onChange={props.onProviderChange}
-                onDiscoverModels={props.onDiscoverModels}
-                onSave={props.onProviderSave}
+                onDiscoverModels={props.providerIdentityError ? undefined : props.onDiscoverModels}
+                onSave={props.providerIdentityError ? undefined : props.onProviderSave}
               />
             )}
 
@@ -328,7 +332,7 @@ export default function OnboardingOverlay(props: OnboardingOverlayProps) {
                   <button type="button" data-onboarding-action={props.draft.connectionTest.status === "error" ? "retry" : "test-connection"} onClick={() => {
                     if (props.draft.connectionTest.status === "error") props.onEvent({ type: "retry" });
                     void props.onTestConnection();
-                  }} disabled={props.isTestingConnection} className="inline-flex items-center gap-2 rounded-xl bg-[var(--color-accent)] px-4 py-2 text-xs font-semibold uppercase tracking-[0.13em] text-black transition hover:bg-white disabled:cursor-wait disabled:opacity-60">
+                  }} disabled={props.isTestingConnection || !!props.providerIdentityError} className="inline-flex items-center gap-2 rounded-xl bg-[var(--color-accent)] px-4 py-2 text-xs font-semibold uppercase tracking-[0.13em] text-black transition hover:bg-white disabled:cursor-wait disabled:opacity-60">
                     {props.isTestingConnection ? <Loader2 size={13} className="animate-spin" aria-hidden="true" /> : <ChevronRight size={13} aria-hidden="true" />}
                     {props.isTestingConnection ? t("onboarding.workflow.testing", { defaultValue: "Testing" }) : props.draft.connectionTest.status === "error" ? t("onboarding.workflow.retry") : t("onboarding.workflow.test_connection", { defaultValue: "Test connection" })}
                   </button>

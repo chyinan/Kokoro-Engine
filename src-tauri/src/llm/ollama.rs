@@ -1,11 +1,9 @@
 //! Ollama provider.
 //!
-//! Chat traffic and model listing are routed through Ollama's OpenAI-compatible
-//! `/v1` endpoints using `async-openai`.
+//! Chat traffic and model listing retain Ollama's OpenAI-compatible `/v1` endpoints.
+//! Chat uses the common rich transport with the Ollama reasoning wire field.
 
-use async_openai::config::OpenAIConfig;
 use async_openai::types::chat::ChatCompletionRequestMessage;
-use async_openai::Client;
 use async_trait::async_trait;
 use futures::Stream;
 use serde::{Deserialize, Serialize};
@@ -13,8 +11,8 @@ use std::pin::Pin;
 use std::time::Duration;
 
 use crate::llm::provider::{
-    build_openai_client, create_chat, create_chat_stream, create_chat_stream_with_tools, LlmParams,
-    LlmProvider, LlmStreamEvent, LlmToolDefinition,
+    ChatReasoningField, LlmChatMessage, LlmParams, LlmProvider, LlmStreamEvent, LlmToolDefinition,
+    OpenAIProvider,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
@@ -27,8 +25,7 @@ pub struct OllamaModelInfo {
 }
 
 pub struct OllamaProvider {
-    client: Client<OpenAIConfig>,
-    model: String,
+    inner: OpenAIProvider,
 }
 
 impl OllamaProvider {
@@ -37,9 +34,15 @@ impl OllamaProvider {
             normalize_ollama_chat_base_url(base_url.as_deref().unwrap_or("http://localhost:11434"));
 
         Self {
-            client: build_openai_client("ollama".to_string(), Some(compat_base)),
-            model,
+            inner: OpenAIProvider::new("ollama".to_string(), Some(compat_base), Some(model))
+                .with_id("ollama".to_string())
+                .with_reasoning_field(ChatReasoningField::Reasoning),
         }
+    }
+
+    pub fn with_id(mut self, id: String) -> Self {
+        self.inner = self.inner.with_id(id);
+        self
     }
 
     /// List available models from the Ollama server.
@@ -110,7 +113,7 @@ impl LlmProvider for OllamaProvider {
         messages: Vec<ChatCompletionRequestMessage>,
         options: Option<LlmParams>,
     ) -> Result<String, String> {
-        create_chat(&self.client, &self.model, messages, options).await
+        self.inner.chat(messages, options).await
     }
 
     async fn chat_stream(
@@ -118,7 +121,7 @@ impl LlmProvider for OllamaProvider {
         messages: Vec<ChatCompletionRequestMessage>,
         options: Option<LlmParams>,
     ) -> Result<Pin<Box<dyn Stream<Item = Result<String, String>> + Send>>, String> {
-        create_chat_stream(&self.client, &self.model, messages, options).await
+        self.inner.chat_stream(messages, options).await
     }
 
     async fn chat_stream_with_tools(
@@ -127,11 +130,40 @@ impl LlmProvider for OllamaProvider {
         options: Option<LlmParams>,
         tools: Vec<LlmToolDefinition>,
     ) -> Result<Pin<Box<dyn Stream<Item = Result<LlmStreamEvent, String>> + Send>>, String> {
-        create_chat_stream_with_tools(&self.client, &self.model, messages, options, tools).await
+        self.inner
+            .chat_stream_with_tools(messages, options, tools)
+            .await
+    }
+
+    async fn chat_rich(
+        &self,
+        messages: Vec<LlmChatMessage>,
+        options: Option<LlmParams>,
+    ) -> Result<String, String> {
+        self.inner.chat_rich(messages, options).await
+    }
+
+    async fn chat_stream_rich(
+        &self,
+        messages: Vec<LlmChatMessage>,
+        options: Option<LlmParams>,
+    ) -> Result<Pin<Box<dyn Stream<Item = Result<LlmStreamEvent, String>> + Send>>, String> {
+        self.inner.chat_stream_rich(messages, options).await
+    }
+
+    async fn chat_stream_with_tools_rich(
+        &self,
+        messages: Vec<LlmChatMessage>,
+        options: Option<LlmParams>,
+        tools: Vec<LlmToolDefinition>,
+    ) -> Result<Pin<Box<dyn Stream<Item = Result<LlmStreamEvent, String>> + Send>>, String> {
+        self.inner
+            .chat_stream_with_tools_rich(messages, options, tools)
+            .await
     }
 
     fn id(&self) -> &str {
-        "ollama"
+        self.inner.id()
     }
 }
 

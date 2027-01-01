@@ -149,6 +149,7 @@ Dreaming performs memory consolidation through background jobs and reviewable pr
 ### Providers and media
 
 - LLM: OpenAI-compatible Chat Completions, OpenAI Responses, Anthropic, Ollama, llama.cpp, and experimental Codex Runtime.
+  Ollama and llama.cpp chat reuse the common Chat Completions transport while retaining their own model probes, provider instance identity and user tool settings. The local protocol determines the reasoning field (Ollama `reasoning`, llama.cpp `reasoning_content`); thinking and tool support still depend on the configured model and server. The shared transport retries connection establishment once, not a sent request that returns an HTTP error such as 429. This replaces the old SDK retry policy for local chat. No change to the independent Responses or Anthropic adapters.
 - TTS: Browser, OpenAI, Azure, ElevenLabs, Edge TTS, GPT-SoVITS, VITS, and OmniVoice.
 - STT: OpenAI/faster-whisper-compatible services, whisper.cpp, SenseVoice remote/local, native microphone streaming, VAD, and wake word.
 - Vision: IPC-uploaded images, screen capture, a change watcher, and a loopback-only unauthenticated image file server. Authenticated external ingress is provided by the generic Bot Webhook.
@@ -171,6 +172,8 @@ The product exposes QQ, Telegram, Discord, LINE, and an authenticated generic We
 ## 4. Persistence and resource safety
 
 The platform-specific app-data directory contains `kokoro.db`, provider/runtime JSON configuration, installed packages, models, caches, and backups. SQLite is authoritative for character instances, conversations, summaries, memories, and memory-management jobs.
+
+LLM provider IDs must be non-blank and unique within the current provider list and within each saved preset. Sharing an ID across separate presets and the current list is valid. Ambiguous definitions from a malformed stored configuration are preserved for explicit repair, not merged or used as transport targets. Healthy, explicitly selected, enabled and uniquely identified routes remain available; an unresolved selection in a malformed profile returns a configuration error instead of another endpoint. Settings blocks saving and connection testing while these definitions or selections need repair, identifies duplicate rows by row number, model and sanitized origin, and removes only the selected row. Repair does not activate a disabled endpoint or silently choose another provider. Invalid saved presets can be selected for explicit removal from the draft. Onboarding does not prefill, discover, test, save or chat from malformed stored provider identities; complete the repair in Settings first. The existing default and selection compatibility behavior for valid configurations is unchanged.
 
 Registry, backup, and package writes use staging followed by promotion. Before promotion, the backend enforces canonical containment, entry and aggregate size limits, and reparse-point/symlink protections. Registry trust is source-bound: only the canonical official endpoint together with the official identity can produce an official label. Custom-registry and direct-URL installs remain community/untrusted; direct URL installs require confirmation, while executable MODs additionally require explicit permission confirmation.
 

@@ -349,3 +349,136 @@ it.each([
   expect(added.api_key_env).toBe(label.startsWith("Anthropic") ? "ANTHROPIC_API_KEY" : undefined);
   expect(added.provider_type).toBe(label.startsWith("Anthropic") ? "anthropic" : "openai");
 });
+
+it("shows a duplicate identity repair warning and refuses probing/saving an ambiguous service", async () => {
+  const duplicate = { ...local, base_url: "http://127.0.0.1:18888" };
+  const config = { active_provider: local.id, providers: [local, duplicate] };
+  let saveDraft: (() => Promise<void>) | undefined;
+  vi.spyOn(bridge, "getLlamaCppStatus").mockResolvedValue(server);
+  await act(async () => root.render(
+    <ApiTab initialConfig={config} visionEnabled={false} onVisionEnabledChange={vi.fn()}
+      registerDraftSave={save => { saveDraft = save; return () => {}; }} />,
+  ));
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain("settings.api.duplicate_provider_ids");
+  expect([...container.querySelectorAll("button")].some(button =>
+    button.textContent?.includes("settings.api.fetch_models"))).toBe(false);
+  expect([...container.querySelectorAll("button")].some(button =>
+    button.textContent?.includes("settings.api.connection_test.button"))).toBe(false);
+  await act(async () => {
+    await expect(saveDraft!()).rejects.toThrow("settings.api.duplicate_provider_ids");
+  });
+  expect(bridge.getLlamaCppStatus).not.toHaveBeenCalled();
+  expect(bridge.testLlmConnection).not.toHaveBeenCalled();
+  expect(bridge.saveLlmConfig).not.toHaveBeenCalled();
+});
+
+it("repairs a duplicate by deleting exactly the chosen row and retaining its explicitly selected sibling", async () => {
+  const second = { ...local, base_url: "http://127.0.0.1:18888", model: "second" };
+  const { onConfigChange } = await render({ active_provider: local.id, providers: [local, second, other] });
+  const buttons = [...container.querySelectorAll<HTMLButtonElement>(".provider-remove")];
+  await act(async () => buttons[1].click());
+  await act(async () => modalButton('[type="submit"]').click());
+  expect(onConfigChange.mock.lastCall?.[0]).toMatchObject({ active_provider: local.id, providers: [local, other] });
+  expect(container.querySelector('[role="alert"]')?.textContent ?? "").not.toContain("duplicate_provider_ids");
+  expect(bridge.saveLlmConfig).not.toHaveBeenCalled();
+  await click("settings.api.connection_test.button");
+  expect(vi.mocked(bridge.testLlmConnection).mock.calls[0][0].active_provider).toBe(local.id);
+  expect(vi.mocked(bridge.testLlmConnection).mock.calls[0][0].providers[0].base_url).toBe(local.base_url);
+  await click("settings.api.save_config");
+  const saved = vi.mocked(bridge.saveLlmConfig).mock.lastCall?.[0];
+  expect(saved?.active_provider).toBe(local.id);
+  expect(saved?.providers.map(provider => provider.base_url)).toEqual([local.base_url, other.base_url]);
+});
+
+it("removing one of three duplicate rows leaves the other two ambiguous and blocks probing", async () => {
+  const b = { ...local, base_url: "http://127.0.0.1:18888", model: "b" };
+  const c = { ...local, base_url: "http://127.0.0.1:18889", model: "c" };
+  const { onConfigChange } = await render({ active_provider: local.id, providers: [local, b, c] });
+  const buttons = [...container.querySelectorAll<HTMLButtonElement>(".provider-remove")];
+  await act(async () => buttons[1].click());
+  await act(async () => modalButton('[type="submit"]').click());
+  expect(onConfigChange.mock.lastCall?.[0]).toMatchObject({ active_provider: local.id, providers: [local, c] });
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain("duplicate_provider_ids");
+  expect(bridge.testLlmConnection).not.toHaveBeenCalled();
+});
+
+it("repairing a blank selected identity never selects a different service implicitly", async () => {
+  const blank = { ...local, id: "" };
+  const { onConfigChange } = await render({ active_provider: "", providers: [blank, other] });
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain("empty_provider_id");
+  await act(async () => container.querySelector<HTMLButtonElement>(".provider-remove")!.click());
+  await act(async () => modalButton('[type="submit"]').click());
+  expect(onConfigChange.mock.lastCall?.[0]).toMatchObject({ active_provider: "", providers: [other] });
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain("provider_selection_required");
+  expect(bridge.testLlmConnection).not.toHaveBeenCalled();
+  await click(other.id);
+  expect(container.querySelector('[role="alert"]')?.textContent ?? "").not.toContain("provider_selection_required");
+  await click("settings.api.connection_test.button");
+  expect(vi.mocked(bridge.testLlmConnection).mock.lastCall?.[0].active_provider).toBe(other.id);
+});
+
+it("selects a malformed preset only for explicit draft deletion, never implicit persistence", async () => {
+  const malformed = { id: "bad", name: "Broken identity preset", active_provider: local.id,
+    providers: [{ ...local, model: "older" }, { ...local, model: "other duplicate" }] };
+  const { onConfigChange } = await render({ ...initial, presets: [malformed] });
+  await click("settings.workflow.saved");
+  await click("settings.api.preset.current");
+  const option = [...document.querySelectorAll("button")]
+    .find(node => node.textContent === malformed.name)!;
+  await act(async () => option.click());
+  expect(bridge.saveLlmConfig).not.toHaveBeenCalled();
+  const save = container.querySelector<HTMLButtonElement>('button[title="settings.api.preset.save"]')!;
+  expect(save.disabled).toBe(true);
+  await presetAction("settings.api.preset.delete");
+  await act(async () => modalButton('[type="submit"]').click());
+  expect(onConfigChange.mock.lastCall?.[0]).toMatchObject({ presets: [], active_provider: local.id });
+  expect(bridge.saveLlmConfig).not.toHaveBeenCalled();
+  await click("settings.api.save_config");
+  expect(vi.mocked(bridge.saveLlmConfig).mock.lastCall?.[0]).toMatchObject({ presets: [], active_provider: local.id });
+});
+
+it("shows distinguishable duplicate rows without credentials or query strings", async () => {
+  const a = { ...local, base_url: "http://bad-user:private-password@127.0.0.1:18003/v1?api_key=private-query", model: "first-model" };
+  const b = { ...local, base_url: "http://other-user:private-other@127.0.0.1:18004/v1?x=private-x", model: "second-model" };
+  await render({ active_provider: local.id, providers: [a, b] });
+  expect(container.textContent).toContain("#1");
+  expect(container.textContent).toContain("#2");
+  expect(container.textContent).toContain("first-model");
+  expect(container.textContent).toContain("http://127.0.0.1:18004");
+  for (const secret of ["private-password", "private-query", "private-other", "private-x"]) {
+    expect(container.textContent).not.toContain(secret);
+  }
+});
+
+it("removing an enabled duplicate never activates its disabled sibling without an explicit choice", async () => {
+  const disabled = { ...local, enabled: false, model: "disabled original", base_url: "http://127.0.0.1:18888" };
+  const { onConfigChange } = await render({ active_provider: local.id, providers: [local, disabled, other] });
+  await act(async () => container.querySelector<HTMLButtonElement>(".provider-remove")!.click());
+  await act(async () => modalButton('[type="submit"]').click());
+  expect(onConfigChange.mock.lastCall?.[0]).toMatchObject({ active_provider: local.id, providers: [disabled, other] });
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain("provider_selection_required");
+  expect(bridge.testLlmConnection).not.toHaveBeenCalled();
+  expect(bridge.saveLlmConfig).not.toHaveBeenCalled();
+  await click(local.id);
+  expect(onConfigChange.mock.lastCall?.[0].providers[0].enabled).toBe(true);
+  await click("settings.api.save_config");
+  expect(vi.mocked(bridge.saveLlmConfig).mock.lastCall?.[0]).toMatchObject({
+    active_provider: local.id, providers: [{ ...disabled, enabled: true }, other],
+  });
+});
+
+it("explicitly selecting an active provider during repair does not activate a disabled system provider", async () => {
+  const enabledSystem = { ...other, enabled: true };
+  const { onConfigChange } = await render({ active_provider: local.id, system_provider: other.id,
+    providers: [local, enabledSystem, other] });
+  const buttons = [...container.querySelectorAll<HTMLButtonElement>(".provider-remove")];
+  await act(async () => buttons[1].click());
+  await act(async () => modalButton('[type="submit"]').click());
+  expect(onConfigChange.mock.lastCall?.[0]).toMatchObject({ system_provider: other.id, providers: [local, other] });
+  await click(local.id);
+  expect(onConfigChange.mock.lastCall?.[0]).toMatchObject({ system_provider: other.id, providers: [local, other] });
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain("provider_selection_required");
+  await click("settings.api.save_config");
+  expect(bridge.saveLlmConfig).not.toHaveBeenCalled();
+  expect(bridge.testLlmConnection).not.toHaveBeenCalled();
+});

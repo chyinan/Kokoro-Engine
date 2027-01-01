@@ -36,3 +36,7 @@ impl WindowSizeState {
         *self.height.write().await = h;
     }
 }
+
+#[cfg(test)]
+#[path = "submission_tests.rs"]
+mod submission_tests;
