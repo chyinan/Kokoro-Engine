@@ -2358,6 +2358,27 @@ describe("SettingsPanel persona lifecycle and isolation", () => {
     setItemSpy.mockRestore();
   });
 
+  it("saving the panel without choosing a provider does not change an unavailable STT route", async () => {
+    const before: SttConfig = {
+      active_provider: "removed-local", providers: [{ id: "remote", provider_type: "openai_whisper", enabled: true }],
+      auto_send: false, continuous_listening: false, wake_word_enabled: false,
+    };
+    vi.mocked(getSttConfig).mockResolvedValueOnce(before);
+    const openTab = (activeTab: "tts" | "stt") => act(async () => root.render(createElement(SettingsPanel, {
+      isOpen: true, onClose: vi.fn(), activeTab, sttConfig: before,
+      activeCharacterId: char1.id, characters: [char1, char2],
+      backgroundControls: { ...dummyBackgroundControls(), config: DEFAULT_BACKGROUND_CONFIG },
+      displayMode: "full", onDisplayModeChange: vi.fn(), customModelPath: null,
+      onCustomModelChange: vi.fn(), renderFps: 60, onRenderFpsChange: vi.fn(),
+      onActivateCharacter: vi.fn(), onCharacterRuntimeChange: vi.fn(),
+    })));
+    await openTab("tts");
+    await openTab("stt");
+    expect(container.querySelector('[role="switch"][aria-label="settings.stt.voice_input.title"]')).not.toBeNull();
+    await saveSettings();
+    expect(saveSttConfig).not.toHaveBeenCalled();
+  });
+
   it.each(["before", "after", "edited"] as const)(
     "keeps a completed STT write when the reopened panel reads the old snapshot (%s)",
     async phase => {
