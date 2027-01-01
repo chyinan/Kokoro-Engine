@@ -2951,7 +2951,7 @@ async fn execute_chat_with_pending(
         ensure_turn_not_cancelled(cancel_state.as_ref(), &assistant_turn_id)
             .await
             .map_err(KokoroError::Chat)?;
-        let allowed_tool_ids = (!desktop).then(|| native_tools.iter().map(|tool| tool.name.clone()).collect());
+        let allowed_tool_ids = native_tools.iter().map(|tool| tool.name.clone()).collect();
         let tool_scope = ToolExecutionScope {
             external_turn: external_turn.as_ref(),
             memory_scope: Some(&memory_scope),
@@ -2962,7 +2962,7 @@ async fn execute_chat_with_pending(
             conversation_id: Some(&identity.conversation_id),
             source: policy.source(),
             hooks: hook_runtime,
-            allowed_tool_ids: allowed_tool_ids.as_ref(),
+            allowed_tool_ids: Some(&allowed_tool_ids),
         };
         dispatched_tools = true;
         let execution_outcomes = match execute_tool_calls_with_cancellation(

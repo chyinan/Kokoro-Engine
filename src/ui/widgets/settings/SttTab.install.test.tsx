@@ -186,3 +186,21 @@ it("keeps wake word focus and its draft while the phrase field is hidden", async
     expect(document.activeElement).toBe(wake);
     expect(vi.mocked(invoke).mock.calls.map(([command]) => command)).toEqual(["get_sensevoice_local_status"]);
 });
+
+it("shows the explicit file-transcription preset's model, endpoint and key without replacing custom values", async () => {
+    const draw = (model?: string) => act(async () => root.render(
+        <SttTab sttConfig={{
+            active_provider: "instance-a", providers: [{ id: "instance-a", provider_type: "openai_transcribe",
+                enabled: true, model, base_url: "http://localhost:7500/test" }],
+            wake_word_enabled: false, continuous_listening: false, auto_send: false,
+        }} onSttConfigChange={vi.fn()} voiceInterrupt={false} onVoiceInterruptChange={vi.fn()} />,
+    ));
+    await draw();
+    expect(container.querySelector<HTMLInputElement>('input[placeholder="gpt-transcribe"]')?.value).toBe("");
+    expect(container.querySelector<HTMLInputElement>('input[placeholder="https://api.openai.com/v1"]')?.value)
+        .toBe("http://localhost:7500/test");
+    expect(container.querySelector('input[type="password"]')).not.toBeNull();
+    await draw("my-deployment-name");
+    expect(container.querySelector<HTMLInputElement>('input[placeholder="gpt-transcribe"]')?.value)
+        .toBe("my-deployment-name");
+});

@@ -394,6 +394,27 @@ interface SttConfig {
 }
 ```
 
+**File transcription profiles.** Choose the disabled-by-default **OpenAI Transcribe** preset
+(`provider_type: "openai_transcribe"`) for the current file API. It sends a multipart
+`file` and model (default `gpt-transcribe`), requests JSON and uses `languages[]` for
+an optional language hint. Empty or whitespace-only hints are omitted; capitalization is
+normalized. Accepts two- or three-letter language codes and the documented Chinese
+regions `zh-cn`, `zh-tw` and `zh-hk`. The server determines supported codes; other
+regional tags are not silently converted to a different language. Only the returned text is guaranteed; a missing segment list
+does not imply word-level timings. The preset sends recordings to the configured URL,
+by default OpenAI (requires your own API access). Choosing it is not offline recognition,
+a continuously connected microphone, or a conversational Live session.
+
+Existing `openai_whisper`, `faster_whisper`, and `local_whisper` configurations keep their
+URL, model, single `language` hint and `verbose_json` behavior. Merely upgrading does not
+switch an existing destination or model. To migrate the official hosted endpoint, select
+and enable the new preset once you have checked your requirements; do not change a
+self-hosted server merely because it uses a Whisper-compatible protocol.
+See the [OpenAI file transcription guide](https://developers.openai.com/api/docs/guides/speech-to-text)
+and [model retirement schedule](https://developers.openai.com/api/docs/deprecations)
+(the official hosted `whisper-1` retirement is 2027-02-26).
+
+
 ### `SenseVoiceLocalModelStatus`
 
 ```ts

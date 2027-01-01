@@ -248,19 +248,16 @@ export default function SttTab({
 }: SttTabProps) {
     const { t } = useTranslation();
     const wakeFieldId = useId();
-    const activeProvider = sttConfig?.providers?.find(p => p.id === sttConfig.active_provider)
-        ?? sttConfig?.providers?.[0];
-
-    // If active_provider doesn't match any provider, fix it
-    useEffect(() => {
-        if (sttConfig && activeProvider && sttConfig.active_provider !== activeProvider.id) {
-            onSttConfigChange({ ...sttConfig, active_provider: activeProvider.id });
-        }
-    }, [sttConfig?.active_provider, activeProvider?.id]);
-
     if (!sttConfig || !sttConfig.providers) {
         return <div className="p-4 text-sm text-red-400">{t("settings.stt.error_invalid_config")}</div>;
     }
+
+    // Malformed imports may reuse ids. A duplicate cannot identify an endpoint,
+    // including when one of its entries is disabled. Never silently repair it.
+    const idCounts = new Map<string, number>();
+    for (const p of sttConfig.providers) idCounts.set(p.id, (idCounts.get(p.id) ?? 0) + 1);
+    const selectable = sttConfig.providers.filter(p => p.id.trim() && idCounts.get(p.id) === 1);
+    const activeProvider = selectable.find(p => p.id === sttConfig.active_provider);
 
     const updateConfig = (update: Partial<SttConfig>) => {
         onSttConfigChange({ ...sttConfig, ...update });
@@ -278,6 +275,8 @@ export default function SttTab({
 
     const isEnabled = activeProvider?.enabled ?? false;
 
+    const isOpenAiFile = activeProvider?.provider_type === "openai_whisper" || activeProvider?.provider_type === "openai_transcribe";
+    const defaultOpenAiModel = activeProvider?.provider_type === "openai_transcribe" ? "gpt-transcribe" : "whisper-1";
     const toggleEnabled = () => {
         if (!activeProvider) return;
         updateProvider(activeProvider.id, { enabled: !isEnabled });
@@ -292,6 +291,8 @@ export default function SttTab({
     const infoText = (() => {
         if (!activeProvider) return "";
         switch (activeProvider.provider_type) {
+            case "openai_transcribe":
+                return t("settings.stt.info.openai_transcribe");
             case "openai_whisper":
                 return t("settings.stt.info.openai");
             case "whisper_cpp":
@@ -318,7 +319,31 @@ export default function SttTab({
                         </div>
                     </div>
                 </div>
-                <SettingsSwitch checked={isEnabled} label={t("settings.stt.voice_input.title")} onClick={toggleEnabled} />
+                <SettingsSwitch checked={isEnabled} disabled={!activeProvider} label={t("settings.stt.voice_input.title")} onClick={toggleEnabled} />
+            </div>
+
+            {/* Changing unrelated settings must never select another audio destination. */}
+            <div className="settings-section space-y-3">
+                <div className="flex items-center gap-2 mb-2">
+                    <Server size={14} strokeWidth={1.5} className="text-[var(--color-text-secondary)]" />
+                    <label className="text-sm font-semibold text-[var(--color-text-primary)]">
+                        {t("settings.stt.provider.label")}
+                    </label>
+                </div>
+
+                <Select
+                    ariaLabel={t("settings.stt.provider.label")}
+                    placeholder={t("settings.stt.provider.label")}
+                    disabled={!selectable.length}
+                    value={activeProvider?.id ?? ""}
+                    onChange={(newId) => updateConfig({ active_provider: newId })}
+                    options={selectable.map(p => ({
+                        value: p.id,
+                        label: selectable.some(other => other.id !== p.id && other.provider_type === p.provider_type)
+                            ? `${getProviderLabel(p.provider_type)} (${p.id})`
+                            : getProviderLabel(p.provider_type),
+                    }))}
+                />
             </div>
 
             {isEnabled && (
@@ -327,30 +352,7 @@ export default function SttTab({
                     animate={{ opacity: 1, height: "auto" }}
                     className="settings-stack"
                 >
-                    {/* Provider Selection */}
                     <div className="settings-section space-y-3">
-                        <div className="flex items-center gap-2 mb-2">
-                            <Server size={14} strokeWidth={1.5} className="text-[var(--color-text-secondary)]" />
-                            <label className="text-sm font-semibold text-[var(--color-text-primary)]">
-                                {t("settings.stt.provider.label")}
-                            </label>
-                        </div>
-
-                        <Select
-                            value={sttConfig.active_provider}
-                            onChange={(newId) => {
-                                const newProviders = sttConfig.providers.map(p => ({
-                                    ...p,
-                                    enabled: p.id === newId ? true : p.enabled
-                                }));
-                                onSttConfigChange({ ...sttConfig, active_provider: newId, providers: newProviders });
-                            }}
-                            options={sttConfig.providers.map(p => ({
-                                value: p.id,
-                                label: getProviderLabel(p.provider_type),
-                            }))}
-                        />
-
                         {/* Active Provider Config Fields */}
                         {activeProvider && (
                             <div className="space-y-3 pt-2 border-t border-[var(--color-border)]/50 mt-2">
@@ -362,10 +364,10 @@ export default function SttTab({
                                 ) : (
                                     <div className="grid grid-cols-1 gap-3">
                                         {/* Base URL */}
-                                        {(activeProvider.provider_type === 'openai_whisper' || activeProvider.provider_type === 'whisper_cpp' || activeProvider.provider_type === 'faster_whisper' || activeProvider.provider_type === 'sensevoice') && (
+                                        {(isOpenAiFile || activeProvider.provider_type === 'whisper_cpp' || activeProvider.provider_type === 'faster_whisper' || activeProvider.provider_type === 'sensevoice') && (
                                             <div className="space-y-1">
                                                 <div className="text-xs text-[var(--color-text-secondary)]">
-                                                    {activeProvider.provider_type === 'openai_whisper'
+                                                    {isOpenAiFile
                                                         ? t("settings.stt.fields.base_url")
                                                         : t("settings.stt.fields.server_url")}
                                                 </div>
@@ -373,7 +375,7 @@ export default function SttTab({
                                                     type="text"
                                                     value={activeProvider.base_url || ""}
                                                     onChange={(e) => updateProvider(activeProvider.id, { base_url: e.target.value })}
-                                                    placeholder={activeProvider.provider_type === 'openai_whisper'
+                                                    placeholder={isOpenAiFile
                                                         ? "https://api.openai.com/v1"
                                                         : "http://127.0.0.1:8080"}
                                                     className="w-full px-3 py-1.5 rounded-md text-sm bg-[var(--color-bg-elevated)] border border-[var(--color-border)] focus:border-[var(--color-accent)] outline-none"
@@ -382,21 +384,21 @@ export default function SttTab({
                                         )}
 
                                         {/* Model (faster_whisper and openai_whisper) */}
-                                        {(activeProvider.provider_type === 'faster_whisper' || activeProvider.provider_type === 'openai_whisper') && (
+                                        {(activeProvider.provider_type === 'faster_whisper' || isOpenAiFile) && (
                                             <div className="space-y-1">
                                                 <div className="text-xs text-[var(--color-text-secondary)]">{t("settings.stt.fields.model")}</div>
                                                 <input
                                                     type="text"
                                                     value={activeProvider.model || ""}
                                                     onChange={(e) => updateProvider(activeProvider.id, { model: e.target.value })}
-                                                    placeholder={activeProvider.provider_type === 'openai_whisper' ? "whisper-1" : "base"}
+                                                    placeholder={isOpenAiFile ? defaultOpenAiModel : "base"}
                                                     className="w-full px-3 py-1.5 rounded-md text-sm bg-[var(--color-bg-elevated)] border border-[var(--color-border)] focus:border-[var(--color-accent)] outline-none"
                                                 />
                                             </div>
                                         )}
 
                                         {/* API Key (OpenAI mainly) */}
-                                        {activeProvider.provider_type === 'openai_whisper' && (
+                                        {isOpenAiFile && (
                                             <div className="space-y-1">
                                                 <div className="text-xs text-[var(--color-text-secondary)]">{t("settings.stt.fields.api_key_hint")}</div>
                                                 <input
