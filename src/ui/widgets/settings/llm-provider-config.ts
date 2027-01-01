@@ -1,10 +1,16 @@
 // pattern: Functional Core
 import type { LlmConfig, LlmPreset, LlmProviderConfig } from "@/lib/kokoro-bridge";
 
-export function normalizeSelectedProviders(config: LlmConfig): LlmConfig {
+import { providerIdentityIssue } from "@/features/onboarding/provider-identity";
+
+// During identity repair, only an explicit selection may enable the chosen
+// provider. Undefined retains the historical normalization; null enables none.
+export function normalizeSelectedProviders(config: LlmConfig, explicitSelection?: string | null): LlmConfig {
+  if (explicitSelection === null || providerIdentityIssue(config) !== undefined) return config;
   let changed = false;
   const providers = config.providers.map(provider => {
     if (provider.enabled || !provider.id ||
+      (explicitSelection !== undefined && provider.id !== explicitSelection) ||
       (provider.id !== config.active_provider && provider.id !== config.system_provider)) return provider;
     changed = true;
     return { ...provider, enabled: true };
@@ -18,6 +24,9 @@ export function activeProviderFor(config: LlmConfig) {
 
 // A preset can supply a missing provider. Current edits always win for a shared ID.
 export function availableProviders(config: LlmConfig): LlmProviderConfig[] {
+  // A malformed list must remain visible for explicit repair, not be
+  // automatically collapsed by the normal current-entry/preset merge.
+  if (providerIdentityIssue(config) !== undefined) return [...config.providers];
   const providers = new Map(config.providers.map(provider => [provider.id, provider]));
   for (const preset of config.presets ?? []) {
     for (const provider of preset.providers) {
@@ -28,6 +37,7 @@ export function availableProviders(config: LlmConfig): LlmProviderConfig[] {
 }
 
 export function applyProviderPreset(config: LlmConfig, preset: LlmPreset): LlmConfig {
+  if (providerIdentityIssue(config) !== undefined) return config;
   return normalizeSelectedProviders({
     ...config,
     active_provider: preset.active_provider,
@@ -60,6 +70,7 @@ export function snapshotProviderPreset(config: LlmConfig, id: string, name: stri
 }
 
 export function buildConfigForPersistence(config: LlmConfig, selectedPresetId: string): LlmConfig {
+  if (providerIdentityIssue(config) !== undefined) return config;
   const next = normalizeSelectedProviders({ ...config, providers: availableProviders(config) });
   if (!selectedPresetId || !next.presets?.some(preset => preset.id === selectedPresetId)) return next;
   return {

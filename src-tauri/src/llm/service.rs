@@ -9,11 +9,15 @@ use crate::llm::llama_cpp::LlamaCppProvider;
 use crate::llm::llm_config::{LlmConfig, LlmPreset, LlmProviderConfig};
 use crate::llm::messages::user_text_message;
 use crate::llm::ollama::OllamaProvider;
-use crate::llm::provider::{LlmProvider, OpenAIProvider};
+use crate::llm::provider::{LlmParams, LlmProvider, OpenAIProvider};
 use crate::llm::responses::OpenAIResponsesProvider;
+use async_openai::types::chat::ChatCompletionRequestMessage;
+use async_trait::async_trait;
+use futures::Stream;
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::RwLock;
@@ -114,7 +118,15 @@ impl LlmService {
         lifecycle: AppLifecycle,
     ) -> Self {
         let original_config = config.clone();
-        let normalized_config = normalize_config(config);
+        let invalid_identity = validate_config_provider_ids(&config).is_err();
+        let normalized_config = if invalid_identity {
+            // Keep malformed persisted data available for an explicit repair.
+            // Do not normalize it into a different selected endpoint.
+            tracing::warn!(target: "llm", "Invalid LLM provider IDs; ambiguous routes are unavailable. Repair the configuration in Settings.");
+            config
+        } else {
+            normalize_config(config)
+        };
         if normalized_config != original_config {
             tracing::warn!(
                 target: "llm",
@@ -133,9 +145,13 @@ impl LlmService {
         }
 
         let providers = build_provider_map(&normalized_config, &lifecycle);
-        let active_provider_id = resolve_active_provider_id(&normalized_config)
-            .map(str::to_owned)
-            .unwrap_or_else(|| "openai".to_string());
+        let active_provider_id = if invalid_identity {
+            normalized_config.active_provider.clone()
+        } else {
+            resolve_active_provider_id(&normalized_config)
+                .map(str::to_owned)
+                .unwrap_or_else(|| "openai".to_string())
+        };
 
         Self {
             lifecycle,
@@ -150,29 +166,20 @@ impl LlmService {
     /// Try get a clone of the active provider (Arc'd for async use).
     pub async fn try_provider(&self) -> Result<Arc<dyn LlmProvider>, KokoroError> {
         let _snapshot_guard = self.state_snapshot.read().await;
-        let active_id = self.active_provider_id.read().await.clone();
+        let config = self.config.read().await;
+        let active_id = self.active_provider_id.read().await;
         let providers = self.providers.read().await;
-
-        if providers.is_empty() {
-            return Err(KokoroError::Config(
-                "No available LLM provider: provider map is empty".to_string(),
-            ));
-        }
-
-        providers.get(&active_id).cloned().ok_or_else(|| {
-            KokoroError::Config(format!(
-                "No available LLM provider: active provider '{}' is not configured",
-                active_id
-            ))
-        })
+        try_provider_by_id(&providers, &active_id)
+            .map_err(|error| validate_config_provider_ids(&config).err().unwrap_or(error))
     }
 
     /// Get a clone of the active provider (Arc'd for async use).
     pub async fn provider(&self) -> Arc<dyn LlmProvider> {
-        self.try_provider().await.unwrap_or_else(|error| {
-            tracing::error!(target: "llm", "Failed to resolve active provider: {}", error);
-            default_provider()
-        })
+        let _snapshot_guard = self.state_snapshot.read().await;
+        let config = self.config.read().await;
+        let active_id = self.active_provider_id.read().await;
+        let providers = self.providers.read().await;
+        provider_or_fallback(&config, &providers, &active_id, default_provider)
     }
 
     /// Get a clone of the current config.
@@ -189,19 +196,18 @@ impl LlmService {
         let config = self.config.read().await.clone();
         let active_id = self.active_provider_id.read().await.clone();
         let providers = self.providers.read().await;
-        let chat =
-            try_provider_by_id(&providers, &active_id).unwrap_or_else(|_| default_provider());
-        let system_id = config
-            .system_provider
+        let chat = provider_or_fallback(&config, &providers, &active_id, default_provider);
+        let system_id = selected_system_id(&config, &providers, &active_id);
+        let mut system = provider_or_fallback(&config, &providers, system_id, || chat.clone());
+        if let Some(model) = config
+            .system_model
             .as_ref()
-            .filter(|id| providers.contains_key(*id))
-            .unwrap_or(&active_id);
-        let mut system = try_provider_by_id(&providers, system_id).unwrap_or_else(|_| chat.clone());
-        if let Some(model) = &config.system_model {
+            .filter(|_| providers.contains_key(system_id))
+        {
             if let Some(provider) = config
                 .providers
                 .iter()
-                .find(|provider| &provider.id == system_id && provider.enabled)
+                .find(|provider| provider.id == system_id && provider.enabled)
             {
                 let mut provider = provider.clone();
                 provider.model = Some(model.clone());
@@ -238,25 +244,14 @@ impl LlmService {
         let active_id = self.active_provider_id.read().await.clone();
         let providers = self.providers.read().await;
 
-        let resolved_id = config
-            .system_provider
-            .as_ref()
-            .filter(|system_id| providers.contains_key(*system_id))
-            .cloned()
-            .unwrap_or(active_id);
-
+        let resolved_id = selected_system_id(&config, &providers, &active_id).to_owned();
         let resolved_provider =
-            try_provider_by_id(&providers, &resolved_id).unwrap_or_else(|error| {
-                tracing::error!(
-                    target: "llm",
-                    "Failed to resolve system provider {}: {}",
-                    resolved_id,
-                    error
-                );
-                default_provider()
-            });
+            provider_or_fallback(&config, &providers, &resolved_id, default_provider);
 
-        if let Some(model_override) = config.system_model {
+        if let Some(model_override) = config
+            .system_model
+            .filter(|_| providers.contains_key(&resolved_id))
+        {
             if let Some(provider_config) = config
                 .providers
                 .iter()
@@ -338,6 +333,110 @@ fn try_provider_by_id(
             provider_id
         ))
     })
+}
+
+fn duplicate_provider_ids(providers: &[LlmProviderConfig]) -> HashSet<&str> {
+    let mut seen = HashSet::new();
+    let mut duplicates = HashSet::new();
+    for provider in providers {
+        if !seen.insert(provider.id.as_str()) {
+            duplicates.insert(provider.id.as_str());
+        }
+    }
+    duplicates
+}
+
+fn validate_config_provider_ids(config: &LlmConfig) -> Result<(), KokoroError> {
+    // Reusing an ID across distinct presets and the current list is valid.
+    // Only competing definitions in the *same* list are ambiguous.
+    for list in std::iter::once(config.providers.as_slice()).chain(
+        config
+            .presets
+            .iter()
+            .map(|preset| preset.providers.as_slice()),
+    ) {
+        if list.iter().any(|provider| provider.id.trim().is_empty()) {
+            return Err(KokoroError::Config(
+                "Blank LLM provider ID. Remove invalid providers or delete the malformed preset in Settings.".into(),
+            ));
+        }
+        let duplicates = duplicate_provider_ids(list);
+        if let Some(provider) = list
+            .iter()
+            .find(|provider| duplicates.contains(provider.id.as_str()))
+        {
+            return Err(KokoroError::Config(format!(
+                "Duplicate LLM provider ID '{}'. Remove conflicting providers or delete the malformed preset in Settings.",
+                provider.id
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// An error-only result for the historical Arc-returning APIs. It never owns a
+/// network client and cannot submit a request through any LLM method.
+struct UnavailableProvider {
+    id: String,
+    message: String,
+}
+
+#[async_trait]
+impl LlmProvider for UnavailableProvider {
+    async fn chat(
+        &self,
+        _messages: Vec<ChatCompletionRequestMessage>,
+        _options: Option<LlmParams>,
+    ) -> Result<String, String> {
+        Err(self.message.clone())
+    }
+
+    async fn chat_stream(
+        &self,
+        _messages: Vec<ChatCompletionRequestMessage>,
+        _options: Option<LlmParams>,
+    ) -> Result<Pin<Box<dyn Stream<Item = Result<String, String>> + Send>>, String> {
+        Err(self.message.clone())
+    }
+
+    fn id(&self) -> &str {
+        &self.id
+    }
+}
+
+fn provider_or_fallback(
+    config: &LlmConfig,
+    providers: &HashMap<String, Arc<dyn LlmProvider>>,
+    id: &str,
+    fallback: impl FnOnce() -> Arc<dyn LlmProvider>,
+) -> Arc<dyn LlmProvider> {
+    try_provider_by_id(providers, id).unwrap_or_else(|error| {
+        if let Err(identity_error) = validate_config_provider_ids(config) {
+            // Do not replace an unresolved selection from a malformed profile
+            // with a different endpoint or the legacy default cloud client.
+            return Arc::new(UnavailableProvider {
+                id: id.to_owned(),
+                message: identity_error.to_string(),
+            });
+        }
+        tracing::error!(target: "llm", "Failed to resolve LLM provider: {}", error);
+        fallback()
+    })
+}
+
+fn selected_system_id<'a>(
+    config: &'a LlmConfig,
+    providers: &HashMap<String, Arc<dyn LlmProvider>>,
+    active_id: &'a str,
+) -> &'a str {
+    if validate_config_provider_ids(config).is_err() {
+        return config.system_provider.as_deref().unwrap_or(active_id);
+    }
+    config
+        .system_provider
+        .as_deref()
+        .filter(|id| providers.contains_key(*id))
+        .unwrap_or(active_id)
 }
 
 fn normalize_config(mut config: LlmConfig) -> LlmConfig {
@@ -439,6 +538,7 @@ fn resolve_active_provider_id(config: &LlmConfig) -> Option<&str> {
 fn build_connection_test_targets(
     config: &LlmConfig,
 ) -> Result<Vec<ConnectionTestTarget>, KokoroError> {
+    validate_config_provider_ids(config)?;
     let active_provider_id = resolve_active_provider_id(config)
         .ok_or_else(|| {
             KokoroError::Config("No enabled LLM provider available to test".to_string())
@@ -517,15 +617,26 @@ fn build_provider_map(
     config: &LlmConfig,
     lifecycle: &AppLifecycle,
 ) -> HashMap<String, Arc<dyn LlmProvider>> {
+    let duplicates = duplicate_provider_ids(&config.providers);
+    let invalid_identity = validate_config_provider_ids(config).is_err();
     config
         .providers
         .iter()
-        .filter(|cfg| cfg.enabled)
-        .map(|cfg| {
-            (
-                cfg.id.clone(),
-                Arc::<dyn LlmProvider>::from(build_from_provider_config(cfg, lifecycle)),
-            )
+        .filter(|cfg| {
+            cfg.enabled && !cfg.id.trim().is_empty() && !duplicates.contains(cfg.id.as_str())
+        })
+        .filter_map(|cfg| {
+            let provider = if invalid_identity {
+                // The stored configuration was not normalized. Construct only
+                // unambiguous, already-enabled and supported definitions.
+                if cfg.id == "codex-runtime" && cfg.provider_type != "codex_runtime" {
+                    return None;
+                }
+                try_build_from_provider_config(cfg, lifecycle).ok()?
+            } else {
+                build_from_provider_config(cfg, lifecycle)
+            };
+            Some((cfg.id.clone(), Arc::<dyn LlmProvider>::from(provider)))
         })
         .collect()
 }
@@ -542,6 +653,7 @@ fn try_build_provider_map(
     config: &LlmConfig,
     lifecycle: &AppLifecycle,
 ) -> Result<HashMap<String, Arc<dyn LlmProvider>>, KokoroError> {
+    validate_config_provider_ids(config)?;
     config
         .providers
         .iter()

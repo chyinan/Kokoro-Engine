@@ -6,13 +6,13 @@ import { createOnboardingDraft, serializeOnboardingDraft } from "@/features/onbo
 import { providerToSetup } from "@/features/onboarding/provider-setup-core";
 import { chatApplication } from "@/lib/chat/application";
 import { deferred } from "@/lib/chat/__tests__/harness";
-import { getLlmConfig, saveLlmConfig, testLlmConnection, type LlmConfig } from "@/lib/kokoro-bridge";
+import { getLlmConfig, saveLlmConfig, testLlmConnection, listOllamaModels, type LlmConfig } from "@/lib/kokoro-bridge";
 import { useOnboarding } from "./useOnboarding";
 
 vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock("@/lib/kokoro-bridge", async original => ({
   ...await original<typeof import("@/lib/kokoro-bridge")>(),
-  getLlmConfig: vi.fn(), saveLlmConfig: vi.fn(), testLlmConnection: vi.fn(),
+  getLlmConfig: vi.fn(), saveLlmConfig: vi.fn(), testLlmConnection: vi.fn(), listOllamaModels: vi.fn(),
 }));
 vi.mock("@/lib/chat/application", () => ({
   chatApplication: { send: vi.fn(async () => ({ status: "completed", text: "hello" })), cancel: vi.fn(async () => {}) },
@@ -27,8 +27,8 @@ const config = (model: string): LlmConfig => ({
   }], presets: [],
 });
 
-async function harness() {
-  let persisted = config("model-a");
+async function harness(initial = config("model-a")) {
+  let persisted = initial;
   const old = persisted;
   vi.mocked(getLlmConfig).mockImplementation(async () => persisted);
   vi.mocked(saveLlmConfig).mockImplementation(async next => { persisted = next; });
@@ -130,5 +130,21 @@ it("does not start a reply if setup is dismissed while the persisted-config read
     await act(async () => h.overlay.onDismiss());
     await act(async () => { read.resolve(h.persisted); await reply; });
     expect(chatApplication.send).not.toHaveBeenCalled();
+  } finally { await h.close(); }
+});
+
+it("does not prefill or discover from a restored ambiguous provider list", async () => {
+  const first = config("not-a-safe-choice");
+  const malformed = { ...first, providers: [...first.providers, { ...first.providers[0], model: "different", base_url: "http://127.0.0.1:18889" }] };
+  vi.mocked(listOllamaModels).mockResolvedValue([]);
+  const h = await harness(malformed);
+  try {
+    expect(h.overlay.providerSetup.model).toBe("");
+    await expect(h.overlay.onDiscoverModels!()).rejects.toThrow("settings.api.duplicate_provider_ids");
+    await expect(h.overlay.onProviderSave!()).rejects.toThrow("settings.api.duplicate_provider_ids");
+    await act(async () => h.overlay.onTestConnection());
+    expect(listOllamaModels).not.toHaveBeenCalled();
+    expect(saveLlmConfig).not.toHaveBeenCalled();
+    expect(testLlmConnection).not.toHaveBeenCalled();
   } finally { await h.close(); }
 });
