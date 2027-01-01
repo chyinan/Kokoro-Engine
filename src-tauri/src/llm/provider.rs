@@ -645,10 +645,13 @@ impl OpenAIProvider {
         options: Option<LlmParams>,
         tools: Option<Vec<LlmToolDefinition>>,
     ) -> Result<Pin<Box<dyn Stream<Item = Result<LlmStreamEvent, String>> + Send>>, String> {
+        // Without a declared native tool catalog, preserve text/reasoning only.
+        // A peer cannot opt itself into the host's native-tool path.
+        let native_tools_declared = tools.as_ref().is_some_and(|tools| !tools.is_empty());
         let request = build_rich_request_json(&self.model, messages, options, tools, true)?;
         let response = self.post_chat_json(request).await?;
         let mut stream = response.bytes_stream().eventsource();
-        Ok(Box::pin(driven_stream(|mut tx| async move {
+        Ok(Box::pin(driven_stream(move |mut tx| async move {
             let mut pending_tool_calls: HashMap<u32, PartialToolCall> = HashMap::new();
             let mut finish_reason = None;
             let mut done = false;
@@ -699,7 +702,9 @@ impl OpenAIProvider {
                         }
                     }
 
-                    if let Some(tool_calls) = choice.delta.tool_calls {
+                    if let Some(tool_calls) =
+                        choice.delta.tool_calls.filter(|_| native_tools_declared)
+                    {
                         apply_tool_call_chunks(&mut pending_tool_calls, tool_calls);
                     }
 
@@ -1072,5 +1077,59 @@ mod tests {
         assert_eq!(stream.next().await, Some(1));
         drop(stream);
         assert!(cancelled.await.is_err());
+    }
+
+    async fn assert_no_native_tools_without_declaration(empty_list: bool) {
+        use super::LlmStreamEvent;
+        let server = MockServer::start().await;
+        let body = sse_chunk(json!({"reasoning_content": "analysis"}), None)
+            + &sse_chunk(json!({"content": "answer"}), None)
+            + &sse_chunk(
+                json!({"tool_calls": [{
+                    "index": 0, "id": "not-requested", "type": "function",
+                    "function": {"name": "wave", "arguments": "{}"}
+                }]}),
+                Some("tool_calls"),
+            );
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(body, "text/event-stream"))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let provider = OpenAIProvider::new(
+            "fixture".into(),
+            Some(format!("{}/v1", server.uri())),
+            Some("test".into()),
+        );
+        let messages = vec![user_text_message("probe").into()];
+        let stream = if empty_list {
+            provider
+                .chat_stream_with_tools_rich(messages, None, vec![])
+                .await
+                .unwrap()
+        } else {
+            provider.chat_stream_rich(messages, None).await.unwrap()
+        };
+        let events = stream.collect::<Vec<_>>().await;
+        let requests = server.received_requests().await.unwrap();
+        let request: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
+        assert!(request.get("tools").is_none());
+        assert!(
+            matches!(events.as_slice(),
+            [Ok(LlmStreamEvent::ReasoningContent(r)), Ok(LlmStreamEvent::Text(t))]
+            if r=="analysis" && t=="answer"),
+            "{events:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn undeclared_native_tools_are_not_emitted() {
+        assert_no_native_tools_without_declaration(false).await;
+    }
+
+    #[tokio::test]
+    async fn empty_native_tools_are_not_emitted() {
+        assert_no_native_tools_without_declaration(true).await;
     }
 }
