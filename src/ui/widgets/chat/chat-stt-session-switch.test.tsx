@@ -96,6 +96,7 @@ describe("ChatPanel draft preservation", () => {
     let root: ReturnType<typeof createRoot>;
     beforeEach(async () => {
         vi.clearAllMocks(); chat.reset(); localStorage.clear(); sessionStorage.clear();
+        vi.mocked(invoke).mockReset();
         vi.mocked(recoverChatDraftSubmission).mockReset().mockResolvedValue("unsent");
         localStorage.setItem("kokoro_stt_enabled", "true");
         localStorage.setItem("kokoro_stt_auto_send", "true");
@@ -356,9 +357,14 @@ describe("ChatPanel draft preservation", () => {
         { character_id: "char-1", conversation_id: "conv-1", generation: 3, overlap: true },
     ])("does not send pending continuous speech to another chat generation ($generation)", async ({ overlap, ...selection }) => {
         const stop = deferred<null>();
-        vi.mocked(invoke).mockImplementation(async command => command === "stop_native_wake_word" ? stop.promise : null);
+        vi.mocked(invoke).mockImplementation(async command => {
+            if (command === "can_start_background_stt") return true;
+            if (command === "stop_native_wake_word") return stop.promise;
+            return null;
+        });
         localStorage.setItem("kokoro_stt_continuous_listening", "true");
         await act(async () => window.dispatchEvent(new Event("kokoro-stt-settings-changed")));
+        expect(invoke).toHaveBeenCalledWith("can_start_background_stt", { wakePhrase: null }, undefined);
         const event = "stt:wake-word-detected";
         const listener = () => vi.mocked(listen).mock.calls.filter(([name]) => name === event).slice(-1)[0][1];
         await act(async () => listener()({ event, id: 1, payload: "old speech" }));

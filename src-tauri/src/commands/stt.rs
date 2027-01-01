@@ -56,8 +56,8 @@ pub async fn save_stt_config(
 pub async fn can_start_background_stt(
     state: State<'_, SttService>,
     wake_phrase: Option<String>,
-) -> bool {
-    state.allows_background(wake_phrase.as_deref()).await
+) -> Result<bool, KokoroError> {
+    Ok(state.allows_background(wake_phrase.as_deref()).await)
 }
 
 /// Transcribe a short raw PCM audio clip (float32, 16kHz mono) for wake word detection.
