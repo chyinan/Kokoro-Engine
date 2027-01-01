@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { providerIdentityIssue } from "@/features/onboarding/provider-identity";
 import { connectionHint } from "@/features/onboarding/connection-feedback";
 import { useTranslation } from "react-i18next";
 import { APP_SETTING_KEYS, readStringSetting } from "@/lib/app-settings";
@@ -68,9 +69,14 @@ export function useOnboarding({ llmConfig, setLlmConfig, activateCharacter, appl
     });
   }
 
+  function malformedProviderMessage(config: LlmConfig): string | undefined {
+    const issue = providerIdentityIssue(config);
+    return issue ? t(issue.key, { id: issue.id }) : undefined;
+  }
+
   function syncPersistedProvider(config: LlmConfig) {
     committedConfig.current = config;
-    const provider = config.providers.find(item => item.id === config.active_provider);
+    const provider = providerIdentityIssue(config) ? undefined : config.providers.find(item => item.id === config.active_provider);
     if (provider) setOnboardingProviderSetup(providerToSetup(provider));
     if (isLlmConfigDirty(llmConfig, config)) setLlmConfig(config);
     return provider;
@@ -92,7 +98,7 @@ export function useOnboarding({ llmConfig, setLlmConfig, activateCharacter, appl
     const previous = committedConfig.current;
     committedConfig.current = llmConfig;
     if (edited.current) return;
-    const provider = llmConfig.providers.find(item => item.id === llmConfig.active_provider) ?? llmConfig.providers[0];
+    const provider = providerIdentityIssue(llmConfig) ? undefined : (llmConfig.providers.find(item => item.id === llmConfig.active_provider) ?? llmConfig.providers[0]);
     if (provider) setOnboardingProviderSetup(providerToSetup(provider));
     const status = localStorage.getItem(ONBOARDING_STATUS_KEY);
     if (!previous || !onboardingDraft.providerId || onboardingDraft.step === "provider"
@@ -127,7 +133,13 @@ export function useOnboarding({ llmConfig, setLlmConfig, activateCharacter, appl
     // A pending save outlives the setup overlay if the user closes it.
     setOnboardingSavingProvider(true);
     try {
-      const saved = await saveProviderSetup(await getLlmConfig(), onboardingProviderSetup);
+      const persisted = await getLlmConfig();
+      const malformed = malformedProviderMessage(persisted);
+      if (malformed) {
+        syncPersistedProvider(persisted);
+        throw new Error(malformed);
+      }
+      const saved = await saveProviderSetup(persisted, onboardingProviderSetup);
       edited.current = false;
       needsConnectionTest(saved);
     } finally {
@@ -147,6 +159,11 @@ export function useOnboarding({ llmConfig, setLlmConfig, activateCharacter, appl
       const persisted = await getLlmConfig();
       if (revision !== testRevision.current) return;
       const provider = syncPersistedProvider(persisted);
+      const malformed = malformedProviderMessage(persisted);
+      if (malformed) {
+        dispatchOnboardingEvent({ type: "connection-test-failed", error: malformed });
+        return;
+      }
       if (!provider) throw new Error("No active LLM provider");
       if (provider.id !== onboardingDraft.providerId) {
         dispatchOnboardingEvent({ type: "configure-provider", providerId: provider.id });
@@ -179,7 +196,7 @@ export function useOnboarding({ llmConfig, setLlmConfig, activateCharacter, appl
       // event. Recheck before spending tokens on a different configuration.
       const persisted = await getLlmConfig();
       if (revision !== testRevision.current) return "";
-      if (isLlmConfigDirty(verifiedConfig.current, persisted)) {
+      if (providerIdentityIssue(persisted) || isLlmConfigDirty(verifiedConfig.current, persisted)) {
         needsConnectionTest(persisted);
         return "";
       }
@@ -204,6 +221,7 @@ export function useOnboarding({ llmConfig, setLlmConfig, activateCharacter, appl
   const overlay = {
     draft: onboardingDraft,
     providerSetup: onboardingProviderSetup,
+    providerIdentityError: llmConfig ? malformedProviderMessage(llmConfig) : undefined,
     connectionResult: onboardingConnectionResult,
     isTestingConnection: onboardingTestingConnection,
     isSavingProvider: onboardingSavingProvider,
@@ -220,7 +238,15 @@ export function useOnboarding({ llmConfig, setLlmConfig, activateCharacter, appl
       setOnboardingConnectionResult(null);
       setOnboardingProviderSetup(setup);
     },
-    onDiscoverModels: () => discoverProviderModels(onboardingProviderSetup),
+    onDiscoverModels: async () => {
+      const persisted = await getLlmConfig();
+      const malformed = malformedProviderMessage(persisted);
+      if (malformed) {
+        syncPersistedProvider(persisted);
+        throw new Error(malformed);
+      }
+      return discoverProviderModels(onboardingProviderSetup);
+    },
     onProviderSave: handleOnboardingProviderSave,
     onTestConnection: handleOnboardingConnectionTest,
     onChatSubmit: handleOnboardingChatSubmit,

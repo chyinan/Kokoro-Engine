@@ -12,6 +12,7 @@ import {
   type LlmConfig, type LlmConnectionTestResult, type LlmProviderConfig,
 } from "@/lib/kokoro-bridge";
 import { inputClasses } from "../../styles/settings-primitives";
+import { providerIdentityIssue } from "@/features/onboarding/provider-identity";
 import { LlmContextSettings } from "./LlmContextSettings";
 import { LlmProviderSelection } from "./LlmProviderSelection";
 import { LlmProviderEditor } from "./LlmProviderEditor";
@@ -58,10 +59,14 @@ export default function ApiTab({
   const { t } = useTranslation();
   const [config, setDraft] = useState<LlmConfig | null>(initialConfig);
   const draft = useRef(initialConfig);
+  const repairingIdentity = useRef(!!initialConfig && !!providerIdentityIssue(initialConfig));
   const savedSnapshot = useRef<LlmConfig | null>(null);
   const onConfigChangeRef = useRef(onConfigChange);
   onConfigChangeRef.current = onConfigChange;
   const setConfig = useCallback((next: LlmConfig) => {
+    if (providerIdentityIssue(next) || (draft.current && providerIdentityIssue(draft.current))) {
+      repairingIdentity.current = true;
+    }
     draft.current = next;
     setSaved(false);
     setDraft(next);
@@ -80,7 +85,7 @@ export default function ApiTab({
   useEffect(() => {
     if (initialConfig) {
       // The parent echoes the saved config, even when the editor has moved on.
-      if (initialConfig !== savedSnapshot.current) setConfig(normalizeSelectedProviders(initialConfig));
+      if (initialConfig !== savedSnapshot.current) setConfig(normalizeSelectedProviders(initialConfig, repairingIdentity.current ? null : undefined));
       savedSnapshot.current = null;
       setLoading(false);
       return;
@@ -88,7 +93,7 @@ export default function ApiTab({
     let active = true;
     setLoading(true);
     getLlmConfig()
-      .then(loaded => { if (active) setConfig(normalizeSelectedProviders(loaded)); })
+      .then(loaded => { if (active) setConfig(normalizeSelectedProviders(loaded, repairingIdentity.current ? null : undefined)); })
       .catch(error => { if (active) setError(getKokoroErrorMessage(error)); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
@@ -101,7 +106,15 @@ export default function ApiTab({
     setError(null);
   }, [config, selectedPresetId]);
 
-  const activeProvider = config && activeProviderFor(config);
+  const identityIssue = config ? providerIdentityIssue(config) : undefined;
+  const missingActive = !!config && repairingIdentity.current &&
+    !config.providers.some(provider => provider.enabled && provider.id.trim() && provider.id === config.active_provider);
+  const missingSystem = !!config && repairingIdentity.current && config.system_provider != null &&
+    !config.providers.some(provider => provider.enabled && provider.id.trim() && provider.id === config.system_provider);
+  const repairError = identityIssue
+    ? t(identityIssue.key, { id: identityIssue.id })
+    : missingActive || missingSystem ? t("settings.api.provider_selection_required") : undefined;
+  const activeProvider = config && !identityIssue && !missingActive ? activeProviderFor(config) : undefined;
   function updateActiveProvider(updates: Partial<LlmProviderConfig>) {
     const current = draft.current;
     // Model discovery can finish after an edit. Patch only the unchanged provider,
@@ -138,6 +151,10 @@ export default function ApiTab({
 
   const handleSave = async () => {
     if (!config) return;
+    if (repairError !== undefined) {
+      setError(repairError);
+      throw new Error(repairError);
+    }
     if (!addressOk()) throw new Error(t("connectionHelp.address"));
     setSaving(true);
     setError(null);
@@ -154,6 +171,7 @@ export default function ApiTab({
         if (draft.current) onConfigChangeRef.current?.(draft.current);
         return;
       }
+      repairingIdentity.current = false;
       setConfig(persistedConfig);
       onConfigSaved?.(persistedConfig);
       setSaved(true);
@@ -173,7 +191,7 @@ export default function ApiTab({
   useEffect(() => registerDraftSave?.(handleSave));
 
   const handleTestConnection = async () => {
-    if (!config || !addressOk()) return;
+    if (!config || repairError !== undefined || !addressOk()) return;
     setConnectionTestSummary(null);
     setTestingConnection(true);
     setError(null);
@@ -217,11 +235,17 @@ export default function ApiTab({
     <div className="settings-stack">
       <LlmProviderSelection
         config={config}
+        repairingIdentity={repairingIdentity.current}
         onChange={setConfig}
         selectedPresetId={selectedPresetId}
         onSelectPreset={setSelectedPresetId}
         onError={setError}
       />
+      {repairError !== undefined && (
+        <div role="alert" className="text-xs leading-relaxed text-red-400 bg-red-400/10 px-3 py-2 rounded-lg">
+          {repairError}
+        </div>
+      )}
       {activeProvider ? <>
         <section className="settings-section">
           <h3>{t("settings.workflow.connection")}</h3>
@@ -248,7 +272,9 @@ export default function ApiTab({
               </label>
               <Select
                 value={config.system_provider || ""}
-                onChange={id => setConfig(normalizeSelectedProviders({ ...config, system_provider: id || undefined }))}
+                onChange={id => setConfig(normalizeSelectedProviders(
+                  { ...config, system_provider: id || undefined }, repairingIdentity.current ? id || null : undefined,
+                ))}
                 options={[
                   { value: "", label: t("settings.api.system_llm.same_as_active", { provider: config.active_provider }) },
                   ...availableProviders(config).map(provider => ({
@@ -353,7 +379,7 @@ export default function ApiTab({
           )}
         </div>
         <LlmContextSettings />
-      </> : error && <div role="alert">{error}</div>}
+      </> : repairError === undefined && error && <div role="alert">{error}</div>}
     </div>
   );
 }

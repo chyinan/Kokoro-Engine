@@ -9,6 +9,11 @@ pub mod llm_config;
 pub mod messages;
 pub mod ollama;
 pub mod provider;
+#[cfg(test)]
+mod provider_identity_tests;
 pub mod responses;
 mod responses_protocol;
 pub mod service;
+
+#[cfg(test)]
+mod local_chat_tests;

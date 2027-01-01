@@ -386,6 +386,7 @@ fn build_rich_request_json(
     options: Option<LlmParams>,
     tools: Option<Vec<LlmToolDefinition>>,
     stream: bool,
+    reasoning_field: ChatReasoningField,
 ) -> Result<serde_json::Value, String> {
     let messages = sanitize_llm_tool_message_sequence(messages);
     let reasoning_content = messages
@@ -412,7 +413,7 @@ fn build_rich_request_json(
             };
             if message_object.get("role").and_then(|value| value.as_str()) == Some("assistant") {
                 message_object.insert(
-                    "reasoning_content".to_string(),
+                    reasoning_field.key().to_string(),
                     serde_json::Value::String(reasoning),
                 );
             }
@@ -571,12 +572,29 @@ fn format_openai_error(error: OpenAIError) -> String {
     error.to_string()
 }
 
+/// The configured Chat Completions protocol determines the reasoning wire key.
+#[derive(Clone, Copy)]
+pub(crate) enum ChatReasoningField {
+    ReasoningContent,
+    Reasoning,
+}
+
+impl ChatReasoningField {
+    fn key(self) -> &'static str {
+        match self {
+            Self::ReasoningContent => "reasoning_content",
+            Self::Reasoning => "reasoning",
+        }
+    }
+}
+
 pub struct OpenAIProvider {
     http_client: HttpClient,
     api_key: String,
     base_url: String,
     model: String,
     provider_id: String,
+    reasoning_field: ChatReasoningField,
 }
 
 impl OpenAIProvider {
@@ -588,11 +606,17 @@ impl OpenAIProvider {
             base_url: normalize_openai_base_url(&base_url).to_string(),
             model: model.unwrap_or_else(|| "gpt-3.5-turbo".to_string()),
             provider_id: "openai".to_string(),
+            reasoning_field: ChatReasoningField::ReasoningContent,
         }
     }
 
     pub fn with_id(mut self, id: String) -> Self {
         self.provider_id = id;
+        self
+    }
+
+    pub(crate) fn with_reasoning_field(mut self, field: ChatReasoningField) -> Self {
+        self.reasoning_field = field;
         self
     }
 
@@ -623,7 +647,14 @@ impl OpenAIProvider {
         messages: Vec<LlmChatMessage>,
         options: Option<LlmParams>,
     ) -> Result<String, String> {
-        let request = build_rich_request_json(&self.model, messages, options, None, false)?;
+        let request = build_rich_request_json(
+            &self.model,
+            messages,
+            options,
+            None,
+            false,
+            self.reasoning_field,
+        )?;
         let response = self.post_chat_json(request).await?;
         let payload = response
             .json::<OpenAICompatChatResponse>()
@@ -645,10 +676,21 @@ impl OpenAIProvider {
         options: Option<LlmParams>,
         tools: Option<Vec<LlmToolDefinition>>,
     ) -> Result<Pin<Box<dyn Stream<Item = Result<LlmStreamEvent, String>> + Send>>, String> {
-        let request = build_rich_request_json(&self.model, messages, options, tools, true)?;
+        // Without a declared native tool catalog, preserve text/reasoning only.
+        // A peer cannot opt itself into the host's native-tool path.
+        let native_tools_declared = tools.as_ref().is_some_and(|tools| !tools.is_empty());
+        let request = build_rich_request_json(
+            &self.model,
+            messages,
+            options,
+            tools,
+            true,
+            self.reasoning_field,
+        )?;
         let response = self.post_chat_json(request).await?;
         let mut stream = response.bytes_stream().eventsource();
-        Ok(Box::pin(driven_stream(|mut tx| async move {
+        let reasoning_field = self.reasoning_field;
+        Ok(Box::pin(driven_stream(move |mut tx| async move {
             let mut pending_tool_calls: HashMap<u32, PartialToolCall> = HashMap::new();
             let mut finish_reason = None;
             let mut done = false;
@@ -683,7 +725,24 @@ impl OpenAIProvider {
                     }
                 };
                 for choice in parsed.choices {
-                    if let Some(reasoning) = choice.delta.reasoning_content {
+                    let wire_reasoning = match reasoning_field {
+                        ChatReasoningField::ReasoningContent => choice.delta.reasoning_content,
+                        ChatReasoningField::Reasoning => choice.delta.reasoning,
+                    };
+                    let reasoning = match wire_reasoning {
+                        None => None,
+                        Some(serde_json::Value::String(value)) => Some(value),
+                        Some(_) => {
+                            let _ = tx
+                                .send(Err(format!(
+                                    "Invalid OpenAI-compatible {} stream field: expected a string",
+                                    reasoning_field.key()
+                                )))
+                                .await;
+                            return;
+                        }
+                    };
+                    if let Some(reasoning) = reasoning {
                         if !reasoning.is_empty()
                             && tx
                                 .send(Ok(LlmStreamEvent::ReasoningContent(reasoning)))
@@ -699,7 +758,9 @@ impl OpenAIProvider {
                         }
                     }
 
-                    if let Some(tool_calls) = choice.delta.tool_calls {
+                    if let Some(tool_calls) =
+                        choice.delta.tool_calls.filter(|_| native_tools_declared)
+                    {
                         apply_tool_call_chunks(&mut pending_tool_calls, tool_calls);
                     }
 
@@ -750,7 +811,8 @@ struct OpenAICompatStreamChoice {
 #[derive(Debug, Deserialize)]
 struct OpenAICompatStreamDelta {
     content: Option<String>,
-    reasoning_content: Option<String>,
+    reasoning_content: Option<serde_json::Value>,
+    reasoning: Option<serde_json::Value>,
     tool_calls: Option<Vec<ChatCompletionMessageToolCallChunk>>,
 }
 
@@ -1072,5 +1134,59 @@ mod tests {
         assert_eq!(stream.next().await, Some(1));
         drop(stream);
         assert!(cancelled.await.is_err());
+    }
+
+    async fn assert_no_native_tools_without_declaration(empty_list: bool) {
+        use super::LlmStreamEvent;
+        let server = MockServer::start().await;
+        let body = sse_chunk(json!({"reasoning_content": "analysis"}), None)
+            + &sse_chunk(json!({"content": "answer"}), None)
+            + &sse_chunk(
+                json!({"tool_calls": [{
+                    "index": 0, "id": "not-requested", "type": "function",
+                    "function": {"name": "wave", "arguments": "{}"}
+                }]}),
+                Some("tool_calls"),
+            );
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(body, "text/event-stream"))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let provider = OpenAIProvider::new(
+            "fixture".into(),
+            Some(format!("{}/v1", server.uri())),
+            Some("test".into()),
+        );
+        let messages = vec![user_text_message("probe").into()];
+        let stream = if empty_list {
+            provider
+                .chat_stream_with_tools_rich(messages, None, vec![])
+                .await
+                .unwrap()
+        } else {
+            provider.chat_stream_rich(messages, None).await.unwrap()
+        };
+        let events = stream.collect::<Vec<_>>().await;
+        let requests = server.received_requests().await.unwrap();
+        let request: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
+        assert!(request.get("tools").is_none());
+        assert!(
+            matches!(events.as_slice(),
+            [Ok(LlmStreamEvent::ReasoningContent(r)), Ok(LlmStreamEvent::Text(t))]
+            if r=="analysis" && t=="answer"),
+            "{events:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn undeclared_native_tools_are_not_emitted() {
+        assert_no_native_tools_without_declaration(false).await;
+    }
+
+    #[tokio::test]
+    async fn empty_native_tools_are_not_emitted() {
+        assert_no_native_tools_without_declaration(true).await;
     }
 }
