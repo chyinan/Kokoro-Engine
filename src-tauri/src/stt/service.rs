@@ -20,6 +20,33 @@ pub struct SttService {
     scope: Option<TaskScope>,
 }
 
+fn only_match<T>(mut matches: impl Iterator<Item = T>) -> Option<T> {
+    let first = matches.next()?;
+    matches.next().is_none().then_some(first)
+}
+
+fn selected_provider<'a>(
+    config: &SttConfig,
+    providers: &'a [Arc<dyn SttEngine>],
+) -> Option<&'a Arc<dyn SttEngine>> {
+    if config.active_provider.trim().is_empty() {
+        return None;
+    }
+    // Count even disabled or unbuildable entries: a reused id cannot identify a destination.
+    let selected = only_match(
+        config
+            .providers
+            .iter()
+            .filter(|entry| entry.id == config.active_provider),
+    )?;
+    selected.enabled.then_some(())?;
+    only_match(
+        providers
+            .iter()
+            .filter(|provider| provider.id() == selected.id),
+    )
+}
+
 impl Default for SttService {
     fn default() -> Self {
         Self::new()
@@ -139,15 +166,11 @@ impl SttService {
         let provider = {
             let providers = self.providers.read().await;
 
-            // Find the active provider
-            providers
-                .iter()
-                .find(|p| p.id() == config.active_provider)
-                .or_else(|| providers.first())
+            // Audio was authorized for this instance only. A missing, disabled,
+            // or unbuildable selection must not route audio to a different endpoint.
+            selected_provider(&config, &providers)
                 .cloned()
-                .ok_or_else(|| {
-                    SttError::ProviderNotFound("No STT providers configured".to_string())
-                })?
+                .ok_or_else(|| SttError::ProviderNotFound(config.active_provider.clone()))?
         };
         drop(config);
 
@@ -175,8 +198,10 @@ impl SttService {
         let _config = self.config.write().await;
         let mut config = load_config(path);
         let mut changed = false;
-        for provider in default_providers_pub() {
+        for mut provider in default_providers_pub() {
             if !config.providers.iter().any(|p| p.id == provider.id) {
+                // Restore only an available preset, not permission to send audio to it.
+                provider.enabled = false;
                 config.providers.push(provider);
                 changed = true;
             }
@@ -196,11 +221,7 @@ impl SttService {
         start: impl FnOnce() -> Result<bool, String>,
     ) -> Result<bool, String> {
         let config = self.config.blocking_read();
-        if config.auto_send
-            && config
-                .providers
-                .iter()
-                .any(|provider| provider.id == config.active_provider && provider.enabled)
+        if config.auto_send && selected_provider(&config, &self.providers.blocking_read()).is_some()
         {
             start()
         } else {
@@ -251,6 +272,248 @@ impl SttService {
 mod tests {
     use super::*;
     use wiremock::{matchers::path, Mock, MockServer, ResponseTemplate};
+
+    #[tokio::test]
+    async fn reading_an_existing_settings_file_does_not_reactivate_a_deleted_default_instance() {
+        let server = MockServer::start().await;
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("stt.json");
+        let config: SttConfig = serde_json::from_value(serde_json::json!({
+            "active_provider":"openai_whisper",
+            "providers":[{"id":"other", "provider_type":"whisper_cpp","base_url":server.uri()}],
+        }))
+        .unwrap();
+        save_config(&path, &config).unwrap();
+        let service = SttService::init_from_config(&config).await;
+        let view = service.load_config_with_defaults(&path).await;
+        assert_eq!(view.active_provider, "openai_whisper");
+        // Stop before dispatch on the old implementation; never contact a real cloud endpoint.
+        assert!(
+            !view
+                .providers
+                .iter()
+                .find(|p| p.id == "openai_whisper")
+                .unwrap()
+                .enabled
+        );
+        let persisted = load_config(&path);
+        assert!(
+            !persisted
+                .providers
+                .iter()
+                .find(|p| p.id == "openai_whisper")
+                .unwrap()
+                .enabled
+        );
+        let restarted = SttService::init_from_config(&persisted).await;
+        let audio = AudioSource::Encoded {
+            data: vec![0],
+            format: "wav".into(),
+        };
+        assert!(matches!(
+            restarted.transcribe(&audio, None).await,
+            Err(SttError::ProviderNotFound(_))
+        ));
+        assert_eq!(server.received_requests().await.unwrap().len(), 0);
+        let first_run = service
+            .load_config_with_defaults(&directory.path().join("new-profile.json"))
+            .await;
+        assert!(first_run
+            .providers
+            .iter()
+            .any(|p| p.id == first_run.active_provider && p.enabled));
+    }
+
+    #[tokio::test]
+    async fn interrupt_capture_requires_a_single_routable_selected_instance() {
+        for (kind, enabled, allow) in [
+            ("unknown-engine", true, false),
+            ("whisper_cpp", false, false),
+            ("whisper_cpp", true, true),
+        ] {
+            let config: SttConfig = serde_json::from_value(serde_json::json!({
+                "active_provider":"selected","auto_send":true,
+                "providers":[{"id":"selected","provider_type":kind,"enabled":enabled}]
+            }))
+            .unwrap();
+            let service = SttService::init_from_config(&config).await;
+            assert_eq!(
+                tokio::task::spawn_blocking(move || service.with_interrupt_enabled(|| Ok(true)))
+                    .await
+                    .unwrap()
+                    .unwrap(),
+                allow
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn blank_or_ambiguous_instance_ids_never_receive_audio() {
+        let server = MockServer::start().await;
+        let audio = AudioSource::Encoded {
+            data: vec![0],
+            format: "wav".into(),
+        };
+        let directory = tempfile::tempdir().unwrap();
+        let mut rejected = Vec::new();
+        for (selected, other_kind, other_enabled) in [
+            ("same", "whisper_cpp", false),
+            ("same", "unknown-engine", true),
+            ("same", "whisper_cpp", true),
+            ("", "whisper_cpp", false),
+            (" ", "whisper_cpp", false),
+        ] {
+            let mut list = vec![
+                serde_json::json!({"id":selected, "provider_type":"whisper_cpp", "base_url":server.uri()}),
+            ];
+            if !selected.trim().is_empty() {
+                list.push(serde_json::json!({"id":selected, "provider_type":other_kind, "enabled":other_enabled, "base_url":server.uri()}));
+            }
+            let config: SttConfig = serde_json::from_value(
+                serde_json::json!({"active_provider":selected,"providers":list}),
+            )
+            .unwrap();
+            let service = SttService::init_from_config(&config).await;
+            rejected.push(matches!(
+                service.transcribe(&audio, None).await,
+                Err(SttError::ProviderNotFound(_))
+            ));
+            service
+                .save_and_reload(&directory.path().join("stt.json"), config)
+                .await
+                .unwrap();
+            rejected.push(matches!(
+                service.transcribe(&audio, None).await,
+                Err(SttError::ProviderNotFound(_))
+            ));
+        }
+        assert_eq!(server.received_requests().await.unwrap().len(), 0);
+        assert!(rejected.into_iter().all(|ok| ok));
+    }
+
+    #[tokio::test]
+    async fn unavailable_active_instance_never_reroutes_audio() {
+        let server = MockServer::start().await;
+        Mock::given(path("/other/inference"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({"text":"other"})),
+            )
+            .expect(0)
+            .mount(&server)
+            .await;
+        let audio = AudioSource::Encoded {
+            data: vec![0],
+            format: "wav".into(),
+        };
+        let directory = tempfile::tempdir().unwrap();
+        let persisted = directory.path().join("stt.json");
+        let mut rejected = Vec::new();
+
+        // Use application config deserialization, engine construction, and the
+        // actual HTTP adapter; the other enabled instance must see no requests.
+        for (label, selected, kind, enabled) in [
+            ("missing active", "missing", "whisper_cpp", true),
+            ("disabled active", "selected", "whisper_cpp", false),
+            ("unbuilt active", "selected", "unknown-engine", true),
+            ("blank active", "", "whisper_cpp", true),
+        ] {
+            let config: SttConfig = serde_json::from_value(serde_json::json!({
+                "active_provider": selected,
+                "providers": [
+                    {"id":"other", "provider_type":"whisper_cpp", "base_url":format!("{}/other", server.uri())},
+                    {"id":"selected","enabled":enabled,"provider_type":kind,"base_url":format!("{}/selected",server.uri())}
+                ]
+            })).unwrap();
+            let service = SttService::init_from_config(&config).await;
+            rejected.push((
+                label,
+                matches!(
+                    service.transcribe(&audio, None).await,
+                    Err(SttError::ProviderNotFound(_))
+                ),
+            ));
+            service.save_and_reload(&persisted, config).await.unwrap();
+            rejected.push((
+                label,
+                matches!(
+                    service.transcribe(&audio, None).await,
+                    Err(SttError::ProviderNotFound(_))
+                ),
+            ));
+        }
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(
+            requests.len(),
+            0,
+            "no recorder input may reach another provider"
+        );
+        assert!(rejected.iter().all(|(_, refused)| *refused), "{rejected:?}");
+    }
+
+    #[tokio::test]
+    async fn no_enabled_providers_and_no_active_instance_do_not_transcribe() {
+        let config: SttConfig = serde_json::from_value(serde_json::json!({
+            "active_provider":"selected",
+            "providers":[{"id":"selected","provider_type":"whisper_cpp","enabled":false}]
+        }))
+        .unwrap();
+        let audio = AudioSource::Encoded {
+            data: vec![0],
+            format: "wav".into(),
+        };
+        let service = SttService::init_from_config(&config).await;
+        assert!(matches!(
+            service.transcribe(&audio, None).await,
+            Err(SttError::ProviderNotFound(_))
+        ));
+        let config: SttConfig =
+            serde_json::from_value(serde_json::json!({"providers":[]})).unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        service
+            .save_and_reload(&directory.path().join("stt.json"), config)
+            .await
+            .unwrap();
+        assert!(matches!(
+            service.transcribe(&audio, None).await,
+            Err(SttError::ProviderNotFound(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn omitted_active_setting_keeps_historical_default_instance() {
+        let server = MockServer::start().await;
+        Mock::given(path("/v1/audio/transcriptions"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({"text":"default"})),
+            )
+            .expect(2)
+            .mount(&server)
+            .await;
+        let config: SttConfig = serde_json::from_value(serde_json::json!({
+            "providers":[
+                {"id":"other","provider_type":"whisper_cpp","base_url":format!("{}/other", server.uri())},
+                {"id":"openai_whisper","provider_type":"openai_whisper","base_url":format!("{}/v1", server.uri())}
+            ]
+        })).unwrap();
+        let audio = AudioSource::Encoded {
+            data: vec![0],
+            format: "wav".into(),
+        };
+        let service = SttService::init_from_config(&config).await;
+        assert_eq!(
+            service.transcribe(&audio, None).await.unwrap().text,
+            "default"
+        );
+        let directory = tempfile::tempdir().unwrap();
+        service
+            .save_and_reload(&directory.path().join("stt.json"), config)
+            .await
+            .unwrap();
+        assert_eq!(
+            service.transcribe(&audio, None).await.unwrap().text,
+            "default"
+        );
+    }
 
     #[tokio::test]
     async fn custom_whisper_cpp_ids_select_the_same_endpoint_before_and_after_reload() {
