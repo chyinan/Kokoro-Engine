@@ -199,7 +199,7 @@ impl SttService {
     pub(crate) async fn allows_background(&self, phrase: Option<&str>) -> bool {
         let config = self.config.read().await;
         BackgroundMode::from(phrase).enabled(&config)
-            && selected_provider(&config, &*self.providers.read().await).is_some()
+            && selected_provider(&config, &self.providers.read().await).is_some()
     }
 
     // Called on the synchronous native worker, after device setup. Serialize play with settings writes.
@@ -210,7 +210,7 @@ impl SttService {
     ) -> Result<T, String> {
         let config = self.config.blocking_read();
         if BackgroundMode::from(phrase).enabled(&config)
-            && selected_provider(&config, &*self.providers.blocking_read()).is_some()
+            && selected_provider(&config, &self.providers.blocking_read()).is_some()
         {
             start()
         } else {
