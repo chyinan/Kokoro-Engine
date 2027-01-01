@@ -4,7 +4,7 @@ use super::config::{
     default_providers_pub, load_config, save_config, SttConfig, SttProviderConfig,
 };
 use super::interface::{AudioSource, SttEngine, SttError, TranscriptionResult};
-use super::openai::OpenAIWhisperProvider;
+use super::openai::{FileDialect, OpenAIWhisperProvider};
 use super::sensevoice::SenseVoiceProvider;
 use super::sensevoice_local::SenseVoiceLocalProvider;
 use super::whisper_cpp::WhisperCppProvider;
@@ -97,13 +97,19 @@ impl SttService {
     /// Build a provider from config.
     fn build_provider(&self, config: &SttProviderConfig) -> Option<Arc<dyn SttEngine>> {
         match config.provider_type.as_str() {
-            "openai_whisper" | "faster_whisper" | "local_whisper" => {
+            "openai_transcribe" | "openai_whisper" | "faster_whisper" | "local_whisper" => {
                 let api_key = config.resolve_api_key().unwrap_or_default();
-                match OpenAIWhisperProvider::new(
+                let dialect = if config.provider_type == "openai_transcribe" {
+                    FileDialect::JsonLanguages
+                } else {
+                    FileDialect::WhisperVerbose
+                };
+                match OpenAIWhisperProvider::with_dialect(
                     config.id.clone(),
                     api_key,
                     config.base_url.clone(),
                     config.model.clone(),
+                    dialect,
                 ) {
                     Ok(provider) => Some(Arc::new(provider)),
                     Err(e) => {
@@ -550,5 +556,118 @@ mod tests {
             service.transcribe(&audio, None).await.unwrap().text,
             "second"
         );
+    }
+
+    #[tokio::test]
+    async fn current_file_preset_is_opt_in_and_has_its_own_wire_contract() {
+        let server = MockServer::start().await;
+        Mock::given(path("/current/audio/transcriptions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "text":"new", "languages":[{"code":"zh"}]
+            })))
+            .expect(6)
+            .mount(&server)
+            .await;
+        Mock::given(path("/custom/audio/transcriptions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "text":"old", "segments":[{"start":0.0,"end":1.0,"text":"old","no_speech_prob":0.1}]
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        // Empty hints are omitted; documented ISO 639-3/zh regional codes are not truncated.
+        let mut defaults = SttConfig::default();
+        assert_eq!(defaults.active_provider, "openai_whisper");
+        let legacy = defaults
+            .providers
+            .iter()
+            .find(|p| p.id == "openai_whisper")
+            .unwrap();
+        assert_eq!(legacy.model.as_deref(), Some("whisper-1"));
+        let mut current = defaults
+            .providers
+            .iter()
+            .find(|p| p.id == "openai_transcribe")
+            .expect("opt-in current preset")
+            .clone();
+        assert!(!current.enabled);
+        assert_eq!(current.model.as_deref(), Some("gpt-transcribe"));
+        current.id = "chosen".into();
+        current.base_url = Some(format!("{}/current", server.uri()));
+        current.enabled = true;
+        let mut compatible = defaults
+            .providers
+            .iter()
+            .find(|p| p.id == "faster_whisper")
+            .unwrap()
+            .clone();
+        compatible.id = "server".into();
+        compatible.base_url = Some(format!("{}/custom", server.uri()));
+        compatible.model = Some("my-model".into());
+        compatible.enabled = true;
+        defaults.providers = vec![compatible, current];
+        defaults.active_provider = "chosen".into();
+        let service = SttService::init_from_config(&defaults).await;
+        let audio = AudioSource::Encoded {
+            data: vec![0],
+            format: "wav".into(),
+        };
+        let result = service.transcribe(&audio, Some("zh")).await.unwrap();
+        assert_eq!(result.text, "new");
+        assert!(result.segments.is_empty()); // Don't fabricate timing from a text-only response.
+        assert_eq!(service.transcribe(&audio, None).await.unwrap().text, "new");
+        assert_eq!(
+            service.transcribe(&audio, Some("  ")).await.unwrap().text,
+            "new"
+        );
+        assert_eq!(
+            service
+                .transcribe(&audio, Some(" zh-TW "))
+                .await
+                .unwrap()
+                .text,
+            "new"
+        );
+        assert_eq!(
+            service.transcribe(&audio, Some("YUE")).await.unwrap().text,
+            "new"
+        );
+        assert_eq!(
+            service
+                .transcribe(&audio, Some(" AuTo "))
+                .await
+                .unwrap()
+                .text,
+            "new"
+        );
+        assert!(matches!(
+            service.transcribe(&audio, Some("en_US!")).await,
+            Err(SttError::ConfigError(_))
+        ));
+        defaults.active_provider = "server".into();
+        let tmp = tempfile::tempdir().unwrap();
+        service
+            .save_and_reload(&tmp.path().join("stt.json"), defaults)
+            .await
+            .unwrap();
+        let old = service.transcribe(&audio, Some("zh")).await.unwrap();
+        assert_eq!(old.text, "old");
+        assert_eq!(old.segments.len(), 1);
+        let requests = server.received_requests().await.unwrap();
+        let body = |n: usize| String::from_utf8_lossy(&requests[n].body);
+        assert!(body(0).contains("name=\"model\"\r\n\r\ngpt-transcribe"));
+        assert!(body(0).contains("name=\"response_format\"\r\n\r\njson"));
+        assert!(body(0).contains("name=\"languages[]\"\r\n\r\nzh"));
+        assert!(!body(0).contains("name=\"language\""));
+        assert!(!body(1).contains("name=\"languages[]\""));
+        assert!(!body(1).contains("name=\"language\""));
+        assert!(!body(2).contains("name=\"languages[]\""));
+        assert!(body(3).contains("name=\"languages[]\"\r\n\r\nzh-tw"));
+        assert!(body(4).contains("name=\"languages[]\"\r\n\r\nyue"));
+        assert!(!body(5).contains("name=\"languages[]\""));
+        assert!(body(6).contains("name=\"model\"\r\n\r\nmy-model"));
+        assert!(body(6).contains("name=\"response_format\"\r\n\r\nverbose_json"));
+        assert!(body(6).contains("name=\"language\"\r\n\r\nzh"));
+        assert!(!body(6).contains("name=\"languages[]\""));
     }
 }

@@ -275,6 +275,8 @@ export default function SttTab({
 
     const isEnabled = activeProvider?.enabled ?? false;
 
+    const isOpenAiFile = activeProvider?.provider_type === "openai_whisper" || activeProvider?.provider_type === "openai_transcribe";
+    const defaultOpenAiModel = activeProvider?.provider_type === "openai_transcribe" ? "gpt-transcribe" : "whisper-1";
     const toggleEnabled = () => {
         if (!activeProvider) return;
         updateProvider(activeProvider.id, { enabled: !isEnabled });
@@ -289,6 +291,8 @@ export default function SttTab({
     const infoText = (() => {
         if (!activeProvider) return "";
         switch (activeProvider.provider_type) {
+            case "openai_transcribe":
+                return t("settings.stt.info.openai_transcribe");
             case "openai_whisper":
                 return t("settings.stt.info.openai");
             case "whisper_cpp":
@@ -360,10 +364,10 @@ export default function SttTab({
                                 ) : (
                                     <div className="grid grid-cols-1 gap-3">
                                         {/* Base URL */}
-                                        {(activeProvider.provider_type === 'openai_whisper' || activeProvider.provider_type === 'whisper_cpp' || activeProvider.provider_type === 'faster_whisper' || activeProvider.provider_type === 'sensevoice') && (
+                                        {(isOpenAiFile || activeProvider.provider_type === 'whisper_cpp' || activeProvider.provider_type === 'faster_whisper' || activeProvider.provider_type === 'sensevoice') && (
                                             <div className="space-y-1">
                                                 <div className="text-xs text-[var(--color-text-secondary)]">
-                                                    {activeProvider.provider_type === 'openai_whisper'
+                                                    {isOpenAiFile
                                                         ? t("settings.stt.fields.base_url")
                                                         : t("settings.stt.fields.server_url")}
                                                 </div>
@@ -371,7 +375,7 @@ export default function SttTab({
                                                     type="text"
                                                     value={activeProvider.base_url || ""}
                                                     onChange={(e) => updateProvider(activeProvider.id, { base_url: e.target.value })}
-                                                    placeholder={activeProvider.provider_type === 'openai_whisper'
+                                                    placeholder={isOpenAiFile
                                                         ? "https://api.openai.com/v1"
                                                         : "http://127.0.0.1:8080"}
                                                     className="w-full px-3 py-1.5 rounded-md text-sm bg-[var(--color-bg-elevated)] border border-[var(--color-border)] focus:border-[var(--color-accent)] outline-none"
@@ -380,21 +384,21 @@ export default function SttTab({
                                         )}
 
                                         {/* Model (faster_whisper and openai_whisper) */}
-                                        {(activeProvider.provider_type === 'faster_whisper' || activeProvider.provider_type === 'openai_whisper') && (
+                                        {(activeProvider.provider_type === 'faster_whisper' || isOpenAiFile) && (
                                             <div className="space-y-1">
                                                 <div className="text-xs text-[var(--color-text-secondary)]">{t("settings.stt.fields.model")}</div>
                                                 <input
                                                     type="text"
                                                     value={activeProvider.model || ""}
                                                     onChange={(e) => updateProvider(activeProvider.id, { model: e.target.value })}
-                                                    placeholder={activeProvider.provider_type === 'openai_whisper' ? "whisper-1" : "base"}
+                                                    placeholder={isOpenAiFile ? defaultOpenAiModel : "base"}
                                                     className="w-full px-3 py-1.5 rounded-md text-sm bg-[var(--color-bg-elevated)] border border-[var(--color-border)] focus:border-[var(--color-accent)] outline-none"
                                                 />
                                             </div>
                                         )}
 
                                         {/* API Key (OpenAI mainly) */}
-                                        {activeProvider.provider_type === 'openai_whisper' && (
+                                        {isOpenAiFile && (
                                             <div className="space-y-1">
                                                 <div className="text-xs text-[var(--color-text-secondary)]">{t("settings.stt.fields.api_key_hint")}</div>
                                                 <input

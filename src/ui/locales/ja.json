@@ -644,6 +644,7 @@
             "providers": {
                 "openai": "OpenAI Whisper (クラウド)",
                 "openai_whisper": "OpenAI Whisper (クラウド)",
+                "openai_transcribe": "OpenAI Transcribe (クラウド)",
                 "whisper_cpp": "Whisper.cpp (ローカル)",
                 "faster_whisper": "Faster Whisper (ローカル)",
                 "local_whisper": "Local Whisper (汎用)",
@@ -684,6 +685,7 @@
                 "placeholder": "例：ねえ心音"
             },
             "info": {
+                "openai_transcribe": "録音した音声を設定済みのファイル文字起こし API に送信します。送信先の初期設定は OpenAI で、利用には API キーが必要です。",
                 "openai": "OpenAI Whisper APIを使用します。有効なAPIキーが必要です。",
                 "whisper_cpp": "{{url}} のローカルwhisper.cppサーバーに接続します。",
                 "generic": "ローカルのOpenAI互換STTサーバーに接続します。",

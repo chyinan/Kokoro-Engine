@@ -89,20 +89,22 @@ pub fn default_providers_pub() -> Vec<SttProviderConfig> {
 }
 
 fn default_providers() -> Vec<SttProviderConfig> {
+    let hosted = |id: &str, model: &str, enabled| SttProviderConfig {
+        id: id.into(),
+        provider_type: id.into(),
+        enabled,
+        api_key: None,
+        api_key_env: Some("OPENAI_API_KEY".to_string()),
+        base_url: Some("https://api.openai.com/v1".to_string()),
+        model: Some(model.into()),
+        model_path: None,
+        tokens_path: None,
+        num_threads: None,
+        use_itn: None,
+    };
     vec![
-        SttProviderConfig {
-            id: "openai_whisper".to_string(),
-            provider_type: "openai_whisper".to_string(),
-            enabled: true,
-            api_key: None,
-            api_key_env: Some("OPENAI_API_KEY".to_string()),
-            base_url: Some("https://api.openai.com/v1".to_string()),
-            model: Some("whisper-1".to_string()),
-            model_path: None,
-            tokens_path: None,
-            num_threads: None,
-            use_itn: None,
-        },
+        hosted("openai_whisper", "whisper-1", true),
+        hosted("openai_transcribe", "gpt-transcribe", false),
         SttProviderConfig {
             id: "whisper_cpp".to_string(),
             provider_type: "whisper_cpp".to_string(),

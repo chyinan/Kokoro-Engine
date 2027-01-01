@@ -653,6 +653,7 @@
             "providers": {
                 "openai": "OpenAI Whisper (Cloud)",
                 "openai_whisper": "OpenAI Whisper (Cloud)",
+                "openai_transcribe": "OpenAI Transcribe (Cloud)",
                 "whisper_cpp": "Whisper.cpp (Local)",
                 "faster_whisper": "Faster Whisper (Local)",
                 "local_whisper": "Local Whisper (Generic)",
@@ -693,6 +694,7 @@
                 "placeholder": "e.g. Hey Kokoro"
             },
             "info": {
+                "openai_transcribe": "Sends recorded audio to the configured file transcription API. The default destination is OpenAI; an API key is required there.",
                 "openai": "Uses OpenAI Whisper API. Requires a valid API key.",
                 "whisper_cpp": "Connects to local whisper.cpp server at {{url}}.",
                 "generic": "Connects to a local OpenAI-compatible STT server.",
